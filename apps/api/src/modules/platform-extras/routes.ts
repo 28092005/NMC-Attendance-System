@@ -288,9 +288,9 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
   app.get('/api/v1/super/delivery-resolution', { preHandler: superOnly }, async () => {
     return withDbContext({ isSuperAdmin: true }, async (client) => {
       const res = await client.query(
-        `SELECT channel, is_enabled, config FROM platform_notification_channels ORDER BY channel ASC`
+        `SELECT channel, enabled, config_json FROM platform_notification_channels ORDER BY channel ASC`
       );
-      const enabled = res.rows.filter((r: any) => r.is_enabled).map((r: any) => r.channel);
+      const enabled = res.rows.filter((r: any) => Boolean(r.enabled)).map((r: any) => r.channel);
       return {
         enabled_channels: enabled,
         resolved_default: enabled.length > 0 ? enabled.join(', ') : 'Admin Assisted (No external service configured)',
