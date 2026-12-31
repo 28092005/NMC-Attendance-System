@@ -132,6 +132,101 @@ export function registerInstitutionRoutes(app: FastifyInstance): void {
     }
   );
 
+  app.delete(
+    '/api/v1/institutions/:id',
+    { preHandler: [authenticate] },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const { force } = z.object({ force: z.enum(['true', 'false']).optional() }).parse(req.query ?? {});
+      const allowForce = force === 'true';
+      const u = req.authUser!;
+      if (!u.isSuperAdmin && !u.isTenantAdmin && !u.permissions.has('institutions.delete') && !u.permissions.has('institutions.create')) {
+        return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing permission to delete campus unit.' });
+      }
+      if (!u.tenantId && !u.isSuperAdmin) {
+        return reply.code(400).send({ error: 'TENANT_REQUIRED', message: 'Tenant workspace required.' });
+      }
+
+      const out = await withDbContext(u.isSuperAdmin ? { isSuperAdmin: true } : { tenantId: u.tenantId, userId: u.id }, async (client) => {
+        const instRes = await client.query<{ id: string; tenant_id: string; name: string; code: string }>(
+          'SELECT id, tenant_id, name, code FROM institutions WHERE id = $1 LIMIT 1',
+          [id]
+        );
+        if (!instRes.rowCount) return { code: 404 as const, message: 'Unit not found.' };
+        const inst = instRes.rows[0];
+        if (!u.isSuperAdmin && inst.tenant_id !== u.tenantId) {
+          return { code: 403 as const, message: 'You cannot delete a unit from another organization.' };
+        }
+
+        const totalRes = await client.query<{ cnt: number }>(
+          'SELECT count(*)::int AS cnt FROM institutions WHERE tenant_id = $1',
+          [inst.tenant_id]
+        );
+        if (totalRes.rows[0].cnt <= 1) {
+          return { code: 409 as const, message: 'Cannot delete the last remaining unit of an organization.' };
+        }
+
+        // Prevent deleting the signed-in user's own home unit (FK ON DELETE CASCADE on users.institution_id)
+        const selfRes = await client.query<{ cnt: number }>(
+          'SELECT count(*)::int AS cnt FROM users WHERE institution_id = $1',
+          [id]
+        );
+        const userCount = selfRes.rows[0].cnt;
+        if (userCount > 0) {
+          return {
+            code: 409 as const,
+            message: `This unit has ${userCount} login account(s) assigned to it. Reassign or remove those logins before deleting this unit.`
+          };
+        }
+
+        const peopleRes = await client.query<{ cnt: number }>(
+          'SELECT count(*)::int AS cnt FROM people WHERE institution_id = $1',
+          [id]
+        );
+        const peopleCount = peopleRes.rows[0].cnt;
+        if (peopleCount > 0 && !allowForce) {
+          return {
+            code: 409 as const,
+            message: `This unit contains ${peopleCount} student/staff record(s). Confirm force delete to permanently remove this unit and its records.`,
+            requiresForce: true,
+            peopleCount
+          };
+        }
+
+        await client.query('DELETE FROM institutions WHERE id = $1 AND tenant_id = $2', [id, inst.tenant_id]);
+
+        // Log audit entry against another remaining unit of the tenant (or null)
+        const fallbackRes = await client.query<{ id: string }>(
+          'SELECT id FROM institutions WHERE tenant_id = $1 ORDER BY created_at ASC LIMIT 1',
+          [inst.tenant_id]
+        );
+        await writeAuditLog(client, {
+          tenantId: inst.tenant_id,
+          institutionId: fallbackRes.rows[0]?.id ?? null,
+          actorType: u.isSuperAdmin ? 'SUPER_ADMIN' : 'USER',
+          actorId: u.id,
+          actorLabel: u.name,
+          action: 'INSTITUTION_DELETED',
+          entityType: 'institutions',
+          entityId: inst.id,
+          oldValue: { name: inst.name, code: inst.code, people_count: peopleCount },
+          ipAddress: req.ip
+        });
+
+        return { code: 200 as const, deleted: inst };
+      });
+
+      if (out.code !== 200) {
+        return reply.code(out.code).send({
+          error: 'DELETE_UNIT_BLOCKED',
+          message: out.message,
+          ...('requiresForce' in out ? { requiresForce: out.requiresForce, peopleCount: out.peopleCount } : {})
+        });
+      }
+      return reply.send({ ok: true, deleted: out.deleted });
+    }
+  );
+
   app.get(
     '/api/v1/institutions/:id/branding',
     { preHandler: [requirePermission('branding', 'read')] },

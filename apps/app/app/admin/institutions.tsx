@@ -25,11 +25,44 @@ export default function InstitutionsScreen() {
   const [dupAddr, setDupAddr] = useState('');
   const [duplicating, setDuplicating] = useState(false);
 
+  // Delete Unit state
+  const [deleteTarget, setDeleteTarget] = useState<any | null>(null);
+  const [deleteNeedsForce, setDeleteNeedsForce] = useState(false);
+  const [deleteWarning, setDeleteWarning] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState(false);
+
   const openDuplicate = (inst: any) => {
+    setDeleteTarget(null);
     setDupTarget(inst);
     setDupName(`${inst.name} — Branch 2`);
     setDupCode(`${inst.code}_B2`);
     setDupAddr('');
+  };
+
+  const confirmDeleteUnit = async (force = false) => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setErr(null);
+    try {
+      await apiRequest(`/api/v1/institutions/${deleteTarget.id}${force ? '?force=true' : ''}`, {
+        method: 'DELETE'
+      });
+      setToast(`Deleted unit "${deleteTarget.name}".`);
+      setDeleteTarget(null);
+      setDeleteNeedsForce(false);
+      setDeleteWarning(null);
+      await refreshInstitutions();
+    } catch (e: any) {
+      const msg = e?.message || 'Could not delete unit.';
+      if (msg.toLowerCase().includes('force delete')) {
+        setDeleteNeedsForce(true);
+        setDeleteWarning(msg);
+      } else {
+        setErr(msg);
+      }
+    } finally {
+      setDeleting(false);
+    }
   };
 
   const confirmDuplicate = async () => {
@@ -111,10 +144,50 @@ export default function InstitutionsScreen() {
                 color={theme.accent}
               />
               <Button label="Duplicate Unit" variant="outline" onPress={() => openDuplicate(i)} />
+              {institutions.length > 1 ? (
+                <Button
+                  label="Delete"
+                  variant="danger"
+                  onPress={() => {
+                    setDupTarget(null);
+                    setDeleteNeedsForce(false);
+                    setDeleteWarning(null);
+                    setDeleteTarget(i);
+                  }}
+                />
+              ) : null}
             </View>
           </View>
         ))}
       </Card>
+
+      {deleteTarget ? (
+        <Card style={{ borderColor: '#DC2626', borderWidth: 2 }}>
+          <Text style={{ fontSize: 16, fontWeight: '800', color: '#991B1B', marginBottom: 4 }}>
+            Delete Unit: {deleteTarget.name} ({deleteTarget.code})?
+          </Text>
+          <Text style={{ fontSize: 12.5, color: '#334155', marginBottom: 10 }}>
+            {deleteWarning ?? 'This will permanently delete this unit along with its settings, branding, and ID card templates. Units with assigned login accounts cannot be deleted.'}
+          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            <Button
+              label={deleteNeedsForce ? 'Force Delete Unit & Records' : 'Confirm Delete Unit'}
+              variant="danger"
+              loading={deleting}
+              onPress={() => void confirmDeleteUnit(deleteNeedsForce)}
+            />
+            <Button
+              label="Cancel"
+              variant="outline"
+              onPress={() => {
+                setDeleteTarget(null);
+                setDeleteNeedsForce(false);
+                setDeleteWarning(null);
+              }}
+            />
+          </View>
+        </Card>
+      ) : null}
 
       {dupTarget ? (
         <Card style={{ borderColor: '#0D9488', borderWidth: 2 }}>

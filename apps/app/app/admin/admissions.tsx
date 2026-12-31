@@ -79,10 +79,19 @@ export default function StudentAdmissionsScreen() {
 
   // Camera capture state
   const [camOpen, setCamOpen] = useState(false);
+  const [camFacing, setCamFacing] = useState<'user' | 'environment'>('user');
+  const [camStreamVer, setCamStreamVer] = useState(0);
+  const [camNotice, setCamNotice] = useState<string | null>(null);
   const videoRef = useRef<any>(null);
   const canvasRef = useRef<any>(null);
   const streamRef = useRef<any>(null);
   const photoUploadRef = useRef<any>(null);
+  const camCaptureInputRef = useRef<any>(null);
+
+  const isInsecureHttp =
+    Platform.OS === 'web' &&
+    typeof window !== 'undefined' &&
+    window.isSecureContext === false;
 
   const stopCam = useCallback(() => {
     if (streamRef.current) {
@@ -94,26 +103,55 @@ export default function StudentAdmissionsScreen() {
 
   useEffect(() => () => stopCam(), [stopCam]);
 
-  const startPhotoCam = async () => {
+  // Attach active MediaStream reliably once <video> mounts (fixes black/blank preview!)
+  useEffect(() => {
+    if (!camOpen || Platform.OS !== 'web' || !streamRef.current) return;
+    const v = videoRef.current;
+    if (!v) return;
+    v.srcObject = streamRef.current;
+    void v.play?.().catch(() => {});
+  }, [camOpen, camStreamVer]);
+
+  const startPhotoCam = async (overrideFacing?: 'user' | 'environment') => {
     setErr(null);
+    setCamNotice(null);
+    const desired = overrideFacing ?? camFacing;
     if (Platform.OS !== 'web' || typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      photoUploadRef.current?.click?.();
+      setCamNotice(
+        'Live camera preview needs HTTPS or http://localhost. On a Wi-Fi IP (HTTP), tap "Snap Photo (Phone Cam)" — it opens your camera directly and works everywhere!'
+      );
       return;
     }
     try {
-      const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+      let s: MediaStream;
+      try {
+        s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: desired } }, audio: false });
+      } catch {
+        // Fallback for desktop/laptop webcams that reject facingMode constraints
+        s = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+      }
+      if (streamRef.current) {
+        for (const t of streamRef.current.getTracks?.() ?? []) t.stop();
+      }
       streamRef.current = s;
+      setCamFacing(desired);
       setCamOpen(true);
-      setTimeout(() => {
-        if (videoRef.current) {
-          videoRef.current.srcObject = s;
-          void videoRef.current.play?.().catch(() => {});
-        }
-      }, 100);
-    } catch {
-      setErr('Live camera needs HTTPS or localhost — opening photo upload/camera capture fallback.');
-      photoUploadRef.current?.click?.();
+      setCamStreamVer((n) => n + 1);
+    } catch (e: any) {
+      setCamNotice(
+        e?.name === 'NotAllowedError'
+          ? 'Camera permission blocked in browser. Click the camera/lock icon in the address bar → Allow Camera, OR tap "Snap Photo (Phone Cam)".'
+          : e?.name === 'NotFoundError'
+            ? 'No webcam detected on this device. Tap "Snap Photo (Phone Cam)" or "Upload Image".'
+            : `Could not start live camera (${e?.message || 'error'}). Tap "Snap Photo (Phone Cam)" or "Upload Image".`
+      );
     }
+  };
+
+  const flipPhotoCam = () => {
+    const next: 'user' | 'environment' = camFacing === 'user' ? 'environment' : 'user';
+    setCamFacing(next);
+    if (camOpen) void startPhotoCam(next);
   };
 
   const snapPhoto = () => {
@@ -518,18 +556,33 @@ export default function StudentAdmissionsScreen() {
               <View style={{ flex: 1, minWidth: 200, gap: 8 }}>
                 <Text style={{ fontWeight: '800', color: '#0F2747', fontSize: 13.5 }}>📸 Student Photo (Camera Capture / Upload)</Text>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                  <Button label={camOpen ? 'Capture Photo' : '📷 Capture with Camera'} variant="accent" onPress={camOpen ? snapPhoto : () => void startPhotoCam()} />
+                  <Button label={camOpen ? '📸 Capture Photo' : '📷 Live Camera'} variant="accent" onPress={camOpen ? snapPhoto : () => void startPhotoCam()} />
+                  {camOpen ? <Button label={`↺ Flip (${camFacing === 'user' ? 'Front' : 'Back'})`} variant="outline" onPress={flipPhotoCam} /> : null}
                   {camOpen ? <Button label="Cancel" variant="outline" onPress={stopCam} /> : null}
                   {Platform.OS === 'web' ? (
                     <>
-                      <input ref={photoUploadRef} type="file" accept="image/*" capture="user" style={{ display: 'none' }} onChange={handlePhotoFile} />
+                      <input ref={camCaptureInputRef} type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={handlePhotoFile} />
+                      <input ref={photoUploadRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhotoFile} />
+                      <Button label="📱 Snap Photo (Phone Cam)" variant="primary" onPress={() => camCaptureInputRef.current?.click?.()} />
                       <Button label="Upload Image" variant="outline" onPress={() => photoUploadRef.current?.click?.()} />
                     </>
                   ) : null}
                 </View>
+                {isInsecureHttp ? (
+                  <View style={{ padding: 8, borderRadius: 8, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FCD34D' }}>
+                    <Text style={{ fontSize: 11.5, color: '#92400E', fontWeight: '700' }}>
+                      Live browser camera requires HTTPS or http://localhost. Over Wi-Fi HTTP, tap &quot;Snap Photo (Phone Cam)&quot; — it works directly on every phone!
+                    </Text>
+                  </View>
+                ) : null}
+                {camNotice ? (
+                  <View style={{ padding: 8, borderRadius: 8, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5' }}>
+                    <Text style={{ fontSize: 11.5, color: '#991B1B', fontWeight: '700' }}>{camNotice}</Text>
+                  </View>
+                ) : null}
                 {camOpen && Platform.OS === 'web' ? (
-                  <View style={{ borderRadius: 8, overflow: 'hidden', maxWidth: 220, borderWidth: 2, borderColor: '#0D9488' }}>
-                    {React.createElement('video', { ref: videoRef, playsInline: true, muted: true, style: { width: '100%', display: 'block' } })}
+                  <View style={{ borderRadius: 8, overflow: 'hidden', maxWidth: 260, backgroundColor: '#000000', borderWidth: 2, borderColor: '#0D9488' }}>
+                    {React.createElement('video', { ref: videoRef, autoPlay: true, playsInline: true, muted: true, style: { width: '100%', minHeight: 160, objectFit: 'cover', display: 'block' } })}
                     {React.createElement('canvas', { ref: canvasRef, style: { display: 'none' } })}
                   </View>
                 ) : null}
