@@ -1,6 +1,7 @@
 import { useRouter } from 'expo-router';
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { EducationBoardLogosRow } from '@/components/EducationBoardLogos';
 import { PublicLayout, useSiteInfo } from '@/components/PublicLayout';
 
 const CAMPUS_UNITS = [
@@ -11,33 +12,6 @@ const CAMPUS_UNITS = [
   { icon: '🍽', label: 'Dining Halls & Mess', color: '#D97706' },
   { icon: '☕', label: 'Campus Canteens', color: '#EA580C' },
   { icon: '🚌', label: 'Bus & Transport', color: '#16A34A' }
-];
-
-const EDUCATION_BOARDS = [
-  {
-    code: 'KA',
-    name: 'Karnataka Board',
-    sub: 'KSEAB · SSLC & PU College (SATS Ready)',
-    color: '#B45309',
-    bg: '#FFFBEB',
-    badge: '🏛'
-  },
-  {
-    code: 'MH',
-    name: 'Maharashtra Board',
-    sub: 'MSBSHSE · SSC & HSC Schools & Junior Colleges',
-    color: '#0F766E',
-    bg: '#F0FDFA',
-    badge: '📘'
-  },
-  {
-    code: 'GA',
-    name: 'Goa Board',
-    sub: 'GBSHSE · Secondary & Higher Secondary Education',
-    color: '#4338CA',
-    bg: '#EEF2FF',
-    badge: '🎓'
-  }
 ];
 
 const CAMPUS_DAY_TIMELINE = [
@@ -350,26 +324,13 @@ export default function WelcomePage() {
         </View>
       </View>
 
-      {/* 2. Education Board Logos Section (New — Karnataka, Maharashtra, Goa) */}
+      {/* 2. Education Board Logos Section (Karnataka, Maharashtra, Goa) */}
       <View style={styles.boardsSection}>
         <Text style={styles.sectionEyebrow}>BUILT FOR STATE EDUCATION BOARDS</Text>
-        <Text style={[styles.sectionTitle, { fontSize: 21 }]}>
+        <Text style={[styles.sectionTitle, { fontSize: 22 }]}>
           Welcoming Schools &amp; Colleges Across Your Board
         </Text>
-        <View style={styles.boardsRow}>
-          {EDUCATION_BOARDS.map((b) => (
-            <View key={b.code} style={[styles.boardCard, { backgroundColor: b.bg, borderColor: `${b.color}55` }]}>
-              <View style={[styles.boardEmblem, { backgroundColor: b.color }]}>
-                <Text style={{ fontSize: 20 }}>{b.badge}</Text>
-                <Text style={{ color: '#FFFFFF', fontSize: 9, fontWeight: '900' }}>{b.code}</Text>
-              </View>
-              <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 16, fontWeight: '900', color: '#0F2747' }}>{b.name}</Text>
-                <Text style={{ fontSize: 12, color: '#475569', marginTop: 2 }}>{b.sub}</Text>
-              </View>
-            </View>
-          ))}
-        </View>
+        <EducationBoardLogosRow />
       </View>
 
       {/* 3. Campus Units Strip (includes PGs & Co-Living) */}

@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200" role="img" aria-label="Goa Board (GBSHSE)">
+  <defs>
+    <linearGradient id="gaBlue" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3730A3"/>
+      <stop offset="100%" stop-color="#1E1B4B"/>
+    </linearGradient>
+    <linearGradient id="gaGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FCD34D"/>
+      <stop offset="100%" stop-color="#D97706"/>
+    </linearGradient>
+    <path id="gaTopArc" d="M 32,100 A 68,68 0 1,1 168,100"/>
+    <path id="gaBotArc" d="M 168,102 A 68,68 0 1,1 32,102"/>
+  </defs>
+  <!-- Outer crest circle -->
+  <circle cx="100" cy="100" r="95" fill="#EEF2FF" stroke="url(#gaGold)" stroke-width="5"/>
+  <circle cx="100" cy="100" r="88" fill="none" stroke="#3730A3" stroke-width="2" stroke-dasharray="4 3"/>
+  <circle cx="100" cy="100" r="82" fill="none" stroke="url(#gaBlue)" stroke-width="24"/>
+  <!-- Inner emblem face -->
+  <circle cx="100" cy="100" r="62" fill="#FFFFFF" stroke="url(#gaGold)" stroke-width="3.5"/>
+  <!-- Curved text -->
+  <text font-family="Georgia, 'Times New Roman', serif" font-size="11.5" font-weight="700" fill="#E0E7FF" letter-spacing="1.6">
+    <textPath href="#gaTopArc" startOffset="50%" text-anchor="middle">GOA STATE BOARD</textPath>
+  </text>
+  <text font-family="Arial, sans-serif" font-size="10.5" font-weight="800" fill="#FDE68A" letter-spacing="1.9">
+    <textPath href="#gaBotArc" startOffset="50%" text-anchor="middle">GBSHSE · SSC · HSSC</textPath>
+  </text>
+  <!-- Coastal sun + beacon torch -->
+  <circle cx="100" cy="70" r="11" fill="#FDE68A" stroke="#D97706" stroke-width="1.5"/>
+  <path d="M100 54 C105 62 105 69 100 73 C95 69 95 62 100 54 Z" fill="#F59E0B"/>
+  <!-- Torch pillar -->
+  <polygon points="94,76 106,76 103,104 97,104" fill="url(#gaBlue)"/>
+  <rect x="90" y="74" width="20" height="4" rx="2" fill="url(#gaGold)"/>
+  <!-- Open book -->
+  <path d="M66 101 C80 95 92 97 100 103 C108 97 120 95 134 101 L134 119 C120 113 108 115 100 121 C92 115 80 113 66 119 Z" fill="#EEF2FF" stroke="#3730A3" stroke-width="2.4" stroke-linejoin="round"/>
+  <line x1="100" y1="103" x2="100" y2="121" stroke="#3730A3" stroke-width="2"/>
+  <!-- Goa coastal waves -->
+  <path d="M64 127 Q76 121 88 127 T112 127 T136 127" fill="none" stroke="#0284C7" stroke-width="2.8" stroke-linecap="round"/>
+  <path d="M72 134 Q86 129 100 134 T128 134" fill="none" stroke="#38BDF8" stroke-width="2.2" stroke-linecap="round"/>
+  <!-- Ribbon -->
+  <rect x="74" y="139" width="52" height="14" rx="7" fill="url(#gaBlue)"/>
+  <text x="100" y="149.5" font-family="Arial, sans-serif" font-size="8.2" font-weight="800" fill="#FFFFFF" text-anchor="middle" letter-spacing="0.8">EST. 1975</text>
+</svg>

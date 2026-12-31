@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200" role="img" aria-label="Karnataka State Education Board (KSEAB / PU Board)">
+  <defs>
+    <linearGradient id="kaGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F59E0B"/>
+      <stop offset="50%" stop-color="#D97706"/>
+      <stop offset="100%" stop-color="#92400E"/>
+    </linearGradient>
+    <linearGradient id="kaRed" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#B91C1C"/>
+      <stop offset="100%" stop-color="#7F1D1D"/>
+    </linearGradient>
+    <path id="kaTopArc" d="M 32,100 A 68,68 0 1,1 168,100"/>
+    <path id="kaBotArc" d="M 168,102 A 68,68 0 1,1 32,102"/>
+  </defs>
+  <!-- Outer scalloped seal -->
+  <circle cx="100" cy="100" r="95" fill="#FFFBEB" stroke="url(#kaGold)" stroke-width="5"/>
+  <circle cx="100" cy="100" r="88" fill="none" stroke="#B91C1C" stroke-width="2" stroke-dasharray="4 3"/>
+  <!-- Outer band -->
+  <circle cx="100" cy="100" r="82" fill="none" stroke="url(#kaRed)" stroke-width="24"/>
+  <!-- Inner medallion -->
+  <circle cx="100" cy="100" r="62" fill="#FFFFFF" stroke="url(#kaGold)" stroke-width="3.5"/>
+  <!-- Curved text -->
+  <text font-family="Georgia, 'Times New Roman', serif" font-size="11.5" font-weight="700" fill="#FEF3C7" letter-spacing="1.6">
+    <textPath href="#kaTopArc" startOffset="50%" text-anchor="middle">KARNATAKA STATE BOARD</textPath>
+  </text>
+  <text font-family="Arial, sans-serif" font-size="10.5" font-weight="800" fill="#FDE68A" letter-spacing="2.2">
+    <textPath href="#kaBotArc" startOffset="50%" text-anchor="middle">KSEAB · SSLC · PU</textPath>
+  </text>
+  <!-- Decorative stars -->
+  <polygon points="31,100 34,104 30,104" fill="#FCD34D"/>
+  <polygon points="169,100 172,104 168,104" fill="#FCD34D"/>
+  <!-- Radiant sunrise behind Vidhana/Arch motif -->
+  <g stroke="#F59E0B" stroke-width="2" stroke-linecap="round">
+    <line x1="100" y1="47" x2="100" y2="57"/>
+    <line x1="77" y1="53" x2="82" y2="61"/>
+    <line x1="123" y1="53" x2="118" y2="61"/>
+    <line x1="60" y1="68" x2="68" y2="73"/>
+    <line x1="140" y1="68" x2="132" y2="73"/>
+  </g>
+  <!-- Knowledge Lamp / Flame -->
+  <path d="M100 60 C106 68 107 75 100 79 C93 75 94 68 100 60 Z" fill="#F59E0B"/>
+  <path d="M100 65 C103 70 103 74 100 77 C97 74 97 70 100 65 Z" fill="#FEF08A"/>
+  <!-- Classical dome crest -->
+  <path d="M72 95 C72 82 128 82 128 95 Z" fill="url(#kaRed)" opacity="0.92"/>
+  <rect x="66" y="95" width="68" height="4" rx="2" fill="url(#kaGold)"/>
+  <!-- Open book -->
+  <path d="M65 110 C80 104 92 106 100 112 C108 106 120 104 135 110 L135 130 C120 124 108 126 100 132 C92 126 80 124 65 130 Z" fill="#FEF3C7" stroke="#92400E" stroke-width="2.5" stroke-linejoin="round"/>
+  <line x1="100" y1="112" x2="100" y2="132" stroke="#92400E" stroke-width="2"/>
+  <path d="M71 115 Q84 112 94 117 M71 121 Q84 118 94 123" fill="none" stroke="#B45309" stroke-width="1.5"/>
+  <path d="M129 115 Q116 112 106 117 M129 121 Q116 118 106 123" fill="none" stroke="#B45309" stroke-width="1.5"/>
+  <!-- Ribbon -->
+  <rect x="74" y="137" width="52" height="14" rx="7" fill="url(#kaRed)"/>
+  <text x="100" y="147.5" font-family="Arial, sans-serif" font-size="8.5" font-weight="800" fill="#FFFFFF" text-anchor="middle" letter-spacing="0.8">SATS READY</text>
+</svg>

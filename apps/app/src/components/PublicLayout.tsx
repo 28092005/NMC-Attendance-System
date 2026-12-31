@@ -120,7 +120,7 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
                 {site.brand_name}
               </Text>
               <Text style={[styles.brandSub, isPhone && { fontSize: 8.5, letterSpacing: 0.7 }]} numberOfLines={1}>
-                SCHOOL · PU COLLEGE · HOSTEL · MESS
+                SCHOOL · PU COLLEGE · HOSTEL · PG · MESS
               </Text>
             </View>
           </Pressable>
@@ -224,9 +224,9 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
             </View>
             <Text style={styles.footerText}>{site.tagline}</Text>
             <View style={styles.footerBadges}>
-              <View style={styles.secPill}><Text style={styles.secPillTxt}>RLS Isolated</Text></View>
-              <View style={styles.secPill}><Text style={styles.secPillTxt}>Offline-First</Text></View>
-              <View style={styles.secPill}><Text style={styles.secPillTxt}>Signed QR</Text></View>
+              <View style={styles.secPill}><Text style={styles.secPillTxt}>Campus Isolated</Text></View>
+              <View style={styles.secPill}><Text style={styles.secPillTxt}>Time Constrained Queue</Text></View>
+              <View style={styles.secPill}><Text style={styles.secPillTxt}>Signed ID</Text></View>
               <View style={styles.secPill}><Text style={styles.secPillTxt}>Audit Logged</Text></View>
             </View>
           </View>
@@ -236,6 +236,7 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
             <Text style={styles.footerUnit}>🏫  K-12 Schools</Text>
             <Text style={styles.footerUnit}>🎓  PU & Degree Colleges</Text>
             <Text style={styles.footerUnit}>🏠  Day & Residential Hostels</Text>
+            <Text style={styles.footerUnit}>🛏  PGs & Co-Living</Text>
             <Text style={styles.footerUnit}>🍽  Dining Halls & Mess</Text>
             <Text style={styles.footerUnit}>☕  Campus Canteens</Text>
             <Text style={styles.footerUnit}>🚌  Bus & Transport</Text>

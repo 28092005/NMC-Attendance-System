@@ -314,8 +314,12 @@ export default function PublicPlansPage() {
                     Compare Included Modules Across Plans
                   </Text>
                 </View>
-                <ScrollView horizontal showsHorizontalScrollIndicator>
-                  <View style={{ minWidth: 680 }}>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator
+                  contentContainerStyle={{ flexGrow: 1, minWidth: '100%' }}
+                >
+                  <View style={{ width: '100%', minWidth: 680 }}>
                     <View style={styles.cmpHeader}>
                       <Text style={[styles.cmpCell, { flex: 1.8, fontWeight: '900', color: '#0F2747' }]}>Feature / Module</Text>
                       {plans.map((p) => (
