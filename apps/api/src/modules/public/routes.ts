@@ -157,8 +157,10 @@ export function registerPublicRoutes(app: FastifyInstance): void {
         short_name: string | null;
         tagline: string | null;
         status: string;
+        require_access_code: boolean;
       }>(
-        `SELECT id, slug, display_name, short_name, tagline, status
+        `SELECT id, slug, display_name, short_name, tagline, status,
+                (require_access_code = TRUE AND access_code_unlocked_at IS NULL) AS require_access_code
          FROM tenants WHERE lower(slug) = $1 LIMIT 1`,
         [slug]
       );
@@ -166,7 +168,8 @@ export function registerPublicRoutes(app: FastifyInstance): void {
       const tenant = tRes.rows[0];
       const bRes = await client.query(
         `SELECT primary_color, accent_color, surface_color, text_color, logo_object_key, favicon_object_key,
-                touch_icon_object_key, layout_mode, show_logo_in_header, show_name_in_header
+                touch_icon_object_key, background_image_key, background_opacity,
+                layout_mode, show_logo_in_header, show_name_in_header
          FROM branding_configs WHERE tenant_id = $1 ORDER BY updated_at DESC LIMIT 1`,
         [tenant.id]
       );

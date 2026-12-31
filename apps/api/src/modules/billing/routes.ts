@@ -48,7 +48,7 @@ export function registerBillingRoutes(app: FastifyInstance): void {
           institutions: number;
         }>(
           `SELECT
-             (SELECT count(*)::int FROM users WHERE tenant_id = $1 AND user_category = 'STUDENT' AND is_active = TRUE) AS students,
+             (SELECT count(*)::int FROM people WHERE tenant_id = $1 AND person_type = 'STUDENT' AND is_active = TRUE) AS students,
              (SELECT count(*)::int FROM users WHERE tenant_id = $1 AND user_category IN ('STAFF','ADMIN') AND is_active = TRUE) AS staff,
              (SELECT count(*)::int FROM devices WHERE tenant_id = $1 AND is_active = TRUE) AS devices,
              (SELECT count(*)::int FROM institutions WHERE tenant_id = $1 AND is_active = TRUE) AS institutions`,

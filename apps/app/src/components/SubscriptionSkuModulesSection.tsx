@@ -47,7 +47,7 @@ export function makeDefaultSubscriptionSkuValue(defaultPlanId = ''): Subscriptio
     billing_cycle: 'MONTHLY',
     coupon_code: '',
     start_date: today,
-    end_date: addDaysToDate(today, 365),
+    end_date: addDaysToDate(today, 30),
     reminder_days: [60, 45, 30, 21, 14],
     reminder_daily_from_13: true,
     product_sku: 'FULL_CAMPUS',
@@ -56,6 +56,21 @@ export function makeDefaultSubscriptionSkuValue(defaultPlanId = ''): Subscriptio
     phone_app: true,
     pages: [...locked]
   };
+}
+
+export interface BillingAddonItem {
+  id?: string;
+  code: string;
+  name: string;
+  description?: string;
+  price_paise: number;
+  billing_unit?: string;
+  billing_cycle?: string;
+  allow_on_trial?: boolean;
+  recommended_plan_codes?: string[];
+  max_students_recommended?: number | null;
+  max_devices_recommended?: number | null;
+  max_units_recommended?: number | null;
 }
 
 function SelectBox({
@@ -186,11 +201,17 @@ function CheckboxItem({
  */
 export function SubscriptionSkuModulesSection({
   plans,
+  billingAddons = [],
+  selectedAddonCodes = [],
+  onToggleAddonCode,
   value,
   onChange,
   footer
 }: {
   plans: any[];
+  billingAddons?: BillingAddonItem[];
+  selectedAddonCodes?: string[];
+  onToggleAddonCode?: (code: string) => void;
   value: SubscriptionSkuModulesValue;
   onChange: (next: SubscriptionSkuModulesValue) => void;
   footer?: React.ReactNode;
@@ -198,6 +219,19 @@ export function SubscriptionSkuModulesSection({
   const lockedModules = new Set(resolveLockedModules(value.product_sku));
   const selectedSku = PRODUCT_SKU_OPTIONS.find((s) => s.key === value.product_sku) ?? PRODUCT_SKU_OPTIONS[2];
   const selectedPlan = plans.find((p) => p.id === value.plan_id);
+  const basePaise = Number(selectedPlan?.price_paise ?? 0);
+  const enabledBillingAddons = billingAddons.filter((a) => selectedAddonCodes.includes(a.code));
+  const addonsPaise = enabledBillingAddons.reduce((sum, a) => sum + Number(a.price_paise ?? 0), 0);
+  const totalPaise = basePaise + addonsPaise;
+
+  const syncCycleAndEndFromPlan = (planObj: any, startDate: string): { cycle: SubscriptionSkuModulesValue['billing_cycle']; endDate: string } => {
+    const rawCycle = String(planObj?.billing_cycle ?? 'MONTHLY').toUpperCase();
+    const cycle: SubscriptionSkuModulesValue['billing_cycle'] =
+      rawCycle === 'YEARLY' || rawCycle === 'QUARTERLY' || rawCycle === 'CUSTOM' ? rawCycle : 'MONTHLY';
+    const validDays = Number(planObj?.validity_days ?? 0);
+    const fallbackDays = BILLING_CYCLE_OPTIONS.find((b) => b.value === cycle)?.defaultDays ?? 30;
+    return { cycle, endDate: addDaysToDate(startDate, validDays > 0 ? validDays : fallbackDays) };
+  };
 
   const toggleReminderDay = (days: number) => {
     const exists = value.reminder_days.includes(days);
@@ -314,17 +348,109 @@ export function SubscriptionSkuModulesSection({
         <SelectBox
           label="Plan purchased"
           value={value.plan_id}
-          options={plans.map((p) => ({
-            value: p.id,
-            label: `${p.name} (${p.code}) — ₹${(Number(p.price_paise) / 100).toLocaleString('en-IN')} / ${p.validity_days}d`
-          }))}
-          onChange={(v) => onChange({ ...value, plan_id: v })}
+          options={plans.map((p) => {
+            const cyc = String(p.billing_cycle ?? 'MONTHLY').toLowerCase();
+            const unitLbl = Number(p.validity_days) === 30 ? 'month' : Number(p.validity_days) >= 360 ? 'year' : `${p.validity_days}d`;
+            return {
+              value: p.id,
+              label: `${p.name} (${p.code}) — ₹${(Number(p.price_paise) / 100).toLocaleString('en-IN')} / ${unitLbl}${cyc === 'custom' ? ' (custom)' : ''}`
+            };
+          })}
+          onChange={(v) => {
+            const nextPlan = plans.find((p) => p.id === v);
+            if (!nextPlan) {
+              onChange({ ...value, plan_id: v });
+              return;
+            }
+            const { cycle, endDate } = syncCycleAndEndFromPlan(nextPlan, value.start_date);
+            const isTrialPlan = nextPlan.code === 'FREE_TRIAL' || Number(nextPlan.price_paise ?? 0) === 0;
+            onChange({
+              ...value,
+              plan_id: v,
+              status: isTrialPlan ? 'TRIAL' : value.status,
+              billing_cycle: cycle,
+              end_date: endDate
+            });
+          }}
         />
         {selectedPlan ? (
           <View style={styles.corePill}>
             <Text style={{ fontSize: 12, fontWeight: '700', color: '#0F2747' }}>
-              Limits: {plural(selectedPlan.max_students, 'student')} · {formatNumber(selectedPlan.max_staff)} staff · {plural(selectedPlan.max_devices, 'scanner device')} · {plural(selectedPlan.max_institutions, 'unit')}
+              Limits: {plural(selectedPlan.max_students, 'student')} · {formatNumber(selectedPlan.max_staff)} staff · {plural(selectedPlan.max_devices, 'scanner device')} · {plural(selectedPlan.max_institutions, 'unit')} · Valid {plural(selectedPlan.validity_days, 'day')} ({String(selectedPlan.billing_cycle ?? 'MONTHLY').toLowerCase()})
             </Text>
+          </View>
+        ) : null}
+
+        {/* Dynamic Priced Add-On Services from DB */}
+        {billingAddons.length > 0 && onToggleAddonCode ? (
+          <View style={{ marginTop: 14 }}>
+            <Text style={[styles.fieldLabel, { marginBottom: 6 }]}>Paid Add-On Services (Live DB Pricing)</Text>
+            <View style={styles.addonGrid}>
+              {billingAddons.map((addon) => {
+                const checked = selectedAddonCodes.includes(addon.code);
+                const priceInr = Number(addon.price_paise ?? 0) / 100;
+                const isTrialPlan = selectedPlan?.code === 'FREE_TRIAL' || Number(selectedPlan?.price_paise ?? 0) === 0;
+                const trialNote = isTrialPlan && !addon.allow_on_trial ? ' · Requires Paid override' : '';
+                return (
+                  <Pressable
+                    key={addon.code}
+                    onPress={() => onToggleAddonCode(addon.code)}
+                    style={[
+                      styles.addonCard,
+                      checked && { borderColor: '#0D9488', borderWidth: 1.5, backgroundColor: '#F0FDFA' }
+                    ]}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                      <View style={[styles.checkbox, checked && { backgroundColor: '#0D9488', borderColor: '#0D9488' }]}>
+                        {checked ? <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 11 }}>✓</Text> : null}
+                      </View>
+                      <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F172A', flex: 1 }}>{addon.name}</Text>
+                      <Text style={{ fontSize: 12.5, fontWeight: '900', color: checked ? '#0D9488' : '#0F2747' }}>
+                        +₹{formatNumber(priceInr)}
+                      </Text>
+                    </View>
+                    <Text style={{ fontSize: 11, color: '#64748B', marginTop: 4 }}>
+                      {String(addon.billing_unit ?? 'PER_ORG').replace(/_/g, ' ').toLowerCase()}
+                      {trialNote}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
+
+        {/* Live Itemized Total Summary */}
+        {selectedPlan ? (
+          <View style={[styles.corePill, { marginTop: 14, backgroundColor: '#F0FDFA', borderColor: '#0D9488', borderWidth: 1.5 }]}>
+            <Text style={{ fontSize: 12, fontWeight: '900', color: '#0F2747', marginBottom: 6 }}>
+              LIVE AMOUNT SUMMARY TO COLLECT
+            </Text>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 3 }}>
+              <Text style={{ fontSize: 12.5, color: '#334155' }}>
+                Base Plan: {selectedPlan.name} ({String(value.billing_cycle).toLowerCase()})
+              </Text>
+              <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#0F2747' }}>
+                ₹{formatNumber(basePaise / 100)}
+              </Text>
+            </View>
+            {enabledBillingAddons.map((a) => (
+              <View key={`sum-${a.code}`} style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 2 }}>
+                <Text style={{ fontSize: 12, color: '#0F766E' }}>+ Add-On: {a.name}</Text>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#0F766E' }}>
+                  +₹{formatNumber(Number(a.price_paise ?? 0) / 100)}
+                </Text>
+              </View>
+            ))}
+            <View style={{ height: 1, backgroundColor: '#99F6E4', marginVertical: 6 }} />
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+              <Text style={{ fontSize: 14, fontWeight: '900', color: '#0F2747' }}>
+                Total Amount to Collect
+              </Text>
+              <Text style={{ fontSize: 18, fontWeight: '900', color: '#0D9488' }}>
+                ₹{formatNumber(totalPaise / 100)}
+              </Text>
+            </View>
           </View>
         ) : null}
       </Card>

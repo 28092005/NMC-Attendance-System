@@ -727,7 +727,7 @@ export default function SuperOrganizationsConsole() {
 
       {/* Plan Upgrade / Downgrade Analytics + Super Admin Workspace Takeout */}
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginTop: 12 }}>
-        <Card style={{ flex: 1, minWidth: 290, borderColor: '#0D9488', borderWidth: 1.5 }}>
+        <Card style={{ flex: 1, minWidth: 260, maxWidth: '100%', borderColor: '#0D9488', borderWidth: 1.5 }}>
           <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#0F2747', marginBottom: 6 }}>
             Plan Upgrade / Downgrade Analytics (90 Days)
           </Text>
@@ -751,7 +751,7 @@ export default function SuperOrganizationsConsole() {
           )}
         </Card>
 
-        <Card style={{ flex: 1, minWidth: 320 }}>
+        <Card style={{ flex: 1, minWidth: 260, maxWidth: '100%' }}>
           <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#0F2747', marginBottom: 4 }}>
             Complete Org / Platform Takeout Archive (v2.0)
           </Text>
@@ -1038,7 +1038,10 @@ export default function SuperOrganizationsConsole() {
                       {org.active_subscription?.expires_at
                         ? `Exp: ${formatDate(org.active_subscription.expires_at)}`
                         : '—'}{' '}
-                      · ₹{org.active_subscription ? formatNumber(Math.round(Number(org.active_subscription.price_paise) / 100)) : '0'}
+                      · ₹{org.active_subscription ? formatNumber(Math.round(Number(org.total_amount_paise ?? org.active_subscription.price_paise) / 100)) : '0'}
+                      {Number(org.addons_total_paise ?? 0) > 0
+                        ? ` (incl. +₹${formatNumber(Math.round(Number(org.addons_total_paise) / 100))} add-ons)`
+                        : ''}
                     </Text>
                   </View>
 
@@ -1094,9 +1097,8 @@ export default function SuperOrganizationsConsole() {
                     <Pressable
                       style={styles.actBtn}
                       onPress={() => {
-                        const planInr = org.active_subscription?.price_paise
-                          ? Math.round(Number(org.active_subscription.price_paise) / 100)
-                          : null;
+                        const totalPaise = Number(org.total_amount_paise ?? org.active_subscription?.price_paise ?? 0);
+                        const planInr = totalPaise > 0 ? Math.round(totalPaise / 100) : null;
                         const d = new Date();
                         d.setDate(d.getDate() + 15);
                         setChargeAmount(planInr);
@@ -1109,9 +1111,8 @@ export default function SuperOrganizationsConsole() {
                     <Pressable
                       style={[styles.actBtn, { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}
                       onPress={() => {
-                        const planInr = org.active_subscription?.price_paise
-                          ? Math.round(Number(org.active_subscription.price_paise) / 100)
-                          : null;
+                        const totalPaise = Number(org.total_amount_paise ?? org.active_subscription?.price_paise ?? 0);
+                        const planInr = totalPaise > 0 ? Math.round(totalPaise / 100) : null;
                         setPaidAmount(planInr);
                         setPaidDate(new Date().toISOString().slice(0, 10));
                         setPaidTarget(org);
@@ -1457,14 +1458,14 @@ const styles = StyleSheet.create({
   filterPillsWrap: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, flex: 1, minWidth: 200 },
   searchInput: { minWidth: 200, flex: 1, height: 42, borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 12, backgroundColor: '#FFFFFF', color: '#0F172A' },
   filterPill: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFFFFF' },
-  orgRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 14, paddingVertical: 14, borderTopWidth: 1, borderColor: '#E2E8F0' },
-  colOrg: { flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 220, flex: 1.4 },
+  orgRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-start', gap: 12, paddingVertical: 14, borderTopWidth: 1, borderColor: '#E2E8F0', maxWidth: '100%' },
+  colOrg: { flexDirection: 'row', alignItems: 'center', gap: 10, minWidth: 180, flex: 1.3 },
   orgAvatar: { width: 40, height: 40, borderRadius: 8, backgroundColor: '#0F2747', alignItems: 'center', justifyContent: 'center' },
-  colMeta: { minWidth: 160, flex: 1 },
-  colSub: { minWidth: 170, flex: 1 },
-  colFeats: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, minWidth: 180, flex: 1.2 },
+  colMeta: { minWidth: 140, flex: 0.9 },
+  colSub: { minWidth: 155, flex: 1 },
+  colFeats: { flexDirection: 'row', flexWrap: 'wrap', gap: 4, minWidth: 140, flex: 1 },
   featPill: { backgroundColor: '#F1F5F9', borderWidth: 1, borderColor: '#CBD5E1', paddingHorizontal: 7, paddingVertical: 3, borderRadius: 6 },
-  colActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, minWidth: 260, flex: 1.6, justifyContent: 'flex-end' },
+  colActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, width: '100%', paddingTop: 6, justifyContent: 'flex-start' },
   actBtn: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFFFFF' },
   actText: { fontSize: 12, fontWeight: '700', color: '#0F2747' },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },

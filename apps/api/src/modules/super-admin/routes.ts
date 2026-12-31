@@ -609,21 +609,45 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
       const addons = { ...DEFAULT_ADDON_PACKS, ...(body.addon_packs ?? {}) };
       const enforcedPages = enforceSkuModules(sku, body.enabled_modules?.pages ?? []);
       const subCfg = body.subscription;
-      const subStatus = subCfg?.status ?? 'ACTIVE';
+      const subStatus = subCfg?.status ?? (Number(plan.price_paise ?? 0) === 0 ? 'TRIAL' : 'ACTIVE');
       const tenantInitialStatus = subStatus === 'TRIAL' ? 'TRIAL' : 'ACTIVE';
-      const rawCycle = subCfg?.billing_cycle || plan.billing_cycle;
-      const normalizedSubCycle = normalizeBillingCycle(rawCycle, {
-        validityDays: plan.validity_days,
-        startsAt: subCfg?.start_date,
-        expiresAt: subCfg?.end_date
-      });
-      const billingCycle = normalizedSubCycle === 'UNKNOWN' ? 'MONTHLY' : normalizedSubCycle;
+      const rawCycle = String(subCfg?.billing_cycle || plan.billing_cycle || 'MONTHLY').trim().toUpperCase();
+      const billingCycle = ['MONTHLY', 'QUARTERLY', 'YEARLY', 'CUSTOM'].includes(rawCycle) ? rawCycle : String(plan.billing_cycle || 'MONTHLY').toUpperCase();
       const reminderDays = subCfg?.reminder_days ?? [...DEFAULT_REMINDER_DAYS];
       const reminderDaily = subCfg?.reminder_daily_from_13 ?? true;
 
+      // Authoritative backend pricing recalculation: Base plan + active DB add-on services
+      const requestedAddonCodes = Array.from(new Set((body.selected_addon_codes ?? []).map((c) => c.trim().toUpperCase()).filter(Boolean)));
+      let resolvedAddons: Array<{ code: string; name: string; price_paise: number; billing_unit: string; billing_cycle: string }> = [];
+      if (requestedAddonCodes.length > 0) {
+        const addonRes = await client.query<{
+          code: string;
+          name: string;
+          price_paise: number;
+          billing_unit: string;
+          billing_cycle: string;
+        }>(
+          `SELECT code, name, price_paise, billing_unit, billing_cycle
+           FROM addon_services
+           WHERE is_active = TRUE AND upper(code) = ANY($1::text[])
+           ORDER BY sort_order ASC, name ASC`,
+          [requestedAddonCodes]
+        );
+        resolvedAddons = addonRes.rows.map((a) => ({
+          code: a.code,
+          name: a.name,
+          price_paise: Number(a.price_paise ?? 0),
+          billing_unit: a.billing_unit,
+          billing_cycle: a.billing_cycle
+        }));
+      }
+      const basePaise = Number(plan.price_paise ?? 0);
+      const addonsPaise = resolvedAddons.reduce((sum, a) => sum + a.price_paise, 0);
+      const totalPaise = basePaise + addonsPaise;
+
       const tRes = await client.query(
-        `INSERT INTO tenants (slug, legal_name, display_name, short_name, tagline, status, primary_contact_email, primary_contact_phone, onboarded_at, product_sku, addon_packs, enabled_modules, custom_fields, auth_delivery_mode, require_first_login_pw_change)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now(),$9,$10::jsonb,$11::jsonb,$12::jsonb,$13,$14)
+        `INSERT INTO tenants (slug, legal_name, display_name, short_name, tagline, status, primary_contact_email, primary_contact_phone, onboarded_at, product_sku, addon_packs, selected_addons, enabled_modules, custom_fields, auth_delivery_mode, require_first_login_pw_change)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now(),$9,$10::jsonb,$11::jsonb,$12::jsonb,$13::jsonb,$14,$15)
          RETURNING *`,
         [
           body.slug,
@@ -636,6 +660,7 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
           body.primary_contact_phone || '',
           sku,
           JSON.stringify(addons),
+          JSON.stringify(resolvedAddons),
           JSON.stringify({
             web_app: body.enabled_modules?.web_app ?? true,
             phone_app: body.enabled_modules?.phone_app ?? true,
@@ -652,15 +677,16 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
       const startsAt = subCfg?.start_date ? new Date(`${subCfg.start_date}T00:00:00.000Z`) : new Date();
       const expiresAt = subCfg?.end_date
         ? new Date(`${subCfg.end_date}T23:59:59.000Z`)
-        : new Date(startsAt.getTime() + plan.validity_days * 86_400_000);
-      const graceEndsAt = new Date(expiresAt.getTime() + plan.grace_period_days * 86_400_000);
-      await client.query(
+        : new Date(startsAt.getTime() + Number(plan.validity_days || 30) * 86_400_000);
+      const graceEndsAt = new Date(expiresAt.getTime() + Number(plan.grace_period_days || 7) * 86_400_000);
+      const subInsertRes = await client.query(
         `INSERT INTO subscriptions (
            tenant_id, plan_id, status, billing_cycle, coupon_code,
            starts_at, expires_at, grace_ends_at, reminder_days, reminder_daily_from_13,
            limits_snapshot, modules_snapshot
          )
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::int[],$10,$11::jsonb,$12::jsonb)`,
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9::int[],$10,$11::jsonb,$12::jsonb)
+         RETURNING id`,
         [
           tenant.id,
           plan.id,
@@ -681,6 +707,32 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
           JSON.stringify(enforcedPages)
         ]
       );
+
+      // Generate onboarding invoice including base plan + enabled add-on services
+      const invNum = `INV-${tenant.slug.slice(0, 6).toUpperCase().replace(/[^A-Z0-9]/g, 'X')}-${Date.now().toString().slice(-6)}`;
+      const dueDate = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
+      const breakdownLines = [
+        `Plan: ${plan.name} (${billingCycle}) — ₹${(basePaise / 100).toLocaleString('en-IN')}`,
+        ...resolvedAddons.map((a) => `Add-On: ${a.name} (${a.billing_unit}) — ₹${(a.price_paise / 100).toLocaleString('en-IN')}`),
+        `Total: ₹${(totalPaise / 100).toLocaleString('en-IN')}`
+      ];
+      const invRes = await client.query(
+        `INSERT INTO invoices (tenant_id, subscription_id, invoice_number, amount_paise, currency, status, due_date, notes, paid_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7::date,$8,$9)
+         RETURNING id, invoice_number, amount_paise, status, due_date`,
+        [
+          tenant.id,
+          subInsertRes.rows[0].id,
+          invNum,
+          totalPaise,
+          plan.currency || 'INR',
+          totalPaise === 0 ? 'PAID' : 'ISSUED',
+          dueDate,
+          breakdownLines.join('\n'),
+          totalPaise === 0 ? new Date().toISOString() : null
+        ]
+      );
+      const invoice = invRes.rows[0];
 
       const createdInstitutions: any[] = [];
       for (const unit of normalizedUnits) {
@@ -761,7 +813,14 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
         institutions: createdInstitutions,
         adminUser: adminRes.rows[0],
         temporaryPassword: tempPassword,
-        tempPasswordExpiresAt: tempExpiresAt.toISOString()
+        tempPasswordExpiresAt: tempExpiresAt.toISOString(),
+        pricing: {
+          base_price_paise: basePaise,
+          addons_total_paise: addonsPaise,
+          total_amount_paise: totalPaise,
+          selected_addons: resolvedAddons,
+          invoice
+        }
       };
     });
 
@@ -881,11 +940,40 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
         ? new Date(`${body.end_date}T23:59:59.000Z`)
         : new Date(startsAt.getTime() + days * 86_400_000);
       const graceEndsAt = new Date(expiresAt.getTime() + plan.grace_period_days * 86_400_000);
-      const billingCycle = body.billing_cycle ?? 'MONTHLY';
+      const billingCycle = (body.billing_cycle ?? plan.billing_cycle ?? 'MONTHLY').toUpperCase();
       const reminderDays = body.reminder_days ?? [...DEFAULT_REMINDER_DAYS];
       const reminderDaily = body.reminder_daily_from_13 ?? true;
       const nextSku = body.product_sku ?? curTenant.product_sku ?? 'FULL_CAMPUS';
       const nextAddons = { ...DEFAULT_ADDON_PACKS, ...(curTenant.addon_packs ?? {}), ...(body.addon_packs ?? {}) };
+      let nextSelectedAddonsJson: string | null = null;
+      if (body.selected_addon_codes !== undefined) {
+        const codes = Array.from(new Set(body.selected_addon_codes.map((c) => c.trim().toUpperCase()).filter(Boolean)));
+        if (codes.length === 0) {
+          nextSelectedAddonsJson = '[]';
+        } else {
+          const addonRes = await client.query<{
+            code: string;
+            name: string;
+            price_paise: number;
+            billing_unit: string;
+            billing_cycle: string;
+          }>(
+            `SELECT code, name, price_paise, billing_unit, billing_cycle
+             FROM addon_services WHERE is_active = TRUE AND upper(code) = ANY($1::text[])
+             ORDER BY sort_order ASC, name ASC`,
+            [codes]
+          );
+          nextSelectedAddonsJson = JSON.stringify(
+            addonRes.rows.map((a) => ({
+              code: a.code,
+              name: a.name,
+              price_paise: Number(a.price_paise ?? 0),
+              billing_unit: a.billing_unit,
+              billing_cycle: a.billing_cycle
+            }))
+          );
+        }
+      }
       const existingMod = curTenant.enabled_modules ?? {};
       const nextPages = enforceSkuModules(nextSku, body.enabled_modules?.pages ?? existingMod.pages ?? []);
       const nextEnabledModules = {
@@ -951,10 +1039,17 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
               : body.status === 'EXPIRED'
                 ? 'EXPIRED'
                 : 'SUSPENDED';
-      await client.query(
-        `UPDATE tenants SET status = $1, product_sku = $2, addon_packs = $3::jsonb, enabled_modules = $4::jsonb WHERE id = $5`,
-        [nextTenantStatus, nextSku, JSON.stringify(nextAddons), JSON.stringify(nextEnabledModules), id]
-      );
+      if (nextSelectedAddonsJson !== null) {
+        await client.query(
+          `UPDATE tenants SET status = $1, product_sku = $2, addon_packs = $3::jsonb, selected_addons = $4::jsonb, enabled_modules = $5::jsonb WHERE id = $6`,
+          [nextTenantStatus, nextSku, JSON.stringify(nextAddons), nextSelectedAddonsJson, JSON.stringify(nextEnabledModules), id]
+        );
+      } else {
+        await client.query(
+          `UPDATE tenants SET status = $1, product_sku = $2, addon_packs = $3::jsonb, enabled_modules = $4::jsonb WHERE id = $5`,
+          [nextTenantStatus, nextSku, JSON.stringify(nextAddons), JSON.stringify(nextEnabledModules), id]
+        );
+      }
       await writeAuditLog(client, {
         tenantId: id,
         actorType: 'SUPER_ADMIN',

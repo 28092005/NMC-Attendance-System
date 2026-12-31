@@ -9,6 +9,7 @@ import {
   addDaysToDate,
   makeDefaultSubscriptionSkuValue,
   SubscriptionSkuModulesSection,
+  type BillingAddonItem,
   type SubscriptionSkuModulesValue
 } from '@/components/SubscriptionSkuModulesSection';
 import { Badge, Banner, Button, Card, FormField, LoadingView, Toast, ToggleRow } from '@/components/ui';
@@ -38,6 +39,8 @@ export default function SuperTenantDetailScreen() {
 
   const [tenant, setTenant] = useState<any | null>(null);
   const [plans, setPlans] = useState<any[]>([]);
+  const [billingAddons, setBillingAddons] = useState<BillingAddonItem[]>([]);
+  const [selectedAddonCodes, setSelectedAddonCodes] = useState<string[]>([]);
   const [fieldRulesList, setFieldRulesList] = useState<{ field_key: string; label: string; is_required: boolean; is_visible: boolean }[]>([]);
   const [customFields, setCustomFields] = useState<Record<string, string>>({});
   const [subConfig, setSubConfig] = useState<SubscriptionSkuModulesValue>(makeDefaultSubscriptionSkuValue());
@@ -97,21 +100,27 @@ export default function SuperTenantDetailScreen() {
     setNotFound(false);
     setErr(null);
     try {
-      const [tRes, pRes, frRes, delRes] = await Promise.all([
+      const [tRes, pRes, aRes, frRes, delRes] = await Promise.all([
         apiRequest<{ tenant: any; redirectToSlug: string | null }>(
           `/api/v1/super/tenants/${encodeURIComponent(String(slug))}`
         ),
         apiRequest<{ items: any[] }>('/api/v1/super/plans'),
+        apiRequest<{ items: BillingAddonItem[] }>('/api/v1/super/addons').catch(() => ({ items: [] })),
         apiRequest<{ items: any[] }>('/api/v1/super/field-rules').catch(() => ({ items: [] })),
         apiRequest<{ resolved_default: string; trial_default: string }>('/api/v1/super/delivery-resolution').catch(() => null)
       ]);
       if (delRes) setDeliveryInfo(delRes);
+      setBillingAddons((aRes.items ?? []).filter((a: any) => a.is_active !== false));
       if (tRes.redirectToSlug && tRes.redirectToSlug !== slug) {
         router.replace(`/super/tenants/${tRes.redirectToSlug}` as any);
         return;
       }
       const t = tRes.tenant;
       setTenant(t);
+      const savedAddons: any[] = Array.isArray(t.selected_addons) ? t.selected_addons : [];
+      setSelectedAddonCodes(
+        savedAddons.map((a) => String(typeof a === 'string' ? a : a?.code ?? '').trim().toUpperCase()).filter(Boolean)
+      );
       setFieldRulesList(frRes.items ?? []);
       setCustomFields(
         t.custom_fields && typeof t.custom_fields === 'object' ? { ...t.custom_fields } : {}
@@ -338,6 +347,7 @@ export default function SuperTenantDetailScreen() {
           reminder_daily_from_13: subConfig.reminder_daily_from_13,
           product_sku: subConfig.product_sku,
           addon_packs: subConfig.addon_packs,
+          selected_addon_codes: selectedAddonCodes,
           enabled_modules: {
             web_app: subConfig.web_app,
             phone_app: subConfig.phone_app,
@@ -597,6 +607,11 @@ export default function SuperTenantDetailScreen() {
           </View>
           <SubscriptionSkuModulesSection
             plans={plans}
+            billingAddons={billingAddons}
+            selectedAddonCodes={selectedAddonCodes}
+            onToggleAddonCode={(code) =>
+              setSelectedAddonCodes((cur) => (cur.includes(code) ? cur.filter((c) => c !== code) : [...cur, code]))
+            }
             value={subConfig}
             onChange={setSubConfig}
             footer={

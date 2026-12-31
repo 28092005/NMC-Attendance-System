@@ -70,12 +70,17 @@ export default function SuperEnquiriesScreen() {
   }, []);
 
   const navigateToOnboard = (item: any) => {
+    const addonCodes = Array.isArray(item.selected_addons)
+      ? item.selected_addons.map((a: any) => (typeof a === 'string' ? a : a?.code)).filter(Boolean)
+      : [];
     const qs = new URLSearchParams({
       org: item.organization_name ?? '',
       name: item.name ?? '',
       email: item.email ?? '',
       phone: item.phone ?? '',
-      ...(item.plan_interest_code ? { plan: item.plan_interest_code } : {})
+      ...(item.plan_interest_code ? { plan: item.plan_interest_code } : {}),
+      ...(item.onboarding_mode ? { mode: item.onboarding_mode } : {}),
+      ...(addonCodes.length > 0 ? { addons: addonCodes.join(',') } : {})
     });
     router.push(`/super/onboard?${qs.toString()}` as any);
   };

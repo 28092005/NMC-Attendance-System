@@ -166,7 +166,9 @@ export function registerSuperConsoleRoutes(app: FastifyInstance): void {
            (SELECT json_build_object(
              'id', s.id, 'plan_id', s.plan_id, 'status', s.status,
              'starts_at', s.starts_at, 'expires_at', s.expires_at, 'grace_ends_at', s.grace_ends_at,
-             'plan_name', p.name, 'plan_code', p.code, 'billing_cycle', p.billing_cycle,
+             'plan_name', p.name, 'plan_code', p.code,
+             'billing_cycle', COALESCE(NULLIF(trim(s.billing_cycle), ''), p.billing_cycle),
+             'plan_billing_cycle', p.billing_cycle,
              'validity_days', p.validity_days, 'price_paise', p.price_paise
            ) FROM subscriptions s JOIN plans p ON p.id = s.plan_id
              WHERE s.tenant_id = t.id ORDER BY s.created_at DESC LIMIT 1) AS active_subscription,
@@ -188,19 +190,30 @@ export function registerSuperConsoleRoutes(app: FastifyInstance): void {
       );
 
       return {
-        items: rowsRes.rows.map((row) => ({
-          ...row,
-          active_subscription: row.active_subscription
-            ? {
-                ...row.active_subscription,
-                normalized_billing_cycle: normalizeBillingCycle(row.active_subscription.billing_cycle, {
-                  validityDays: row.active_subscription.validity_days,
-                  startsAt: row.active_subscription.starts_at,
-                  expiresAt: row.active_subscription.expires_at
-                })
-              }
-            : null
-        })),
+        items: rowsRes.rows.map((row) => {
+          const chosenAddons: any[] = Array.isArray(row.selected_addons) ? row.selected_addons : [];
+          const basePaise = Number(row.active_subscription?.price_paise ?? 0);
+          const addonsPaise = chosenAddons.reduce((sum, a) => sum + Number(a?.price_paise ?? 0), 0);
+          const totalPaise = basePaise + addonsPaise;
+          return {
+            ...row,
+            base_price_paise: basePaise,
+            addons_total_paise: addonsPaise,
+            total_amount_paise: totalPaise,
+            active_subscription: row.active_subscription
+              ? {
+                  ...row.active_subscription,
+                  addons_total_paise: addonsPaise,
+                  total_amount_paise: totalPaise,
+                  normalized_billing_cycle: normalizeBillingCycle(row.active_subscription.billing_cycle, {
+                    validityDays: row.active_subscription.validity_days,
+                    startsAt: row.active_subscription.starts_at,
+                    expiresAt: row.active_subscription.expires_at
+                  })
+                }
+              : null
+          };
+        }),
         pagination: {
           page,
           limit,

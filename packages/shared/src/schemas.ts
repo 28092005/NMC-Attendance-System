@@ -420,6 +420,7 @@ export const onboardTenantSchema = z.object({
   subscription: subscriptionConfigSchema.optional(),
   product_sku: productSkuSchema.optional().default('FULL_CAMPUS'),
   addon_packs: addonPacksSchema.optional(),
+  selected_addon_codes: z.array(z.string().trim().max(40)).optional().default([]),
   enabled_modules: z
     .object({
       web_app: z.boolean().default(true),
@@ -476,6 +477,7 @@ export const updateTenantSubscriptionSchema = z.object({
   reminder_daily_from_13: z.boolean().optional(),
   product_sku: productSkuSchema.optional(),
   addon_packs: addonPacksSchema.optional(),
+  selected_addon_codes: z.array(z.string().trim().max(40)).optional(),
   enabled_modules: z
     .object({
       web_app: z.boolean().default(true),

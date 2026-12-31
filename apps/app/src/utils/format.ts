@@ -47,6 +47,13 @@ export function formatBillingCycle(
   expiresAt?: string | null,
   daysRemaining?: number | null
 ): string {
+  const raw = String(cycle ?? '').trim().toUpperCase();
+  if (raw === 'YEARLY' || raw === 'ANNUAL' || raw === 'ANNUALLY') return 'Yearly (Annual)';
+  if (raw === 'HALF_YEARLY' || raw === 'SEMI_ANNUAL') return 'Half-Yearly';
+  if (raw === 'QUARTERLY') return 'Quarterly';
+  if (raw === 'MONTHLY') return 'Monthly';
+  if (raw === 'CUSTOM') return 'Custom';
+
   let spanDays: number | null = null;
   if (startsAt && expiresAt) {
     const s = new Date(startsAt).getTime();
@@ -56,15 +63,10 @@ export function formatBillingCycle(
     }
   }
   const effectiveDays = spanDays ?? (typeof daysRemaining === 'number' ? daysRemaining : null);
-  const raw = String(cycle ?? '').trim().toUpperCase();
-
-  if (effectiveDays !== null && effectiveDays >= 330 && (!raw || raw === 'MONTHLY')) {
-    return 'Yearly (Annual)';
-  }
-  if (raw === 'YEARLY' || raw === 'ANNUAL' || raw === 'ANNUALLY') return 'Yearly (Annual)';
-  if (raw === 'HALF_YEARLY' || raw === 'SEMI_ANNUAL') return 'Half-Yearly';
-  if (raw === 'QUARTERLY') return 'Quarterly';
-  if (raw === 'MONTHLY') return 'Monthly';
+  if (effectiveDays !== null && effectiveDays >= 330) return 'Yearly (Annual)';
+  if (effectiveDays !== null && effectiveDays >= 170 && effectiveDays <= 200) return 'Half-Yearly';
+  if (effectiveDays !== null && effectiveDays >= 80 && effectiveDays <= 100) return 'Quarterly';
+  if (effectiveDays !== null && effectiveDays >= 25 && effectiveDays <= 35) return 'Monthly';
   if (!raw) return '—';
   return formatStatusLabel(raw);
 }

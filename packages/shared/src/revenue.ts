@@ -74,16 +74,16 @@ export function normalizeBillingCycle(
 
   const validityDays = safeNonNegativeNumber(opts?.validityDays);
   const spanDays = computeSpanDays(opts?.startsAt, opts?.expiresAt);
+  // If explicit plan validityDays is provided, trust it (30d stays MONTHLY even on a 365d manual row).
+  // Only fall back to spanDays when validityDays is absent/0 (legacy rows without plan validity).
   const effectiveDays = validityDays > 0 ? validityDays : spanDays ?? 0;
-
   if (effectiveDays >= 330 && (cycle === 'UNKNOWN' || cycle === 'MONTHLY')) {
     return 'YEARLY';
   }
-  if (effectiveDays >= 170 && effectiveDays <= 200 && cycle === 'UNKNOWN') {
-    return 'HALF_YEARLY';
-  }
-  if (effectiveDays >= 80 && effectiveDays <= 100 && cycle === 'UNKNOWN') {
-    return 'QUARTERLY';
+  if (cycle === 'UNKNOWN') {
+    if (effectiveDays >= 170 && effectiveDays <= 200) return 'HALF_YEARLY';
+    if (effectiveDays >= 80 && effectiveDays <= 100) return 'QUARTERLY';
+    if (effectiveDays >= 25 && effectiveDays <= 35) return 'MONTHLY';
   }
 
   return cycle;

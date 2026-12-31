@@ -7,8 +7,10 @@ import { AppShell } from '@/components/AppShell';
 import { PasswordStrengthMeter } from '@/components/PasswordStrengthMeter';
 import { PhoneField } from '@/components/PhoneField';
 import {
+  addDaysToDate,
   makeDefaultSubscriptionSkuValue,
   SubscriptionSkuModulesSection,
+  type BillingAddonItem,
   type SubscriptionSkuModulesValue
 } from '@/components/SubscriptionSkuModulesSection';
 import { Badge, Banner, Button, Card, FormField, LoadingView, Toast, ToggleRow } from '@/components/ui';
@@ -44,11 +46,15 @@ export default function SuperOnboardOrganizationPage() {
     email?: string;
     phone?: string;
     plan?: string;
+    mode?: string;
+    addons?: string;
   }>();
   const { theme } = useTheme();
   const prefilledRef = useRef(false);
 
   const [plans, setPlans] = useState<any[]>([]);
+  const [billingAddons, setBillingAddons] = useState<BillingAddonItem[]>([]);
+  const [selectedAddonCodes, setSelectedAddonCodes] = useState<string[]>([]);
   const [fieldRulesList, setFieldRulesList] = useState<{ field_key: string; is_required: boolean; is_visible: boolean; label: string }[]>([]);
   const [fieldRules, setFieldRules] = useState<Record<string, { is_required: boolean; is_visible: boolean; label: string }>>({});
   const [customFieldValues, setCustomFieldValues] = useState<Record<string, string>>({});
@@ -68,6 +74,9 @@ export default function SuperOnboardOrganizationPage() {
     tempPassword: string;
     expiresAt: string;
     unitCount: number;
+    invoiceNumber?: string | null;
+    totalAmountInr?: number;
+    addonsCount?: number;
   } | null>(null);
 
   const [units, setUnits] = useState<OnboardUnitDraft[]>([makeUnitDraft('', '', 'SCHOOL')]);
@@ -96,9 +105,10 @@ export default function SuperOnboardOrganizationPage() {
   useEffect(() => {
     Promise.all([
       apiRequest<{ items: any[] }>('/api/v1/super/plans'),
+      apiRequest<{ items: BillingAddonItem[] }>('/api/v1/super/addons').catch(() => ({ items: [] })),
       apiRequest<{ items: any[] }>('/api/v1/super/field-rules').catch(() => ({ items: [] }))
     ])
-      .then(([res, frRes]) => {
+      .then(([res, aRes, frRes]) => {
         const ruleMap: Record<string, { is_required: boolean; is_visible: boolean; label: string }> = {};
         const rawRules = frRes.items ?? [];
         for (const r of rawRules) {
@@ -107,6 +117,7 @@ export default function SuperOnboardOrganizationPage() {
         setFieldRulesList(rawRules);
         setFieldRules(ruleMap);
         setPlans(res.items);
+        setBillingAddons((aRes.items ?? []).filter((a: any) => a.is_active !== false));
         if (!prefilledRef.current) {
           prefilledRef.current = true;
           const orgName = params.org ? String(params.org) : '';
@@ -114,8 +125,35 @@ export default function SuperOnboardOrganizationPage() {
           const matchedPlan = params.plan
             ? res.items.find((p) => p.code === String(params.plan))
             : res.items[0];
-          const chosenPlanId = matchedPlan?.id ?? res.items[0]?.id ?? '';
-          setSubConfig((cur) => ({ ...cur, plan_id: chosenPlanId }));
+          const chosenPlan = matchedPlan ?? res.items[0] ?? null;
+          const chosenPlanId = chosenPlan?.id ?? '';
+          const rawCycle = String(chosenPlan?.billing_cycle ?? 'MONTHLY').toUpperCase();
+          const syncedCycle: SubscriptionSkuModulesValue['billing_cycle'] =
+            rawCycle === 'YEARLY' || rawCycle === 'QUARTERLY' || rawCycle === 'CUSTOM' ? rawCycle : 'MONTHLY';
+          const syncedDays = Number(chosenPlan?.validity_days ?? 30) > 0 ? Number(chosenPlan?.validity_days ?? 30) : 30;
+          const today = new Date().toISOString().slice(0, 10);
+          const preMode = String(params.mode ?? '').toUpperCase();
+          const preStatus: SubscriptionSkuModulesValue['status'] =
+            preMode === 'PAID'
+              ? 'ACTIVE'
+              : chosenPlan?.code === 'FREE_TRIAL' || Number(chosenPlan?.price_paise ?? 0) === 0
+                ? 'TRIAL'
+                : 'ACTIVE';
+          if (params.addons) {
+            const parsedAddons = String(params.addons)
+              .split(',')
+              .map((s) => s.trim().toUpperCase())
+              .filter(Boolean);
+            setSelectedAddonCodes(parsedAddons);
+          }
+          setSubConfig((cur) => ({
+            ...cur,
+            plan_id: chosenPlanId,
+            status: preStatus,
+            billing_cycle: syncedCycle,
+            start_date: today,
+            end_date: addDaysToDate(today, syncedDays)
+          }));
           setUnits([
             makeUnitDraft(
               orgName,
@@ -370,6 +408,7 @@ export default function SuperOnboardOrganizationPage() {
           },
           product_sku: subConfig.product_sku,
           addon_packs: subConfig.addon_packs,
+          selected_addon_codes: selectedAddonCodes,
           enabled_modules: {
             web_app: subConfig.web_app,
             phone_app: subConfig.phone_app,
@@ -384,7 +423,10 @@ export default function SuperOnboardOrganizationPage() {
         adminEmail: res.adminUser.email || res.adminUser.username,
         tempPassword: res.temporaryPassword,
         expiresAt: res.tempPasswordExpiresAt,
-        unitCount: res.institutions?.length ?? units.length
+        unitCount: res.institutions?.length ?? units.length,
+        invoiceNumber: res.pricing?.invoice?.invoice_number ?? null,
+        totalAmountInr: Math.round(Number(res.pricing?.total_amount_paise ?? 0) / 100),
+        addonsCount: res.pricing?.selected_addons?.length ?? 0
       });
       setToast(`Created organization "${res.tenant.display_name}" with ${res.institutions?.length ?? units.length} unit(s)!`);
     } catch (e: any) {
@@ -427,6 +469,12 @@ export default function SuperOnboardOrganizationPage() {
             <View style={styles.credBox}>
               <Text style={styles.credLine}>Portal URL: /{createdResult.slug}/portal</Text>
               <Text style={styles.credLine}>Units Created: {createdResult.unitCount}</Text>
+              {createdResult.invoiceNumber ? (
+                <Text style={[styles.credLine, { color: '#0F2747' }]}>
+                  Invoice: {createdResult.invoiceNumber} · Total to Collect: ₹{Number(createdResult.totalAmountInr ?? 0).toLocaleString('en-IN')}
+                  {createdResult.addonsCount ? ` (incl. ${createdResult.addonsCount} add-on${createdResult.addonsCount === 1 ? '' : 's'})` : ''}
+                </Text>
+              ) : null}
               <Text style={styles.credLine}>Admin Login: {createdResult.adminEmail}</Text>
               <Text style={[styles.credLine, { fontSize: 17, fontWeight: '900', color: '#0D9488' }]}>
                 Temp Password: {createdResult.tempPassword}
@@ -817,6 +865,11 @@ export default function SuperOnboardOrganizationPage() {
           {/* 3. Subscription + Package/Plan + 4. Product SKU + 5. Modules & Pages */}
           <SubscriptionSkuModulesSection
             plans={plans}
+            billingAddons={billingAddons}
+            selectedAddonCodes={selectedAddonCodes}
+            onToggleAddonCode={(code) =>
+              setSelectedAddonCodes((cur) => (cur.includes(code) ? cur.filter((c) => c !== code) : [...cur, code]))
+            }
             value={subConfig}
             onChange={setSubConfig}
           />

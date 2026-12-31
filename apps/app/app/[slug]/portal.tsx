@@ -22,8 +22,17 @@ export default function OrganizationPortalPage() {
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
+  const [accessCode, setAccessCode] = useState('');
+  const [showAccessCodeField, setShowAccessCodeField] = useState(false);
+  const [platformBgKey, setPlatformBgKey] = useState<string | null>(null);
   const [loginErr, setLoginErr] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
+
+  useEffect(() => {
+    apiRequest<{ platform_background_key: string | null }>('/api/v1/public/platform-background', { skipAuth: true })
+      .then((r) => setPlatformBgKey(r.platform_background_key ?? null))
+      .catch(() => null);
+  }, []);
 
   useEffect(() => {
     if (!cleanSlug || isReservedSlug(cleanSlug)) {
@@ -38,6 +47,9 @@ export default function OrganizationPortalPage() {
     )
       .then((res) => {
         setData(res);
+        if (res.organization?.status === 'TRIAL' || res.organization?.require_access_code) {
+          setShowAccessCodeField(true);
+        }
         // Dynamically set browser tab title & favicon for this organization
         if (Platform.OS === 'web' && typeof document !== 'undefined') {
           document.title = `${res.organization.display_name} — Smart QR Attendance`;
@@ -65,6 +77,7 @@ export default function OrganizationPortalPage() {
         tenantSlug: cleanSlug,
         identifier: identifier.trim(),
         password,
+        accessCode: accessCode.trim().toUpperCase() || undefined,
         loginAsSuperAdmin: false
       });
       if (res.user.mustChangePassword) {
@@ -82,6 +95,9 @@ export default function OrganizationPortalPage() {
         router.replace(nextRoute as any);
       }
     } catch (e: any) {
+      if (e.code === 'ACCESS_CODE_REQUIRED' || e.code === 'INVALID_ACCESS_CODE') {
+        setShowAccessCodeField(true);
+      }
       setLoginErr(e.message ?? 'Sign-in failed');
     } finally {
       setSigningIn(false);
@@ -117,9 +133,30 @@ export default function OrganizationPortalPage() {
   const logoUrl = b.logo_object_key
     ? `${API_BASE_URL}/api/v1/branding/asset?key=${encodeURIComponent(b.logo_object_key)}`
     : null;
+  const activeBgKey = b.background_image_key || platformBgKey || null;
+  const bgUrl = activeBgKey
+    ? `${API_BASE_URL}/api/v1/branding/asset?key=${encodeURIComponent(activeBgKey)}`
+    : null;
+  const bgOpacity = Math.max(0.05, Math.min(1, Number(b.background_opacity ?? 0.18)));
 
   return (
-    <ScrollView contentContainerStyle={[styles.page, { backgroundColor: surface }]}>
+    <ScrollView contentContainerStyle={[styles.page, { backgroundColor: surface, position: 'relative' }]}>
+      {bgUrl ? (
+        <Image
+          source={{ uri: bgUrl }}
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            width: '100%',
+            height: '100%',
+            opacity: bgOpacity
+          }}
+          resizeMode="cover"
+        />
+      ) : null}
       {/* Branded Organization Header */}
       <View style={[styles.header, { backgroundColor: primary, paddingVertical: isCompact ? 12 : 20 }]}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
@@ -209,6 +246,24 @@ export default function OrganizationPortalPage() {
               value={password}
               onChangeText={setPassword}
             />
+            <Pressable
+              onPress={() => setShowAccessCodeField((v) => !v)}
+              style={{ alignSelf: 'flex-start', marginBottom: 10, paddingVertical: 4 }}
+            >
+              <Text style={{ color: accent, fontWeight: '800', fontSize: 13 }}>
+                {showAccessCodeField ? '▾ Hide Access Code Field' : '🔑 Free Trial? Enter Code'}
+              </Text>
+            </Pressable>
+            {showAccessCodeField ? (
+              <FormField
+                label="Access Code (Issued by Platform Admin)"
+                helper="Required once to unlock your approved Free Trial or newly onboarded workspace."
+                value={accessCode}
+                onChangeText={(v) => setAccessCode(v.toUpperCase())}
+                autoCapitalize="characters"
+                placeholder="e.g. OSID-7F4K-9M2P"
+              />
+            ) : null}
             <Button
               label="Sign In"
               size="lg"
