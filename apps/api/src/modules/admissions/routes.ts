@@ -261,7 +261,15 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
         guardian_name: z.string().max(120).optional().nullable(),
         guardian_phone: z.string().max(30).optional().nullable(),
         phone: z.string().max(30).optional().nullable(),
-        photo_url: z.string().max(400).optional().nullable(),
+        photo_url: z
+          .string()
+          .max(500_000, 'Photo is too large (max ~350 KB after compression).')
+          .refine(
+            (v) => !v || /^(https?:\/\/|\/|data:image\/(jpeg|jpg|png|webp);base64,)/i.test(v),
+            'Invalid photo URL or image format.'
+          )
+          .optional()
+          .nullable(),
         custom_data: z.record(z.any()).optional().default({})
       })
       .parse(req.body);
@@ -318,6 +326,7 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
            phone=COALESCE(EXCLUDED.phone, people.phone),
            guardian_name=COALESCE(EXCLUDED.guardian_name, people.guardian_name),
            guardian_phone=COALESCE(EXCLUDED.guardian_phone, people.guardian_phone),
+           photo_url=COALESCE(EXCLUDED.photo_url, people.photo_url),
            custom_data=people.custom_data || EXCLUDED.custom_data,
            assigned_teacher_id=COALESCE(EXCLUDED.assigned_teacher_id, people.assigned_teacher_id),
            is_active=TRUE, updated_at=now()

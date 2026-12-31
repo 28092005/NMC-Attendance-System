@@ -154,33 +154,68 @@ export default function StudentAdmissionsScreen() {
     if (camOpen) void startPhotoCam(next);
   };
 
+  const compressToDataUrl = (source: any, srcW: number, srcH: number): string => {
+    const maxW = 360;
+    const maxH = 420;
+    const scale = Math.min(1, maxW / Math.max(1, srcW), maxH / Math.max(1, srcH));
+    const w = Math.max(1, Math.round(srcW * scale));
+    const h = Math.max(1, Math.round(srcH * scale));
+    const out = document.createElement('canvas');
+    out.width = w;
+    out.height = h;
+    const ctx = out.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(source, 0, 0, w, h);
+    }
+    return out.toDataURL('image/jpeg', 0.82);
+  };
+
   const snapPhoto = () => {
     const v = videoRef.current;
-    const c = canvasRef.current;
-    if (!v || !c) return;
-    c.width = v.videoWidth || 240;
-    c.height = v.videoHeight || 280;
-    const ctx = c.getContext('2d');
-    if (ctx) {
-      ctx.drawImage(v, 0, 0, c.width, c.height);
-      const dataUrl = c.toDataURL('image/jpeg', 0.8);
-      setForm((cur) => ({ ...cur, photo_url: dataUrl }));
-      setToast('Student photo captured — live ID preview updated!');
+    if (!v || Platform.OS !== 'web') return;
+    if (!v.videoWidth || !v.videoHeight || (typeof v.readyState === 'number' && v.readyState < 2)) {
+      setCamNotice('Camera is still warming up — wait 1 second until you see yourself, then tap Capture Photo.');
+      return;
     }
+    const dataUrl = compressToDataUrl(v, v.videoWidth, v.videoHeight);
+    setForm((cur) => ({ ...cur, photo_url: dataUrl }));
+    setCamNotice(null);
+    setToast('Student photo captured — live ID preview updated!');
     stopCam();
   };
 
   const handlePhotoFile = (e: any) => {
     const f = e.target?.files?.[0];
-    if (!f) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') {
-        setForm((cur) => ({ ...cur, photo_url: reader.result as string }));
+    if (!f || Platform.OS !== 'web') return;
+    setCamNotice(null);
+    const objUrl = URL.createObjectURL(f);
+    const img = new window.Image();
+    img.onload = () => {
+      try {
+        const dataUrl = compressToDataUrl(img, img.naturalWidth || img.width || 360, img.naturalHeight || img.height || 420);
+        setForm((cur) => ({ ...cur, photo_url: dataUrl }));
         setToast('Student photo loaded — live ID preview updated!');
+      } catch (err: any) {
+        setCamNotice(`Could not process image: ${err?.message || 'Try another photo.'}`);
+      } finally {
+        URL.revokeObjectURL(objUrl);
       }
     };
-    reader.readAsDataURL(f);
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      // Fallback: raw FileReader for edge image formats
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          setForm((cur) => ({ ...cur, photo_url: reader.result as string }));
+          setToast('Student photo loaded — live ID preview updated!');
+        }
+      };
+      reader.readAsDataURL(f);
+    };
+    img.src = objUrl;
     e.target.value = '';
   };
 
@@ -567,6 +602,9 @@ export default function StudentAdmissionsScreen() {
                       <input ref={photoUploadRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhotoFile} />
                       <Button label="📱 Snap Photo (Phone Cam)" variant="primary" onPress={() => camCaptureInputRef.current?.click?.()} />
                       <Button label="Upload Image" variant="outline" onPress={() => photoUploadRef.current?.click?.()} />
+                      {form.photo_url ? (
+                        <Button label="Clear Photo" variant="danger" onPress={() => setForm((cur) => ({ ...cur, photo_url: '' }))} />
+                      ) : null}
                       {isInsecureHttp ? (
                         <Button
                           label="Open on localhost (Live Camera)"
@@ -611,9 +649,17 @@ export default function StudentAdmissionsScreen() {
                 </View>
                 <View style={{ flexDirection: 'row', gap: 8, padding: 8, alignItems: 'center' }}>
                   {form.photo_url ? (
-                    <Image source={{ uri: form.photo_url }} style={{ width: 48, height: 56, borderRadius: 6, backgroundColor: '#E2E8F0' }} resizeMode="cover" />
+                    Platform.OS === 'web' ? (
+                      React.createElement('img', {
+                        src: form.photo_url,
+                        alt: form.full_name || 'Student photo',
+                        style: { width: 52, height: 60, borderRadius: 6, objectFit: 'cover', display: 'block', backgroundColor: '#E2E8F0', flexShrink: 0 }
+                      })
+                    ) : (
+                      <Image source={{ uri: form.photo_url }} style={{ width: 52, height: 60, borderRadius: 6, backgroundColor: '#E2E8F0' }} resizeMode="cover" />
+                    )
                   ) : (
-                    <View style={{ width: 48, height: 56, borderRadius: 6, backgroundColor: '#E2E8F0', alignItems: 'center', justifyContent: 'center' }}>
+                    <View style={{ width: 52, height: 60, borderRadius: 6, backgroundColor: '#E2E8F0', alignItems: 'center', justifyContent: 'center' }}>
                       <Text style={{ fontSize: 9, fontWeight: '800', color: '#64748B' }}>PHOTO</Text>
                     </View>
                   )}
@@ -678,7 +724,17 @@ export default function StudentAdmissionsScreen() {
               students.map((st) => (
                 <View key={st.id} style={styles.row}>
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 180 }}>
-                    {st.photo_url ? <Image source={{ uri: st.photo_url }} style={{ width: 34, height: 38, borderRadius: 6 }} /> : null}
+                    {st.photo_url ? (
+                      Platform.OS === 'web' ? (
+                        React.createElement('img', {
+                          src: st.photo_url,
+                          alt: st.full_name,
+                          style: { width: 34, height: 40, borderRadius: 6, objectFit: 'cover', display: 'block', backgroundColor: '#E2E8F0', flexShrink: 0 }
+                        })
+                      ) : (
+                        <Image source={{ uri: st.photo_url }} style={{ width: 34, height: 40, borderRadius: 6 }} />
+                      )
+                    ) : null}
                     <View style={{ flex: 1 }}>
                       <Text style={{ fontWeight: '800', color: '#0F2747' }}>{st.full_name} {st.roll_no ? `(#${st.roll_no})` : ''}</Text>
                       <Text style={{ fontSize: 12, color: '#475569' }}>
