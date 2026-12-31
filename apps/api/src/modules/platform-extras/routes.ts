@@ -42,6 +42,25 @@ function rowsToCsv(rows: any[]): string {
   return [header, ...lines].join('\n');
 }
 
+const SECRET_KEY_RE = /(password|hash|secret|token|api_?key|access_?code|pin|signature|private)/i;
+
+function sanitizeAuditValue(val: unknown): unknown {
+  if (val === null || val === undefined) return val;
+  if (Array.isArray(val)) return val.map(sanitizeAuditValue);
+  if (typeof val === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (SECRET_KEY_RE.test(k)) {
+        out[k] = '[REDACTED]';
+      } else {
+        out[k] = sanitizeAuditValue(v);
+      }
+    }
+    return out;
+  }
+  return val;
+}
+
 const csvSafe = (val: unknown): string => {
   let s = String(val ?? '');
   if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
@@ -413,24 +432,24 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
         client.query(`SELECT id, tenant_id, provider, provider_order_id, provider_payment_id, amount_paise, status, created_at FROM payment_transactions WHERE created_at::date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 5000`, dtArgs),
         client.query(`SELECT tenant_id, institution_id, version, school_timings, gate_pass_rules, faculty_rules, attendance_rules, mwallet_mess_rules, transport_rules, change_summary, updated_by_name, updated_at FROM institution_settings WHERE true ${tOnly} ORDER BY updated_at DESC LIMIT 500`, tArgs),
         client.query(`SELECT tenant_id, institution_id, target_entity, field_key, label, is_required, is_visible, appears_in, sort_order FROM custom_field_definitions WHERE true ${tOnly} LIMIT 1000`, tArgs),
-        client.query(`SELECT tenant_id, institution_id, label, created_at FROM custom_classes WHERE true ${tOnly} LIMIT 1000`, tArgs),
+        client.query(`SELECT tenant_id, institution_id, class_section, created_at FROM custom_classes WHERE true ${tOnly} LIMIT 1000`, tArgs),
         client.query(`SELECT id, tenant_id, institution_id, code, name, allowed_platforms, allowed_screens, is_active FROM roles WHERE true ${tOnly} LIMIT 500`, tArgs),
         client.query(`SELECT id, tenant_id, institution_id, username, email, full_name, is_tenant_admin, is_active, teacher_scope, assigned_classes, view_classes, must_change_password, created_at FROM users WHERE true ${tOnly} LIMIT 5000`, tArgs),
         client.query(`SELECT id, tenant_id, institution_id, unique_id, roll_no, full_name, person_type, class_name, section, gender, date_of_birth, blood_group, phone, guardian_name, guardian_phone, (photo_url IS NOT NULL AND photo_url <> '') AS has_photo, admission_date, admission_status, custom_data, created_at FROM people WHERE true ${tOnly} LIMIT 20000`, tArgs),
         client.query(`SELECT id, tenant_id, institution_id, person_id, unique_id, card_kind, card_version, status, issue_reason, issued_by_name, expires_at, is_returned, created_at FROM id_cards WHERE true ${tOnly} LIMIT 20000`, tArgs),
         client.query(`SELECT attendance_date::text AS date, tenant_id, institution_id, person_id, status, first_entry_at, last_exit_at, entry_count FROM attendance_daily WHERE attendance_date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 50000`, dtArgs),
-        client.query(`SELECT id, tenant_id, institution_id, roll_date::text, class_section, submitted_by_name, present_count, late_count, absent_count, created_at FROM class_rolls WHERE roll_date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 20000`, dtArgs),
+        client.query(`SELECT id, tenant_id, institution_id, roll_date::text, class_section, period_label, teacher_name, status, present_count, late_count, absent_count, leave_count, submitted_at, created_at FROM class_rolls WHERE roll_date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 20000`, dtArgs),
         client.query(`SELECT scan_date::text AS date, tenant_id, institution_id, scan_mode, outcome, is_allowed, gate_name, device_scanned_at FROM scan_events WHERE scan_date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 50000`, dtArgs),
         client.query(`SELECT id, tenant_id, institution_id, pass_type, reason, status, requested_exit_at, scheduled_exit_at, created_at FROM gate_pass_requests WHERE created_at::date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 10000`, dtArgs),
         client.query(`SELECT id, tenant_id, institution_id, applicant_name, leave_type, start_date::text, end_date::text, status, created_at FROM staff_leave_requests WHERE start_date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 10000`, dtArgs),
         client.query(`SELECT id, tenant_id, institution_id, person_id, holder_type, balance_paise, daily_limit_paise, status FROM wallets WHERE true ${tOnly} LIMIT 20000`, tArgs),
-        client.query(`SELECT id, tenant_id, institution_id, route_code, route_name, vehicle_no, is_active FROM bus_routes WHERE true ${tOnly} LIMIT 1000`, tArgs),
-        client.query(`SELECT tenant_id, institution_id, route_id, person_id, event_type, recorded_at FROM bus_boarding_logs WHERE recorded_at::date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 20000`, dtArgs),
+        client.query(`SELECT id, tenant_id, institution_id, route_code, route_name, vehicle_number, driver_name, driver_phone, status, delay_minutes FROM bus_routes WHERE true ${tOnly} LIMIT 1000`, tArgs),
+        client.query(`SELECT tenant_id, institution_id, route_id, person_id, log_date::text, direction, stop_name, recorded_by_name, boarded_at FROM bus_boarding_logs WHERE log_date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 20000`, dtArgs),
         client.query(`SELECT id, tenant_id, institution_id, pool_code, status, assigned_srn, assigned_name, gate_name, allocated_at, allocated_by_name, expires_at, returned_at FROM temp_id_pool WHERE true ${tOnly} LIMIT 5000`, tArgs),
         client.query(`SELECT tenant_id, institution_id, pool_code, action, student_srn, student_name, gate_name, actor_name, notes, created_at FROM temp_id_audit_logs WHERE created_at::date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 20000`, dtArgs),
         client.query(`SELECT id, name, organization_name, email, phone, plan_interest_code, selected_addons, base_price_paise, addons_total_paise, final_total_paise, onboarding_mode, status, created_at FROM enquiries WHERE created_at::date BETWEEN $1::date AND $2::date ORDER BY created_at DESC LIMIT 2000`, [fromDate, toDate]),
         client.query(`SELECT id, name, organization_name, email, phone, preferred_date, preferred_time, plan_interest_code, selected_addons, onboarding_mode, status, created_at FROM demo_requests WHERE created_at::date BETWEEN $1::date AND $2::date ORDER BY created_at DESC LIMIT 2000`, [fromDate, toDate]),
-        client.query(`SELECT id, tenant_id, institution_id, actor_type, actor_label, action, entity_type, entity_id, created_at FROM audit_logs WHERE created_at::date BETWEEN $1::date AND $2::date ${tDtFilter} ORDER BY created_at DESC LIMIT 20000`, dtArgs)
+        client.query(`SELECT id, tenant_id, institution_id, actor_type, actor_label, action, entity_type, entity_id, old_value, new_value, created_at FROM audit_logs WHERE created_at::date BETWEEN $1::date AND $2::date ${tDtFilter} ORDER BY created_at DESC LIMIT 20000`, dtArgs)
       ]);
 
       const sections = {
@@ -540,7 +559,7 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
     const q = z.object({
       from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-      format: z.enum(['json', 'csv']).default('json')
+      format: z.enum(['json', 'zip', 'csv']).default('json')
     }).parse(req.query);
 
     // STRICT server-side 4-month (~122 days) retention cap for Org Admins!
@@ -559,46 +578,184 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
     const toDate = q.to && q.to <= todayIso ? q.to : todayIso;
 
     const payload = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
-      const [institutions, people, attendance, passes, leaves] = await Promise.all([
-        client.query(`SELECT id, code, name, unit_type, custom_unit_type FROM institutions WHERE tenant_id = $1`, [u.tenantId]),
-        client.query(`SELECT id, institution_id, unique_id, roll_no, full_name, person_type, class_name, section FROM people WHERE tenant_id = $1 LIMIT 5000`, [u.tenantId]),
-        client.query(`SELECT attendance_date::text AS date, institution_id, person_id, status, first_entry_at, last_exit_at FROM attendance_daily WHERE tenant_id = $1 AND attendance_date BETWEEN $2::date AND $3::date LIMIT 10000`, [u.tenantId, requestedFrom, toDate]),
-        client.query(`SELECT institution_id, pass_type, reason, status, requested_exit_at, scheduled_exit_at FROM gate_pass_requests WHERE tenant_id = $1 AND created_at::date BETWEEN $2::date AND $3::date LIMIT 2000`, [u.tenantId, requestedFrom, toDate]),
-        client.query(`SELECT institution_id, applicant_name, leave_type, start_date::text, end_date::text, status FROM staff_leave_requests WHERE tenant_id = $1 AND start_date BETWEEN $2::date AND $3::date LIMIT 2000`, [u.tenantId, requestedFrom, toDate])
+      const [
+        tenantRes, institutions, subscriptions, invoices, planChanges, paymentTx, coupons,
+        settings, customFields, customClasses, roles, users, people, idCards,
+        attendance, classRolls, scans, passes, leaves, wallets, busRoutes, busLogs,
+        tempPool, tempAudit, auditLogs
+      ] = await Promise.all([
+        client.query(
+          `SELECT id, slug, display_name, short_name, legal_name, tagline, status,
+                  primary_contact_email, primary_contact_phone, auth_delivery_mode,
+                  product_sku, addon_packs, selected_addons, require_access_code,
+                  access_code_hint, access_code_issued_at, access_code_unlocked_at,
+                  hold_reason, held_at, created_at, updated_at
+           FROM tenants WHERE id = $1 LIMIT 1`,
+          [u.tenantId]
+        ),
+        client.query(`SELECT id, code, name, unit_type, custom_unit_type, address, is_active, created_at FROM institutions WHERE tenant_id = $1 ORDER BY created_at ASC`, [u.tenantId]),
+        client.query(`SELECT s.id, p.code AS plan_code, p.name AS plan_name, s.status, s.billing_cycle, s.starts_at, s.expires_at, s.limits_snapshot, s.created_at FROM subscriptions s LEFT JOIN plans p ON p.id = s.plan_id WHERE s.tenant_id = $1 ORDER BY s.created_at DESC LIMIT 200`, [u.tenantId]),
+        client.query(`SELECT invoice_number, amount_paise, currency, status, due_date, created_at FROM invoices WHERE tenant_id = $1 AND created_at::date BETWEEN $2::date AND $3::date ORDER BY created_at DESC LIMIT 2000`, [u.tenantId, requestedFrom, toDate]),
+        client.query(`SELECT from_plan_name, to_plan_name, change_type, mrr_delta_paise, reason_note, actor_label, created_at FROM plan_change_events WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 500`, [u.tenantId]),
+        client.query(`SELECT provider, provider_order_id, provider_payment_id, amount_paise, status, created_at FROM payment_transactions WHERE tenant_id = $1 AND created_at::date BETWEEN $2::date AND $3::date ORDER BY created_at DESC LIMIT 2000`, [u.tenantId, requestedFrom, toDate]),
+        client.query(`SELECT coupon_code, valid_until, redeemed_at FROM coupon_redemptions WHERE tenant_id = $1 ORDER BY redeemed_at DESC LIMIT 200`, [u.tenantId]),
+        client.query(`SELECT institution_id, version, school_timings, gate_pass_rules, faculty_rules, attendance_rules, mwallet_mess_rules, transport_rules, change_summary, updated_by_name, updated_at FROM institution_settings WHERE tenant_id = $1 ORDER BY updated_at DESC LIMIT 200`, [u.tenantId]),
+        client.query(`SELECT institution_id, target_entity, field_key, label, data_type, is_required, is_visible, appears_in, sort_order FROM custom_field_definitions WHERE tenant_id = $1 ORDER BY sort_order ASC LIMIT 500`, [u.tenantId]),
+        client.query(`SELECT institution_id, class_section, created_at FROM custom_classes WHERE tenant_id = $1 ORDER BY class_section ASC LIMIT 500`, [u.tenantId]),
+        client.query(`SELECT id, institution_id, code, name, allowed_platforms, allowed_screens, is_active FROM roles WHERE tenant_id = $1 LIMIT 200`, [u.tenantId]),
+        client.query(`SELECT id, institution_id, username, email, full_name, is_tenant_admin, is_active, teacher_scope, assigned_classes, view_classes, must_change_password, created_at FROM users WHERE tenant_id = $1 LIMIT 2000`, [u.tenantId]),
+        client.query(`SELECT id, institution_id, unique_id, roll_no, full_name, person_type, class_name, section, gender, date_of_birth, blood_group, phone, guardian_name, guardian_phone, (photo_url IS NOT NULL AND photo_url <> '') AS has_photo, admission_date, admission_status, custom_data, created_at FROM people WHERE tenant_id = $1 ORDER BY class_name, section, full_name LIMIT 10000`, [u.tenantId]),
+        client.query(`SELECT id, institution_id, person_id, unique_id, card_kind, card_version, status, issue_reason, issued_by_name, expires_at, is_returned, created_at FROM id_cards WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 10000`, [u.tenantId]),
+        client.query(`SELECT attendance_date::text AS date, institution_id, person_id, status, first_entry_at, last_exit_at, entry_count FROM attendance_daily WHERE tenant_id = $1 AND attendance_date BETWEEN $2::date AND $3::date ORDER BY attendance_date DESC LIMIT 20000`, [u.tenantId, requestedFrom, toDate]),
+        client.query(`SELECT id, institution_id, roll_date::text, class_section, period_label, teacher_name, status, present_count, late_count, absent_count, leave_count, submitted_at FROM class_rolls WHERE tenant_id = $1 AND roll_date BETWEEN $2::date AND $3::date ORDER BY roll_date DESC LIMIT 10000`, [u.tenantId, requestedFrom, toDate]),
+        client.query(`SELECT scan_date::text AS date, institution_id, scan_mode, outcome, is_allowed, gate_name, device_scanned_at FROM scan_events WHERE tenant_id = $1 AND scan_date BETWEEN $2::date AND $3::date ORDER BY device_scanned_at DESC LIMIT 25000`, [u.tenantId, requestedFrom, toDate]),
+        client.query(`SELECT id, institution_id, pass_type, reason, status, requested_exit_at, scheduled_exit_at, created_at FROM gate_pass_requests WHERE tenant_id = $1 AND created_at::date BETWEEN $2::date AND $3::date ORDER BY created_at DESC LIMIT 5000`, [u.tenantId, requestedFrom, toDate]),
+        client.query(`SELECT id, institution_id, applicant_name, applicant_role, class_section, leave_type, start_date::text, end_date::text, reason, status, substitute_name, reviewed_by_name, review_note, reviewed_at, created_at FROM staff_leave_requests WHERE tenant_id = $1 AND start_date BETWEEN $2::date AND $3::date ORDER BY start_date DESC LIMIT 5000`, [u.tenantId, requestedFrom, toDate]),
+        client.query(`SELECT id, institution_id, person_id, holder_type, balance_paise, daily_limit_paise, status FROM wallets WHERE tenant_id = $1 LIMIT 10000`, [u.tenantId]),
+        client.query(`SELECT id, institution_id, route_code, route_name, vehicle_number, driver_name, driver_phone, status, delay_minutes FROM bus_routes WHERE tenant_id = $1 LIMIT 500`, [u.tenantId]),
+        client.query(`SELECT institution_id, route_id, person_id, log_date::text, direction, stop_name, recorded_by_name, boarded_at FROM bus_boarding_logs WHERE tenant_id = $1 AND log_date BETWEEN $2::date AND $3::date ORDER BY boarded_at DESC LIMIT 10000`, [u.tenantId, requestedFrom, toDate]),
+        client.query(`SELECT id, institution_id, pool_code, status, assigned_srn, assigned_name, gate_name, allocated_at, allocated_by_name, expires_at, returned_at FROM temp_id_pool WHERE tenant_id = $1 ORDER BY pool_code ASC LIMIT 5000`, [u.tenantId]),
+        client.query(`SELECT institution_id, pool_code, action, student_srn, student_name, gate_name, actor_name, notes, created_at FROM temp_id_audit_logs WHERE tenant_id = $1 AND created_at::date BETWEEN $2::date AND $3::date ORDER BY created_at DESC LIMIT 10000`, [u.tenantId, requestedFrom, toDate]),
+        client.query(`SELECT id, institution_id, actor_type, actor_label, action, entity_type, entity_id, old_value, new_value, created_at FROM audit_logs WHERE tenant_id = $1 AND created_at::date BETWEEN $2::date AND $3::date ORDER BY created_at DESC LIMIT 10000`, [u.tenantId, requestedFrom, toDate])
       ]);
+
+      const org = tenantRes.rows[0] ?? null;
+      const sanitizedAudit = auditLogs.rows.map((row: any) => ({
+        ...row,
+        old_value: sanitizeAuditValue(row.old_value),
+        new_value: sanitizeAuditValue(row.new_value)
+      }));
+
+      const onboardingSummary = org
+        ? {
+            display_name: org.display_name,
+            slug: org.slug,
+            status: org.status,
+            onboarded_at: org.created_at,
+            delivery_mode: org.auth_delivery_mode === 'INHERIT_PLATFORM' ? 'Use Platform Default' : org.auth_delivery_mode,
+            access_code_gated: Boolean(org.require_access_code),
+            access_code_hint: org.access_code_hint ?? null,
+            access_code_unlocked_at: org.access_code_unlocked_at ?? null,
+            note: org.created_at && new Date(org.created_at).toISOString().slice(0, 10) < requestedFrom
+              ? 'Baseline onboarding snapshot included even though organization was onboarded before the selected 4-month window.'
+              : 'Organization onboarded within the selected window.'
+          }
+        : null;
+
+      const sections = {
+        onboarding_snapshot: org ? [org] : [],
+        institutions: institutions.rows,
+        billing_addons: [
+          ...subscriptions.rows.map((r: any) => ({ record_type: 'SUBSCRIPTION', ...r })),
+          ...invoices.rows.map((r: any) => ({ record_type: 'INVOICE', ...r })),
+          ...paymentTx.rows.map((r: any) => ({ record_type: 'PAYMENT_TX', ...r })),
+          ...planChanges.rows.map((r: any) => ({ record_type: 'PLAN_CHANGE', ...r })),
+          ...coupons.rows.map((r: any) => ({ record_type: 'COUPON_REDEMPTION', ...r }))
+        ],
+        configuration_settings: settings.rows,
+        custom_admission_fields: customFields.rows,
+        custom_classes: customClasses.rows,
+        roles: roles.rows,
+        staff_logins: users.rows,
+        roster: people.rows,
+        issued_id_cards: idCards.rows,
+        attendance_events: attendance.rows,
+        scan_events: scans.rows,
+        roll_calls: classRolls.rows,
+        gate_passes_leaves: [
+          ...passes.rows.map((r: any) => ({ record_type: 'GATE_PASS', ...r })),
+          ...leaves.rows.map((r: any) => ({ record_type: 'STAFF_LEAVE', ...r }))
+        ],
+        wallets: wallets.rows,
+        bus_routes: busRoutes.rows,
+        bus_boarding_logs: busLogs.rows,
+        temp_ids: tempPool.rows,
+        temp_id_audit_logs: tempAudit.rows,
+        activity_log: sanitizedAudit
+      };
+
+      const counts = Object.fromEntries(Object.entries(sections).map(([k, v]) => [k, v.length]));
+
       return {
-        exported_at: new Date().toISOString(),
-        scope: `ORG_ADMIN_4_MONTH_MAX`,
-        date_range: { from: requestedFrom, to: toDate, min_allowed: minIso },
-        counts: {
-          institutions: institutions.rowCount,
-          people: people.rowCount,
-          attendance: attendance.rowCount,
-          gate_passes: passes.rowCount,
-          leaves: leaves.rowCount
-        },
-        data: {
-          institutions: institutions.rows,
-          people: people.rows,
-          attendance: attendance.rows,
-          gate_passes: passes.rows,
-          leaves: leaves.rows
-        }
+        schemaVersion: '2.0',
+        product: 'One Smart ID QR',
+        exportedAt: new Date().toISOString(),
+        scope: 'ORG_ADMIN_4_MONTH_MAX',
+        organization: onboardingSummary,
+        dateRange: { from: requestedFrom, to: toDate, minAllowed: minIso },
+        onboardingSummary,
+        redactedFields: ['password_hash', 'access_code_hash', 'secret_key_enc', 'webhook_secret', 'raw_passwords', 'raw_access_codes', 'tokens'],
+        counts,
+        sections
       };
     });
 
+    if (q.format === 'zip') {
+      const entries: ZipEntry[] = [
+        {
+          name: 'manifest.json',
+          content: JSON.stringify(
+            {
+              schemaVersion: payload.schemaVersion,
+              product: payload.product,
+              exportedAt: payload.exportedAt,
+              scope: payload.scope,
+              organization: payload.organization,
+              dateRange: payload.dateRange,
+              redactedFields: payload.redactedFields,
+              counts: payload.counts
+            },
+            null,
+            2
+          )
+        },
+        {
+          name: 'README.txt',
+          content: [
+            'One Smart ID QR — Organization Workspace Data Takeout',
+            `Exported At: ${payload.exportedAt}`,
+            `Date Range: ${payload.dateRange.from} to ${payload.dateRange.to} (4-month workspace cap; contact Super Admin for older history)`,
+            'Sensitive secrets, passwords, raw access codes & tokens are automatically redacted.',
+            '',
+            'Included CSV Files & Record Counts:',
+            ...Object.entries(payload.counts).map(([k, v]) => `- ${k}.csv (${v} records)`)
+          ].join('\n')
+        }
+      ];
+      for (const [key, rows] of Object.entries(payload.sections)) {
+        entries.push({ name: `${key}.csv`, content: rowsToCsv(rows as any[]) || 'NO_RECORDS\n' });
+      }
+      const zipBuf = buildZipArchive(entries);
+      reply.header('Content-Type', 'application/zip');
+      reply.header('Content-Disposition', `attachment; filename="onesmartid-org-takeout-${requestedFrom}-to-${toDate}.zip"`);
+      return reply.send(zipBuf);
+    }
+
     if (q.format === 'csv') {
-      const header = ['DATE', 'INSTITUTION_ID', 'PERSON_ID', 'STATUS', 'FIRST_ENTRY', 'LAST_EXIT'].join(',');
-      const lines = payload.data.attendance.map((r: any) =>
-        [r.date, r.institution_id, r.person_id, r.status, r.first_entry_at ?? '', r.last_exit_at ?? ''].map(csvSafe).join(',')
-      );
+      // Single structured CSV with explicit record_type / action_category column
+      const combinedRows: Array<Record<string, any>> = [];
+      for (const [cat, rows] of Object.entries(payload.sections)) {
+        for (const r of rows as any[]) {
+          const ts = r.created_at || r.submitted_at || r.device_scanned_at || r.boarded_at || r.allocated_at || r.date || r.roll_date || r.start_date || '';
+          const actor = r.actor_label || r.teacher_name || r.issued_by_name || r.allocated_by_name || r.reviewed_by_name || r.recorded_by_name || r.updated_by_name || r.applicant_name || r.full_name || '';
+          combinedRows.push({
+            record_type: r.record_type || cat.toUpperCase(),
+            action_category: cat,
+            timestamp: ts,
+            actor,
+            institution_id: r.institution_id ?? '',
+            summary: r.action || r.status || r.name || r.label || r.pool_code || r.class_section || r.unique_id || '',
+            details_json: JSON.stringify(r)
+          });
+        }
+      }
       reply.header('Content-Type', 'text/csv; charset=utf-8');
-      reply.header('Content-Disposition', `attachment; filename="org-takeout-${requestedFrom}-to-${toDate}.csv"`);
-      return reply.send([header, ...lines].join('\n'));
+      reply.header('Content-Disposition', `attachment; filename="onesmartid-org-takeout-${requestedFrom}-to-${toDate}.csv"`);
+      return reply.send(rowsToCsv(combinedRows) || 'record_type,action_category,timestamp,actor,institution_id,summary,details_json\n');
     }
 
     reply.header('Content-Type', 'application/json; charset=utf-8');
-    reply.header('Content-Disposition', `attachment; filename="org-takeout-${requestedFrom}-to-${toDate}.json"`);
+    reply.header('Content-Disposition', `attachment; filename="onesmartid-org-takeout-${requestedFrom}-to-${toDate}.json"`);
     return reply.send(JSON.stringify(payload, null, 2));
   });
 

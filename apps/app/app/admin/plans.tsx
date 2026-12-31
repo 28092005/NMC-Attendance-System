@@ -88,7 +88,7 @@ export default function PlansScreen() {
     }
   };
 
-  const downloadOrgTakeout = async (format: 'json' | 'csv') => {
+  const downloadOrgTakeout = async (format: 'json' | 'zip' | 'csv') => {
     setExportingTakeout(true);
     setErr(null);
     try {
@@ -98,19 +98,18 @@ export default function PlansScreen() {
         const body = await res.json().catch(() => null);
         throw new Error(body?.message ?? `Takeout export failed (${res.status})`);
       }
-      const txt = await res.text();
+      const blob = await res.blob();
       if (Platform.OS === 'web' && typeof document !== 'undefined') {
-        const blob = new Blob([txt], { type: format === 'csv' ? 'text/csv;charset=utf-8;' : 'application/json;charset=utf-8;' });
         const href = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = href;
-        a.download = `org-takeout-${takeoutFrom}-to-${takeoutTo}.${format}`;
+        a.download = `onesmartid-org-takeout-${takeoutFrom}-to-${takeoutTo}.${format}`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
         URL.revokeObjectURL(href);
       }
-      setToast(`Downloaded ${format.toUpperCase()} workspace takeout (${takeoutFrom} to ${takeoutTo})`);
+      setToast(`Downloaded complete ${format.toUpperCase()} Workspace Takeout (onboarding, roster, attendance, roll calls, passes, leaves, temp IDs, billing & audit log)!`);
     } catch (e: any) {
       setErr(e.message);
     } finally {
@@ -327,18 +326,20 @@ export default function PlansScreen() {
               <View style={{ flex: 1, minWidth: 200 }}>
                 <FormField label="Coupon Code" value={couponInput} onChangeText={(v) => setCouponInput(v.toUpperCase())} placeholder="e.g. LAUNCH30" />
               </View>
-              <Button label="Redeem Coupon" variant="accent" loading={redeeming} onPress={() => void redeemCoupon()} />
-              <Button label="Decline Renewal (Keep Data Safe)" variant="outline" loading={declining} onPress={() => void declineTrial()} />
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
+                <Button label="Redeem Coupon" variant="accent" loading={redeeming} onPress={() => void redeemCoupon()} />
+                <Button label="Decline Renewal (Keep Data Safe)" variant="outline" loading={declining} onPress={() => void declineTrial()} />
+              </View>
             </View>
           </Card>
 
-          {/* Org Admin Workspace Takeout (Strict 4-Month Server Cap) */}
+          {/* Org Admin Workspace Takeout (Strict 4-Month Server Cap, Complete Lifecycle) */}
           <Card style={{ marginTop: 14 }}>
             <Text style={{ fontSize: 16, fontWeight: '900', color: theme.primary, marginBottom: 4 }}>
               Workspace Data Takeout (Last 4 Months Max)
             </Text>
-            <Text style={{ fontSize: 12.5, color: '#64748B', marginBottom: 10 }}>
-              Export your organization&apos;s attendance, roster, gate passes &amp; leave records (Google Takeout style). Earlier dates older than ~4 months ({minTakeoutDate}) require Platform Super Admin.
+            <Text style={{ fontSize: 12.5, color: '#64748B', marginBottom: 10, lineHeight: 19 }}>
+              Export your complete One Smart ID QR workspace history — including <Text style={{ fontWeight: '700', color: '#334155' }}>onboarding snapshot, configuration &amp; custom fields, roster &amp; ID cards, attendance &amp; scans, classroom roll calls, gate passes, leaves, temporary ID pool, add-ons &amp; billing, and chronological activity audit log</Text>. Sensitive secrets &amp; raw codes are always redacted. Dates older than ~4 months ({minTakeoutDate}) require Platform Super Admin.
             </Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end' }}>
               <View style={{ flex: 1, minWidth: 160 }}>
@@ -347,8 +348,11 @@ export default function PlansScreen() {
               <View style={{ flex: 1, minWidth: 160 }}>
                 <CalendarDatePickerField label="To Date" value={takeoutTo} onChange={setTakeoutTo} />
               </View>
-              <Button label="Export JSON" variant="primary" loading={exportingTakeout} onPress={() => void downloadOrgTakeout('json')} />
-              <Button label="Export Attendance CSV" variant="outline" loading={exportingTakeout} onPress={() => void downloadOrgTakeout('csv')} />
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
+                <Button label="Export ZIP Bundle" variant="accent" loading={exportingTakeout} onPress={() => void downloadOrgTakeout('zip')} />
+                <Button label="Export JSON (v2.0)" variant="primary" loading={exportingTakeout} onPress={() => void downloadOrgTakeout('json')} />
+                <Button label="Export Combined CSV" variant="outline" loading={exportingTakeout} onPress={() => void downloadOrgTakeout('csv')} />
+              </View>
             </View>
           </Card>
         </>
