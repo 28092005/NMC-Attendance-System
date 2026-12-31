@@ -24,6 +24,7 @@ import {
 import { API_BASE_URL, apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
+import { PhoneField } from '@/components/PhoneField';
 import {
   CardDesignerPanel,
   createDefaultTemplate,
@@ -2038,7 +2039,11 @@ export default function IdCardsScreen() {
                         <FormField label={formType === 'STUDENT' ? 'Class / Grade' : 'Department'} value={personForm.class_name} onChangeText={(v) => setPersonForm({ ...personForm, class_name: v })} />
                         {formType === 'STUDENT' ? <FormField label="Section" value={personForm.section} onChangeText={(v) => setPersonForm({ ...personForm, section: v })} /> : null}
                         <FormField label="Blood Group" value={personForm.blood_group} onChangeText={(v) => setPersonForm({ ...personForm, blood_group: v })} />
-                        <FormField label={formType === 'STUDENT' ? 'Parent Phone' : 'Mobile Phone'} value={formType === 'STUDENT' ? personForm.guardian_phone : personForm.phone} onChangeText={(v) => setPersonForm(formType === 'STUDENT' ? { ...personForm, guardian_phone: v } : { ...personForm, phone: v })} />
+                        <PhoneField
+                    label={formType === 'STUDENT' ? 'Parent Phone' : 'Mobile Phone'}
+                    value={formType === 'STUDENT' ? personForm.guardian_phone : personForm.phone}
+                    onChangeDigits={(d) => setPersonForm(formType === 'STUDENT' ? { ...personForm, guardian_phone: d } : { ...personForm, phone: d })}
+                  />
                         <FormField label="Photo URL / Drive Link" value={personForm.photo_url} onChangeText={(v) => setPersonForm({ ...personForm, photo_url: v })} />
                         {(formType === 'STUDENT' ? studentCustomFields : staffCustomFields).map((cf) => (
                           <FormField key={cf.id} label={cf.label} required={Boolean(cf.is_required)} error={personErrors[`cf_${cf.field_key}`]} value={customDraft[cf.field_key] ?? ''} onChangeText={(v) => setCustomDraft((cur) => ({ ...cur, [cf.field_key]: v }))} />

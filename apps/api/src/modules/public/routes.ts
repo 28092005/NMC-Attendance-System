@@ -1,8 +1,16 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { extractIndianPhoneDigits, isValidIndianPhone10 } from '@campus/shared';
 import { withDbContext } from '../../db/pool.js';
 import { captchaProvider } from '../../providers/captcha.js';
 import { notificationProvider } from '../../providers/notifications.js';
+
+const selectedAddonSchema = z.object({
+  code: z.string().max(40),
+  name: z.string().max(120),
+  price_paise: z.number().min(0),
+  billing_cycle: z.string().max(20).optional()
+});
 
 const dynamicEnquirySchema = z
   .object({
@@ -13,6 +21,11 @@ const dynamicEnquirySchema = z
     email: z.string().trim().max(200).optional(),
     phone: z.string().trim().max(30).optional(),
     plan_interest_code: z.string().trim().max(60).optional().nullable(),
+    selected_addons: z.array(selectedAddonSchema).optional().default([]),
+    base_price_paise: z.number().min(0).optional().nullable(),
+    addons_total_paise: z.number().min(0).optional().nullable(),
+    final_total_paise: z.number().min(0).optional().nullable(),
+    onboarding_mode: z.string().trim().max(30).optional().default('TRIAL'),
     message: z.string().trim().max(2000).optional(),
     values: z.record(z.any()).optional(),
     extra_fields: z.record(z.any()).optional().default({}),
@@ -25,10 +38,18 @@ const demoSchema = z.object({
   name: z.string().trim().min(2, 'Name is required').max(120),
   organization_name: z.string().trim().min(2, 'Organization name is required').max(180),
   email: z.string().trim().email('Valid email is required'),
-  phone: z.string().trim().min(6, 'Valid phone number is required').max(24),
+  phone: z
+    .string()
+    .trim()
+    .refine((v) => isValidIndianPhone10(v), 'Phone number must be exactly 10 digits (excluding +91).'),
   preferred_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Preferred date must be YYYY-MM-DD'),
   preferred_time: z.string().trim().min(2, 'Preferred time is required').max(30),
   plan_interest_code: z.string().trim().max(60).optional().nullable(),
+  selected_addons: z.array(selectedAddonSchema).optional().default([]),
+  base_price_paise: z.number().min(0).optional().nullable(),
+  addons_total_paise: z.number().min(0).optional().nullable(),
+  final_total_paise: z.number().min(0).optional().nullable(),
+  onboarding_mode: z.string().trim().max(30).optional().default('TRIAL'),
   notes: z.string().trim().max(1500).optional().default(''),
   website: z.string().optional(), // honeypot — must be empty
   captcha_token: z.string().optional()
@@ -221,8 +242,8 @@ export function registerPublicRoutes(app: FastifyInstance): void {
             fieldErrors[f.field_key] = `${f.label} is required.`;
           } else if (val && f.field_type === 'EMAIL' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val)) {
             fieldErrors[f.field_key] = `Enter a valid email address for ${f.label}.`;
-          } else if (val && f.field_type === 'PHONE' && val.replace(/\D/g, '').length < 6) {
-            fieldErrors[f.field_key] = `Enter a valid phone number for ${f.label}.`;
+          } else if (val && f.field_type === 'PHONE' && !isValidIndianPhone10(val)) {
+            fieldErrors[f.field_key] = `${f.label} must be exactly 10 digits (excluding +91).`;
           }
         }
         if (Object.keys(fieldErrors).length > 0) {
@@ -238,19 +259,28 @@ export function registerPublicRoutes(app: FastifyInstance): void {
         for (const [k, v] of Object.entries(valuesMap)) {
           if (!CORE_COLS.has(k) && v !== '') storedExtra[k] = v;
         }
+        const cleanPhone = resolvedPhone ? `+91-${extractIndianPhoneDigits(resolvedPhone)}` : '—';
 
         const res = await client.query(
-          `INSERT INTO enquiries (name, organization_name, role_title, email, phone, plan_interest_code, message, extra_fields, status, ip_address)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,'NEW',$9) RETURNING *`,
+          `INSERT INTO enquiries (
+             name, organization_name, role_title, email, phone, plan_interest_code, message, extra_fields,
+             selected_addons, base_price_paise, addons_total_paise, final_total_paise, onboarding_mode,
+             status, ip_address
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9::jsonb,$10,$11,$12,$13,'NEW',$14) RETURNING *`,
           [
             resolvedName || 'Visitor',
             resolvedOrg || '—',
             resolvedRole || null,
             resolvedEmail || '—',
-            resolvedPhone || '—',
+            cleanPhone,
             resolvedPlan,
             resolvedMessage || null,
             JSON.stringify(storedExtra),
+            JSON.stringify(body.selected_addons ?? []),
+            body.base_price_paise ?? null,
+            body.addons_total_paise ?? null,
+            body.final_total_paise ?? null,
+            body.onboarding_mode ?? 'TRIAL',
             req.ip
           ]
         );
@@ -311,17 +341,26 @@ export function registerPublicRoutes(app: FastifyInstance): void {
       }
 
       const saved = await withDbContext({ isSuperAdmin: true }, async (client) => {
+        const cleanPhone = `+91-${extractIndianPhoneDigits(body.phone)}`;
         const res = await client.query(
-          `INSERT INTO demo_requests (name, organization_name, email, phone, preferred_date, preferred_time, plan_interest_code, notes, status, ip_address)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'NEW',$9) RETURNING *`,
+          `INSERT INTO demo_requests (
+             name, organization_name, email, phone, preferred_date, preferred_time, plan_interest_code,
+             selected_addons, base_price_paise, addons_total_paise, final_total_paise, onboarding_mode,
+             notes, status, ip_address
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10,$11,$12,$13,'NEW',$14) RETURNING *`,
           [
             body.name,
             body.organization_name,
             body.email,
-            body.phone,
+            cleanPhone,
             body.preferred_date,
             body.preferred_time,
             body.plan_interest_code ?? null,
+            JSON.stringify(body.selected_addons ?? []),
+            body.base_price_paise ?? null,
+            body.addons_total_paise ?? null,
+            body.final_total_paise ?? null,
+            body.onboarding_mode ?? 'TRIAL',
             body.notes || null,
             req.ip
           ]

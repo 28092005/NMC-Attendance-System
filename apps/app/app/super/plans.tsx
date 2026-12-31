@@ -47,9 +47,23 @@ export default function SuperPlansScreen() {
   const [addonDesc, setAddonDesc] = useState('');
   const [addonPrice, setAddonPrice] = useState<number | null>(null);
   const [addonCycle, setAddonCycle] = useState<'MONTHLY' | 'YEARLY' | 'ONE_TIME'>('MONTHLY');
+  const [addonUnit, setAddonUnit] = useState<'PER_ORG' | 'PER_STUDENT' | 'PER_UNIT' | 'PER_DEVICE'>('PER_ORG');
   const [addonHeavy, setAddonHeavy] = useState(false);
+  const [addonAllowTrial, setAddonAllowTrial] = useState(false);
+  const [addonMaxStudents, setAddonMaxStudents] = useState<number | null>(null);
+  const [addonMaxDevices, setAddonMaxDevices] = useState<number | null>(null);
+  const [addonMaxUnits, setAddonMaxUnits] = useState<number | null>(null);
+  const [addonRecPlans, setAddonRecPlans] = useState<string[]>([]);
+  const [addonDocUrl, setAddonDocUrl] = useState('');
+  const [addonDocSummary, setAddonDocSummary] = useState('');
+  const [analyzingDoc, setAnalyzingDoc] = useState(false);
   const [editingAddonId, setEditingAddonId] = useState<string | null>(null);
   const [savingAddon, setSavingAddon] = useState(false);
+
+  // Payment Gateways Configuration state
+  const [gateways, setGateways] = useState<any[]>([]);
+  const [gwSecrets, setGwSecrets] = useState<Record<string, string>>({});
+  const [savingGw, setSavingGw] = useState<string | null>(null);
 
   // Dynamic Trial Settings & Promo Coupons state (DB-backed)
   const [trialDays, setTrialDays] = useState<number | null>(14);
@@ -66,14 +80,16 @@ export default function SuperPlansScreen() {
   const load = async (keepSelectedId?: string | null) => {
     setLoading(true);
     try {
-      const [res, addonRes, trialRes, cpnRes] = await Promise.all([
+      const [res, addonRes, trialRes, cpnRes, gwRes] = await Promise.all([
         apiRequest<{ items: any[] }>('/api/v1/super/plans'),
         apiRequest<{ items: any[] }>('/api/v1/super/addons').catch(() => ({ items: [] })),
         apiRequest<{ settings: any }>('/api/v1/super/trial-settings').catch(() => ({ settings: { default_trial_days: 14, post_trial_eligible_plan_ids: [] } })),
-        apiRequest<{ items: any[] }>('/api/v1/super/coupons').catch(() => ({ items: [] }))
+        apiRequest<{ items: any[] }>('/api/v1/super/coupons').catch(() => ({ items: [] })),
+        apiRequest<{ items: any[] }>('/api/v1/super/payment-gateways').catch(() => ({ items: [] }))
       ]);
       setPlans(res.items);
       setAddons(addonRes.items ?? []);
+      setGateways(gwRes.items ?? []);
       setTrialDays(Number(trialRes.settings?.default_trial_days ?? 14));
       setEligiblePlanIds(Array.isArray(trialRes.settings?.post_trial_eligible_plan_ids) ? trialRes.settings.post_trial_eligible_plan_ids : []);
       setCoupons(cpnRes.items ?? []);
@@ -101,7 +117,66 @@ export default function SuperPlansScreen() {
     setAddonDesc('');
     setAddonPrice(null);
     setAddonCycle('MONTHLY');
+    setAddonUnit('PER_ORG');
     setAddonHeavy(false);
+    setAddonAllowTrial(false);
+    setAddonMaxStudents(null);
+    setAddonMaxDevices(null);
+    setAddonMaxUnits(null);
+    setAddonRecPlans([]);
+    setAddonDocUrl('');
+    setAddonDocSummary('');
+  };
+
+  const analyzeAddonDocUrl = async () => {
+    if (!addonDocUrl.trim().startsWith('http')) {
+      setErr('Enter a valid public https:// documentation URL.');
+      return;
+    }
+    setAnalyzingDoc(true);
+    setErr(null);
+    try {
+      const res = await apiRequest<any>('/api/v1/super/addons/analyze-url', {
+        method: 'POST',
+        body: JSON.stringify({ url: addonDocUrl.trim() })
+      });
+      const h = res.extracted_hints ?? {};
+      if (h.max_students_recommended) setAddonMaxStudents(h.max_students_recommended);
+      if (h.max_devices_recommended) setAddonMaxDevices(h.max_devices_recommended);
+      if (h.max_units_recommended) setAddonMaxUnits(h.max_units_recommended);
+      if (h.suggested_summary) setAddonDocSummary(h.suggested_summary);
+      setToast('Doc hints extracted — please review & confirm values before saving!');
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setAnalyzingDoc(false);
+    }
+  };
+
+  const saveGateway = async (gw: any) => {
+    setSavingGw(gw.provider);
+    setErr(null);
+    try {
+      await apiRequest(`/api/v1/super/payment-gateways/${gw.provider}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          is_active: Boolean(gw.is_active),
+          mode: gw.mode,
+          public_key: gw.public_key ?? null,
+          ...(gwSecrets[gw.provider]?.trim() ? { secret_key: gwSecrets[gw.provider].trim() } : {}),
+          webhook_url: gw.webhook_url ?? null,
+          webhook_status: gw.webhook_status,
+          routing_note: gw.routing_note ?? ''
+        })
+      });
+      setGwSecrets((cur) => ({ ...cur, [gw.provider]: '' }));
+      setToast(`Saved ${gw.display_name} gateway settings (secrets encrypted/masked).`);
+      await load(selectedPlanId);
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setSavingGw(null);
+    }
   };
 
   const saveAddon = async () => {
@@ -111,6 +186,16 @@ export default function SuperPlansScreen() {
       return;
     }
     setSavingAddon(true);
+    const extra = {
+      billing_unit: addonUnit,
+      allow_on_trial: addonAllowTrial,
+      max_students_recommended: addonMaxStudents,
+      max_devices_recommended: addonMaxDevices,
+      max_units_recommended: addonMaxUnits,
+      recommended_plan_codes: addonRecPlans,
+      source_doc_url: addonDocUrl.trim() || null,
+      source_doc_summary: addonDocSummary.trim() || null
+    };
     try {
       if (editingAddonId) {
         await apiRequest(`/api/v1/super/addons/${editingAddonId}`, {
@@ -120,7 +205,8 @@ export default function SuperPlansScreen() {
             description: addonDesc.trim(),
             price_inr: addonPrice,
             billing_cycle: addonCycle,
-            is_heavy: addonHeavy
+            is_heavy: addonHeavy,
+            ...extra
           })
         });
         setToast(`Updated add-on "${addonName.trim()}" — synced to Public Plans!`);
@@ -134,7 +220,8 @@ export default function SuperPlansScreen() {
             price_inr: addonPrice,
             billing_cycle: addonCycle,
             is_heavy: addonHeavy,
-            is_active: true
+            is_active: true,
+            ...extra
           })
         });
         setToast(`Created add-on "${addonName.trim()}" — synced to Public Plans!`);
@@ -628,7 +715,15 @@ export default function SuperPlansScreen() {
                       setAddonDesc(a.description ?? '');
                       setAddonPrice(Number(a.price_paise) / 100);
                       setAddonCycle(a.billing_cycle);
+                      setAddonUnit(a.billing_unit ?? 'PER_ORG');
                       setAddonHeavy(Boolean(a.is_heavy));
+                      setAddonAllowTrial(Boolean(a.allow_on_trial));
+                      setAddonMaxStudents(a.max_students_recommended ?? null);
+                      setAddonMaxDevices(a.max_devices_recommended ?? null);
+                      setAddonMaxUnits(a.max_units_recommended ?? null);
+                      setAddonRecPlans(Array.isArray(a.recommended_plan_codes) ? a.recommended_plan_codes : []);
+                      setAddonDocUrl(a.source_doc_url ?? '');
+                      setAddonDocSummary(a.source_doc_summary ?? '');
                     }} />
                     <Button label={a.is_active ? 'Hide' : 'Enable'} variant="outline" onPress={() => void toggleAddonActive(a)} />
                     <Button label="Delete" variant="danger" onPress={() => void deleteAddon(a)} />
@@ -636,8 +731,8 @@ export default function SuperPlansScreen() {
                 </View>
               ))}
             </View>
-            <View style={{ padding: 12, borderRadius: 10, backgroundColor: '#F0FDFA', borderWidth: 1, borderColor: '#99F6E4' }}>
-              <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#0F766E', marginBottom: 8 }}>
+            <View style={{ padding: 12, borderRadius: 10, backgroundColor: '#F0FDFA', borderWidth: 1, borderColor: '#99F6E4', gap: 6 }}>
+              <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#0F766E', marginBottom: 4 }}>
                 {editingAddonId ? `Edit Add-On (${addonCode})` : '+ Add Paid Add-On Service'}
               </Text>
               <View style={styles.grid}>
@@ -646,16 +741,87 @@ export default function SuperPlansScreen() {
                 <NumberField label="Price (INR)" required value={addonPrice} onChange={setAddonPrice} />
               </View>
               <FormField label="Description" value={addonDesc} onChangeText={setAddonDesc} placeholder="What this add-on provides" />
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155' }}>Billing Cycle &amp; Unit:</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                 {(['MONTHLY', 'YEARLY', 'ONE_TIME'] as const).map((cyc) => (
                   <Button key={cyc} label={cyc.replace('_', ' ')} variant={addonCycle === cyc ? 'primary' : 'outline'} onPress={() => setAddonCycle(cyc)} />
                 ))}
+                {(['PER_ORG', 'PER_STUDENT', 'PER_UNIT', 'PER_DEVICE'] as const).map((u) => (
+                  <Button key={u} label={u.replace('_', ' ')} variant={addonUnit === u ? 'accent' : 'outline'} onPress={() => setAddonUnit(u)} />
+                ))}
               </View>
-              <ToggleRow label="Heavy / Separately Billed Add-On (shows confirmation warning before enabling)" value={addonHeavy} onChange={setAddonHeavy} />
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155', marginTop: 6 }}>Recommended Capacity Limits (triggers suitability warning if exceeded):</Text>
+              <View style={styles.grid}>
+                <NumberField label="Max Students" allowEmpty allowDecimal={false} value={addonMaxStudents} onChange={setAddonMaxStudents} placeholder="Unlimited" />
+                <NumberField label="Max Devices" allowEmpty allowDecimal={false} value={addonMaxDevices} onChange={setAddonMaxDevices} placeholder="Unlimited" />
+                <NumberField label="Max Units" allowEmpty allowDecimal={false} value={addonMaxUnits} onChange={setAddonMaxUnits} placeholder="Unlimited" />
+              </View>
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155' }}>Recommended Plans:</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {plans.map((p) => {
+                  const on = addonRecPlans.includes(p.code);
+                  return (
+                    <Pressable key={`rp-${p.code}`} onPress={() => setAddonRecPlans((cur) => on ? cur.filter((x) => x !== p.code) : [...cur, p.code])} style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 999, borderWidth: 1, borderColor: on ? '#0D9488' : '#CBD5E1', backgroundColor: on ? '#CCFBF1' : '#FFFFFF' }}>
+                      <Text style={{ fontSize: 11.5, fontWeight: '700', color: on ? '#0F766E' : '#334155' }}>{on ? '✓ ' : ''}{p.code}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <View style={{ padding: 10, borderRadius: 8, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1', marginTop: 6, gap: 6 }}>
+                <Text style={{ fontSize: 12, fontWeight: '800', color: '#0F2747' }}>
+                  External Vendor Doc Knowledge Helper (Safe URL Reader · Human Review Required)
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'flex-end' }}>
+                  <View style={{ flex: 1, minWidth: 220 }}>
+                    <FormField label="Documentation / Pricing URL" value={addonDocUrl} onChangeText={setAddonDocUrl} placeholder="https://vendor.example.com/pricing" />
+                  </View>
+                  <View style={{ marginBottom: 12 }}>
+                    <Button label={analyzingDoc ? 'Reading...' : 'Extract Capacity Hints'} variant="outline" loading={analyzingDoc} onPress={() => void analyzeAddonDocUrl()} />
+                  </View>
+                </View>
+                <FormField label="Reviewed Summary / Compatibility Note" value={addonDocSummary} onChangeText={setAddonDocSummary} placeholder="Review extracted hints before publishing to plans" />
+              </View>
+              <ToggleRow label="Heavy / Separately Billed Add-On (shows warning on incompatible plans)" value={addonHeavy} onChange={setAddonHeavy} />
+              <ToggleRow label="Allow on Free Trial without Override (OFF by default for zero-cost trials)" value={addonAllowTrial} onChange={setAddonAllowTrial} />
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
                 <Button label={editingAddonId ? 'Save Add-On' : 'Create Add-On'} variant="accent" loading={savingAddon} onPress={() => void saveAddon()} />
                 {editingAddonId ? <Button label="Cancel" variant="outline" onPress={resetAddonForm} /> : null}
               </View>
+            </View>
+          </Card>
+
+          {/* PAYMENT GATEWAY CONFIGURATION */}
+          <Card style={{ borderColor: '#4F46E5', borderWidth: 1.5 }}>
+            <Text style={{ fontSize: 18, fontWeight: '900', color: theme.primary, marginBottom: 4 }}>
+              Payment Gateway Configuration
+            </Text>
+            <Text style={{ fontSize: 12.5, color: theme.mutedText, marginBottom: 12 }}>
+              Configure active providers (Razorpay, Stripe, UPI, Bank Transfer), test/live mode, keys (secrets stored encrypted &amp; masked only), and checkout routing.
+            </Text>
+            <View style={{ gap: 10 }}>
+              {gateways.map((gw) => (
+                <View key={gw.provider} style={{ padding: 12, borderRadius: 10, borderWidth: 1, borderColor: gw.is_active ? '#4F46E5' : '#CBD5E1', backgroundColor: gw.is_active ? '#EEF2FF' : '#F8FAFC', gap: 6 }}>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                      <Text style={{ fontSize: 14.5, fontWeight: '900', color: '#0F2747' }}>{gw.display_name}</Text>
+                      <Badge label={gw.mode} color={gw.mode === 'LIVE' ? '#16A34A' : '#D97706'} />
+                      <Badge label={`Webhook: ${gw.webhook_status}`} color="#475569" />
+                    </View>
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      <Button label={gw.mode === 'LIVE' ? 'Switch to TEST' : 'Switch to LIVE'} variant="outline" onPress={() => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, mode: x.mode === 'LIVE' ? 'TEST' : 'LIVE' } : x))} />
+                      <Button label={gw.is_active ? 'Enabled' : 'Disabled'} variant={gw.is_active ? 'accent' : 'outline'} onPress={() => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, is_active: !x.is_active } : x))} />
+                    </View>
+                  </View>
+                  <View style={styles.grid}>
+                    <FormField label="Public Key / Merchant ID" value={gw.public_key ?? ''} onChangeText={(v) => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, public_key: v } : x))} placeholder="rzp_test_..." />
+                    <FormField label={`Secret Key ${gw.secret_hint ? `(Saved: ${gw.secret_hint})` : '(Write-only)'}`} secureTextEntry value={gwSecrets[gw.provider] ?? ''} onChangeText={(v) => setGwSecrets((cur) => ({ ...cur, [gw.provider]: v }))} placeholder="Enter new key to rotate" />
+                    <FormField label="Webhook URL" value={gw.webhook_url ?? ''} onChangeText={(v) => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, webhook_url: v } : x))} placeholder="https://.../webhooks/razorpay" />
+                  </View>
+                  <View style={{ alignItems: 'flex-start' }}>
+                    <Button label={`Save ${gw.provider}`} variant="primary" loading={savingGw === gw.provider} onPress={() => void saveGateway(gw)} />
+                  </View>
+                </View>
+              ))}
             </View>
           </Card>
 

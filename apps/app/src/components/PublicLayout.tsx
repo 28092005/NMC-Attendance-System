@@ -98,7 +98,7 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
     { label: 'Home', href: '/' },
     { label: 'Plans & Pricing', href: '/plans' },
     { label: 'Sales Enquiry', href: '/enquiry' },
-    { label: 'Live Demo', href: '/demo' }
+    { label: 'Free Trial', href: '/demo' }
   ];
 
   const go = (href: string) => {
@@ -152,7 +152,7 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
               );
             })}
             <Pressable onPress={() => go('/demo')} style={styles.demoBtn}>
-              <Text style={styles.demoBtnText}>Book Demo</Text>
+              <Text style={styles.demoBtnText}>Free Trial</Text>
             </Pressable>
             <Pressable onPress={() => go('/login')} style={styles.loginBtn}>
               <Text style={styles.loginBtnText}>Portal Login →</Text>
@@ -254,7 +254,7 @@ export function PublicLayout({ children }: { children: React.ReactNode }) {
               <Text style={styles.footerLink}>Sales Enquiry</Text>
             </Pressable>
             <Pressable onPress={() => router.push('/demo' as any)}>
-              <Text style={styles.footerLink}>Book a Live Demo</Text>
+              <Text style={styles.footerLink}>Request Free Trial</Text>
             </Pressable>
             <Pressable onPress={() => router.push('/login' as any)}>
               <Text style={styles.footerLink}>Organization Portal Login</Text>

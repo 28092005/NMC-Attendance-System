@@ -12,6 +12,7 @@ import {
   type SubscriptionSkuModulesValue
 } from '@/components/SubscriptionSkuModulesSection';
 import { Badge, Banner, Button, Card, FormField, LoadingView, Toast, ToggleRow } from '@/components/ui';
+import { PhoneField } from '@/components/PhoneField';
 import { useAuth } from '@/state/AuthContext';
 import { useTheme } from '@/theme/ThemeContext';
 
@@ -53,6 +54,42 @@ export default function SuperTenantDetailScreen() {
   const [notFound, setNotFound] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [deliveryInfo, setDeliveryInfo] = useState<{ resolved_default: string; trial_default: string } | null>(null);
+  const [issuedCodeOnce, setIssuedCodeOnce] = useState<string | null>(null);
+  const [issuingCode, setIssuingCode] = useState(false);
+
+  const issueAccessCode = async () => {
+    if (!tenant) return;
+    setIssuingCode(true);
+    setErr(null);
+    try {
+      const res = await apiRequest<{ access_code: string; hint: string }>(`/api/v1/super/organizations/${tenant.id}/issue-access-code`, {
+        method: 'POST',
+        body: '{}'
+      });
+      setIssuedCodeOnce(res.access_code);
+      setTenant({ ...tenant, require_access_code: true, access_code_hint: res.hint, access_code_unlocked_at: null });
+      setToast('New Access Code generated — copy & share it securely!');
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setIssuingCode(false);
+    }
+  };
+
+  const toggleAccessCodeGate = async (nextVal: boolean) => {
+    if (!tenant) return;
+    try {
+      await apiRequest(`/api/v1/super/organizations/${tenant.id}/toggle-access-code`, {
+        method: 'POST',
+        body: JSON.stringify({ require_access_code: nextVal })
+      });
+      setTenant({ ...tenant, require_access_code: nextVal });
+      setToast(nextVal ? 'Access Code gate enabled' : 'Access Code gate disabled');
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  };
 
   const load = async () => {
     if (!slug) return;
@@ -60,13 +97,15 @@ export default function SuperTenantDetailScreen() {
     setNotFound(false);
     setErr(null);
     try {
-      const [tRes, pRes, frRes] = await Promise.all([
+      const [tRes, pRes, frRes, delRes] = await Promise.all([
         apiRequest<{ tenant: any; redirectToSlug: string | null }>(
           `/api/v1/super/tenants/${encodeURIComponent(String(slug))}`
         ),
         apiRequest<{ items: any[] }>('/api/v1/super/plans'),
-        apiRequest<{ items: any[] }>('/api/v1/super/field-rules').catch(() => ({ items: [] }))
+        apiRequest<{ items: any[] }>('/api/v1/super/field-rules').catch(() => ({ items: [] })),
+        apiRequest<{ resolved_default: string; trial_default: string }>('/api/v1/super/delivery-resolution').catch(() => null)
       ]);
+      if (delRes) setDeliveryInfo(delRes);
       if (tRes.redirectToSlug && tRes.redirectToSlug !== slug) {
         router.replace(`/super/tenants/${tRes.redirectToSlug}` as any);
         return;
@@ -352,7 +391,13 @@ export default function SuperTenantDetailScreen() {
               <FormField label="Legal Name" required value={tenant.legal_name} onChangeText={(v) => setTenant({ ...tenant, legal_name: v })} />
               <FormField label="Portal Tagline" value={tenant.tagline ?? ''} onChangeText={(v) => setTenant({ ...tenant, tagline: v })} placeholder="Excellence in Campus Safety" />
               <FormField label="Contact Email" required value={tenant.primary_contact_email} onChangeText={(v) => setTenant({ ...tenant, primary_contact_email: v })} />
-              <FormField label="Contact Phone" autoComplete="off" value={tenant.primary_contact_phone} onChangeText={(v) => setTenant({ ...tenant, primary_contact_phone: v })} />
+              <View style={{ flex: 1, minWidth: 220 }}>
+                <PhoneField
+                  label="Contact Phone"
+                  value={tenant.primary_contact_phone ?? ''}
+                  onChangeDigits={(d) => setTenant({ ...tenant, primary_contact_phone: d })}
+                />
+              </View>
             </View>
 
             {(() => {
@@ -367,7 +412,7 @@ export default function SuperTenantDetailScreen() {
               return (
                 <View style={{ marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderColor: '#E2E8F0' }}>
                   <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#0F2747', marginBottom: 8 }}>
-                    Custom Fields (from Required Fields *)
+                    Custom Fields (from Org Fields)
                   </Text>
                   <View style={styles.grid}>
                     {customRules.map((r) => (
@@ -389,9 +434,10 @@ export default function SuperTenantDetailScreen() {
               <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#0F2747', marginBottom: 6 }}>
                 Verification / Password Reset Delivery Mode
               </Text>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
                 {(['INHERIT_PLATFORM', 'SMTP', 'WHATSAPP', 'SMS', 'ADMIN_ASSISTED'] as const).map((m) => {
                   const active = (tenant.auth_delivery_mode || 'INHERIT_PLATFORM') === m;
+                  const label = m === 'INHERIT_PLATFORM' ? 'Use Platform Default' : m.replace(/_/g, ' ');
                   return (
                     <Pressable
                       key={m}
@@ -406,11 +452,21 @@ export default function SuperTenantDetailScreen() {
                       }}
                     >
                       <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#FFFFFF' : '#334155' }}>
-                        {m.replace(/_/g, ' ')}
+                        {label}
                       </Text>
                     </Pressable>
                   );
                 })}
+              </View>
+              <View style={{ paddingHorizontal: 10, paddingVertical: 7, borderRadius: 8, backgroundColor: '#F0FDFA', borderWidth: 1, borderColor: '#99F6E4', marginBottom: 10 }}>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#0F766E' }}>
+                  Resolved Active Channel:{' '}
+                  {(tenant.auth_delivery_mode || 'INHERIT_PLATFORM') === 'INHERIT_PLATFORM'
+                    ? tenant.status === 'TRIAL'
+                      ? (deliveryInfo?.trial_default ?? 'Admin Assisted (No external service)')
+                      : (deliveryInfo?.resolved_default ?? 'Checking platform Notification Channels...')
+                    : String(tenant.auth_delivery_mode).replace(/_/g, ' ')}
+                </Text>
               </View>
               <ToggleRow
                 label="Require First-Login Password Change"
@@ -418,6 +474,38 @@ export default function SuperTenantDetailScreen() {
                 value={tenant.require_first_login_pw_change !== false}
                 onChange={(v) => setTenant({ ...tenant, require_first_login_pw_change: v })}
               />
+              <View style={{ marginTop: 10, padding: 12, borderRadius: 10, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#F8FAFC', gap: 8 }}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <View style={{ flex: 1, minWidth: 200 }}>
+                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F2747' }}>
+                      Code-Gated Portal Access (Free Trial / New Org)
+                    </Text>
+                    <Text style={{ fontSize: 11.5, color: '#64748B' }}>
+                      {tenant.require_access_code
+                        ? tenant.access_code_unlocked_at
+                          ? `Unlocked on ${new Date(tenant.access_code_unlocked_at).toLocaleDateString()} (${tenant.access_code_hint || 'code used'})`
+                          : `LOCKED — awaiting Access Code ${tenant.access_code_hint || '(not issued yet)'}`
+                        : 'Gate disabled — credentials alone can sign in.'}
+                    </Text>
+                  </View>
+                  <Button label={issuedCodeOnce ? 'Regenerate Access Code' : 'Issue Access Code'} variant="accent" loading={issuingCode} onPress={() => void issueAccessCode()} />
+                </View>
+                {issuedCodeOnce ? (
+                  <View style={{ padding: 10, borderRadius: 8, backgroundColor: '#DCFCE7', borderWidth: 1.5, borderColor: '#16A34A' }}>
+                    <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#166534' }}>
+                      One-Time Access Code (copy now — stored hashed, never shown again):
+                    </Text>
+                    <Text style={{ fontSize: 20, fontWeight: '900', color: '#0F2747', letterSpacing: 2, marginTop: 2 }}>
+                      {issuedCodeOnce}
+                    </Text>
+                  </View>
+                ) : null}
+                <ToggleRow
+                  label="Require Access Code on First Sign-In"
+                  value={Boolean(tenant.require_access_code)}
+                  onChange={(v) => void toggleAccessCodeGate(v)}
+                />
+              </View>
             </View>
 
             <View style={{ borderTopWidth: 1, borderColor: '#E2E8F0', marginVertical: 12, paddingTop: 12 }}>

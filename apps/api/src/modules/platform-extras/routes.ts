@@ -5,8 +5,42 @@ import { DEFAULT_INSTITUTION_SETTINGS } from '@campus/shared';
 import { withDbContext } from '../../db/pool.js';
 import { authenticate, requireSuperAdmin } from '../../plugins/auth.js';
 import { writeAuditLog } from '../../utils/audit.js';
-import { encryptTempQrPayload, decryptTempQrPayload } from '../../utils/crypto.js';
+import { encryptTempQrPayload, decryptTempQrPayload, sha256Hex } from '../../utils/crypto.js';
 import { generateCardQrToken, renderQrDataUrl } from '../../utils/qr.js';
+import { buildZipArchive, type ZipEntry } from '../../utils/zip.js';
+
+function isSafeExternalUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    const h = u.hostname.toLowerCase();
+    if (
+      h === 'localhost' ||
+      h === '127.0.0.1' ||
+      h === '0.0.0.0' ||
+      h === '::1' ||
+      h.startsWith('10.') ||
+      h.startsWith('192.168.') ||
+      h.startsWith('169.254.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(h) ||
+      h.endsWith('.local') ||
+      h.endsWith('.internal')
+    ) {
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function rowsToCsv(rows: any[]): string {
+  if (!rows.length) return '';
+  const keys = Array.from(new Set(rows.flatMap((r) => Object.keys(r))));
+  const header = keys.map(csvSafe).join(',');
+  const lines = rows.map((r) => keys.map((k) => csvSafe(typeof r[k] === 'object' && r[k] !== null ? JSON.stringify(r[k]) : r[k])).join(','));
+  return [header, ...lines].join('\n');
+}
 
 const csvSafe = (val: unknown): string => {
   let s = String(val ?? '');
@@ -26,7 +60,10 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
   app.get('/api/v1/public/addons', async () => {
     return withDbContext({ isSuperAdmin: true }, async (client) => {
       const res = await client.query(
-        `SELECT id, code, name, description, price_paise, billing_cycle, is_heavy, is_active, sort_order
+        `SELECT id, code, name, description, price_paise, billing_cycle, billing_unit,
+                is_heavy, is_active, allow_on_trial, max_students_recommended,
+                max_devices_recommended, max_units_recommended, recommended_plan_codes,
+                source_doc_url, source_doc_summary, sort_order
          FROM addon_services WHERE is_active = TRUE ORDER BY sort_order ASC, name ASC`
       );
       return { items: res.rows };
@@ -47,15 +84,31 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
       description: z.string().max(300).optional().default(''),
       price_inr: z.number().min(0).max(500000),
       billing_cycle: z.enum(['MONTHLY', 'YEARLY', 'ONE_TIME']).default('MONTHLY'),
+      billing_unit: z.enum(['PER_ORG', 'PER_STUDENT', 'PER_UNIT', 'PER_DEVICE']).default('PER_ORG'),
       is_heavy: z.boolean().default(false),
-      is_active: z.boolean().default(true)
+      is_active: z.boolean().default(true),
+      allow_on_trial: z.boolean().default(false),
+      max_students_recommended: z.number().int().min(1).max(1000000).nullable().optional(),
+      max_devices_recommended: z.number().int().min(1).max(50000).nullable().optional(),
+      max_units_recommended: z.number().int().min(1).max(1000).nullable().optional(),
+      recommended_plan_codes: z.array(z.string()).default([]),
+      source_doc_url: z.string().max(500).nullable().optional(),
+      source_doc_summary: z.string().max(600).nullable().optional()
     }).parse(req.body);
     const created = await withDbContext({ isSuperAdmin: true }, async (client) => {
       const res = await client.query(
-        `INSERT INTO addon_services (code, name, description, price_paise, billing_cycle, is_heavy, is_active, sort_order)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,(SELECT COALESCE(MAX(sort_order),0)+1 FROM addon_services))
+        `INSERT INTO addon_services (
+           code, name, description, price_paise, billing_cycle, billing_unit, is_heavy, is_active,
+           allow_on_trial, max_students_recommended, max_devices_recommended, max_units_recommended,
+           recommended_plan_codes, source_doc_url, source_doc_summary, sort_order
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14,$15,(SELECT COALESCE(MAX(sort_order),0)+1 FROM addon_services))
          RETURNING *`,
-        [body.code, body.name, body.description, Math.round(body.price_inr * 100), body.billing_cycle, body.is_heavy, body.is_active]
+        [
+          body.code, body.name, body.description, Math.round(body.price_inr * 100), body.billing_cycle, body.billing_unit,
+          body.is_heavy, body.is_active, body.allow_on_trial,
+          body.max_students_recommended ?? null, body.max_devices_recommended ?? null, body.max_units_recommended ?? null,
+          JSON.stringify(body.recommended_plan_codes), body.source_doc_url ?? null, body.source_doc_summary ?? null
+        ]
       );
       return res.rows[0];
     });
@@ -69,8 +122,16 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
       description: z.string().max(300).optional(),
       price_inr: z.number().min(0).max(500000).optional(),
       billing_cycle: z.enum(['MONTHLY', 'YEARLY', 'ONE_TIME']).optional(),
+      billing_unit: z.enum(['PER_ORG', 'PER_STUDENT', 'PER_UNIT', 'PER_DEVICE']).optional(),
       is_heavy: z.boolean().optional(),
-      is_active: z.boolean().optional()
+      is_active: z.boolean().optional(),
+      allow_on_trial: z.boolean().optional(),
+      max_students_recommended: z.number().int().min(1).max(1000000).nullable().optional(),
+      max_devices_recommended: z.number().int().min(1).max(50000).nullable().optional(),
+      max_units_recommended: z.number().int().min(1).max(1000).nullable().optional(),
+      recommended_plan_codes: z.array(z.string()).optional(),
+      source_doc_url: z.string().max(500).nullable().optional(),
+      source_doc_summary: z.string().max(600).nullable().optional()
     }).parse(req.body);
     const updated = await withDbContext({ isSuperAdmin: true }, async (client) => {
       const cur = await client.query('SELECT * FROM addon_services WHERE id = $1 LIMIT 1', [id]);
@@ -78,21 +139,209 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
       const old = cur.rows[0];
       const res = await client.query(
         `UPDATE addon_services
-         SET name=$1, description=$2, price_paise=$3, billing_cycle=$4, is_heavy=$5, is_active=$6, updated_at=now()
-         WHERE id=$7 RETURNING *`,
+         SET name=$1, description=$2, price_paise=$3, billing_cycle=$4, billing_unit=$5,
+             is_heavy=$6, is_active=$7, allow_on_trial=$8,
+             max_students_recommended=$9, max_devices_recommended=$10, max_units_recommended=$11,
+             recommended_plan_codes=$12::jsonb, source_doc_url=$13, source_doc_summary=$14, updated_at=now()
+         WHERE id=$15 RETURNING *`,
         [
           body.name ?? old.name,
           body.description ?? old.description,
           body.price_inr !== undefined ? Math.round(body.price_inr * 100) : old.price_paise,
           body.billing_cycle ?? old.billing_cycle,
+          body.billing_unit ?? old.billing_unit ?? 'PER_ORG',
           body.is_heavy ?? old.is_heavy,
           body.is_active ?? old.is_active,
+          body.allow_on_trial ?? old.allow_on_trial ?? false,
+          body.max_students_recommended !== undefined ? body.max_students_recommended : old.max_students_recommended,
+          body.max_devices_recommended !== undefined ? body.max_devices_recommended : old.max_devices_recommended,
+          body.max_units_recommended !== undefined ? body.max_units_recommended : old.max_units_recommended,
+          JSON.stringify(body.recommended_plan_codes ?? old.recommended_plan_codes ?? []),
+          body.source_doc_url !== undefined ? body.source_doc_url : old.source_doc_url,
+          body.source_doc_summary !== undefined ? body.source_doc_summary : old.source_doc_summary,
           id
         ]
       );
       return res.rows[0];
     });
     if (!updated) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Add-on service not found' });
+    return reply.send(updated);
+  });
+
+  // Safe, SSRF-guarded external website/doc capacity hint extractor (requires human review before saving!)
+  app.post('/api/v1/super/addons/analyze-url', { preHandler: superOnly }, async (req, reply) => {
+    const { url } = z.object({ url: z.string().trim().url().max(500) }).parse(req.body);
+    if (!isSafeExternalUrl(url)) {
+      return reply.code(400).send({ error: 'UNSAFE_URL', message: 'Only public http(s) documentation URLs are allowed (private/local addresses blocked).' });
+    }
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 5000);
+      const res = await fetch(url, { signal: controller.signal, headers: { 'User-Agent': 'OneSmartIDQR-DocHintBot/1.0' } });
+      clearTimeout(timer);
+      if (!res.ok) {
+        return reply.code(400).send({ error: 'FETCH_FAILED', message: `Could not read URL (HTTP ${res.status}). You can enter capacity hints manually.` });
+      }
+      const rawHtml = (await res.text()).slice(0, 120_000);
+      const cleanText = rawHtml
+        .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+        .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+
+      const numMatch = (pattern: RegExp) => {
+        const m = cleanText.match(pattern);
+        if (!m) return null;
+        const n = Number(m[1].replace(/,/g, ''));
+        return Number.isFinite(n) && n > 0 && n <= 1_000_000 ? Math.round(n) : null;
+      };
+      const hintedUsers = numMatch(/(?:up to|max|maximum|supports)\s+([\d,]{2,7})\s*(?:users|students|contacts|messages)/i);
+      const hintedDevices = numMatch(/(?:up to|max|maximum|supports)\s+([\d,]{1,5})\s*(?:devices|scanners|buses|vehicles|endpoints)/i);
+      const hintedUnits = numMatch(/(?:up to|max|maximum|supports)\s+([\d,]{1,4})\s*(?:units|campuses|branches|locations|schools)/i);
+      const titleMatch = rawHtml.match(/<title[^>]*>([^<]{2,120})<\/title>/i);
+
+      return reply.send({
+        ok: true,
+        requiresHumanReview: true,
+        source_doc_url: url,
+        page_title: titleMatch?.[1]?.trim() ?? url,
+        extracted_hints: {
+          max_students_recommended: hintedUsers,
+          max_devices_recommended: hintedDevices,
+          max_units_recommended: hintedUnits,
+          suggested_summary: [
+            titleMatch?.[1] ? `Source: ${titleMatch[1].trim()}` : `Source: ${url}`,
+            hintedUsers ? `Mentions capacity up to ${hintedUsers.toLocaleString('en-IN')} users/students.` : null,
+            hintedDevices ? `Mentions up to ${hintedDevices.toLocaleString('en-IN')} devices/vehicles.` : null,
+            hintedUnits ? `Mentions up to ${hintedUnits.toLocaleString('en-IN')} units/campuses.` : null,
+            !hintedUsers && !hintedDevices && !hintedUnits ? 'No explicit numeric cap detected — review and enter recommended limits manually before publishing.' : null
+          ].filter(Boolean).join(' ')
+        }
+      });
+    } catch (e: any) {
+      return reply.code(400).send({
+        error: 'ANALYZE_FAILED',
+        message: `Could not reach documentation URL (${e?.message || 'timeout'}). Enter capacity hints manually.`
+      });
+    }
+  });
+
+  // =========================================================
+  // 1B. PAYMENT GATEWAY CONFIGURATION (Masked Secrets Only)
+  // =========================================================
+  app.get('/api/v1/super/payment-gateways', { preHandler: superOnly }, async () => {
+    return withDbContext({ isSuperAdmin: true }, async (client) => {
+      const res = await client.query(
+        `SELECT id, provider, display_name, is_active, mode, public_key, secret_hint,
+                webhook_url, webhook_status, routing_note, sort_order, updated_at
+         FROM payment_gateway_configs ORDER BY sort_order ASC`
+      );
+      return { items: res.rows };
+    });
+  });
+
+  app.put('/api/v1/super/payment-gateways/:provider', { preHandler: superOnly }, async (req, reply) => {
+    const provider = String((req.params as { provider: string }).provider).toUpperCase();
+    const body = z.object({
+      is_active: z.boolean().optional(),
+      mode: z.enum(['TEST', 'LIVE']).optional(),
+      public_key: z.string().max(200).nullable().optional(),
+      secret_key: z.string().max(200).nullable().optional(),
+      webhook_url: z.string().max(300).nullable().optional(),
+      webhook_status: z.enum(['NOT_CONFIGURED', 'TEST_READY', 'CONNECTED', 'MANUAL_VERIFY']).optional(),
+      routing_note: z.string().max(300).optional()
+    }).parse(req.body);
+    const updated = await withDbContext({ isSuperAdmin: true }, async (client) => {
+      const cur = await client.query('SELECT * FROM payment_gateway_configs WHERE provider = $1 LIMIT 1', [provider]);
+      if (!cur.rowCount) return null;
+      const old = cur.rows[0];
+      const nextSecretEnc = body.secret_key && body.secret_key.trim() ? encryptTempQrPayload(body.secret_key.trim()) : old.secret_key_enc;
+      const nextHint = body.secret_key && body.secret_key.trim() ? `••••${body.secret_key.trim().slice(-4)}` : old.secret_hint;
+      const res = await client.query(
+        `UPDATE payment_gateway_configs
+         SET is_active=$1, mode=$2, public_key=$3, secret_key_enc=$4, secret_hint=$5,
+             webhook_url=$6, webhook_status=$7, routing_note=$8, updated_at=now()
+         WHERE provider=$9
+         RETURNING id, provider, display_name, is_active, mode, public_key, secret_hint, webhook_url, webhook_status, routing_note, sort_order, updated_at`,
+        [
+          body.is_active ?? old.is_active,
+          body.mode ?? old.mode,
+          body.public_key !== undefined ? body.public_key : old.public_key,
+          nextSecretEnc,
+          nextHint,
+          body.webhook_url !== undefined ? body.webhook_url : old.webhook_url,
+          body.webhook_status ?? old.webhook_status,
+          body.routing_note ?? old.routing_note,
+          provider
+        ]
+      );
+      return res.rows[0];
+    });
+    if (!updated) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Payment gateway not found' });
+    return reply.send(updated);
+  });
+
+  // =========================================================
+  // 1C. ACCESS-CODE GATING & PLATFORM DELIVERY RESOLUTION
+  // =========================================================
+  app.get('/api/v1/super/delivery-resolution', { preHandler: superOnly }, async () => {
+    return withDbContext({ isSuperAdmin: true }, async (client) => {
+      const res = await client.query(
+        `SELECT channel, is_enabled, config FROM platform_notification_channels ORDER BY channel ASC`
+      );
+      const enabled = res.rows.filter((r: any) => r.is_enabled).map((r: any) => r.channel);
+      return {
+        enabled_channels: enabled,
+        resolved_default: enabled.length > 0 ? enabled.join(', ') : 'Admin Assisted (No external service configured)',
+        trial_default: 'Admin Assisted (No external service)'
+      };
+    });
+  });
+
+  app.post('/api/v1/super/organizations/:id/issue-access-code', { preHandler: superOnly }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const u = req.authUser!;
+    const rawCode = `OSID-${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+    const codeHash = sha256Hex(`${id}:${rawCode}`);
+    const hint = `••••-${rawCode.slice(-4)}`;
+    const updated = await withDbContext({ isSuperAdmin: true }, async (client) => {
+      const res = await client.query(
+        `UPDATE tenants
+         SET require_access_code = TRUE, access_code_hash = $1, access_code_hint = $2,
+             access_code_issued_at = now(), access_code_unlocked_at = NULL
+         WHERE id = $3 RETURNING id, slug, display_name, access_code_hint`,
+        [codeHash, hint, id]
+      );
+      if (!res.rowCount) return null;
+      await writeAuditLog(client, {
+        tenantId: id,
+        actorType: 'SUPER_ADMIN',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: 'ACCESS_CODE_ISSUED',
+        entityType: 'tenants',
+        entityId: id,
+        newValue: { hint },
+        ipAddress: req.ip
+      });
+      return res.rows[0];
+    });
+    if (!updated) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Organization not found' });
+    return reply.send({ ok: true, access_code: rawCode, hint, message: 'Share this code securely with the organization — it is shown only once.' });
+  });
+
+  app.post('/api/v1/super/organizations/:id/toggle-access-code', { preHandler: superOnly }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const { require_access_code } = z.object({ require_access_code: z.boolean() }).parse(req.body);
+    const updated = await withDbContext({ isSuperAdmin: true }, async (client) => {
+      const res = await client.query(
+        `UPDATE tenants SET require_access_code = $1 WHERE id = $2 RETURNING id, require_access_code, access_code_hint, access_code_unlocked_at`,
+        [require_access_code, id]
+      );
+      return res.rows[0] ?? null;
+    });
+    if (!updated) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Organization not found' });
     return reply.send(updated);
   });
 
@@ -126,75 +375,160 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
   });
 
   // =========================================================
-  // 3. WORKSPACE TAKEOUT / BACKUP EXPORT (Google Takeout Style)
-  //    Super Admin: any org / full platform, ANY date range
-  //    Org Admin: strictly clamped server-side to last 4 months (~120 days)
+  // 3. COMPLETE GOOGLE-TAKEOUT-STYLE WORKSPACE BACKUP EXPORT
+  //    Super Admin: any org / full platform, ANY date range, JSON or multi-CSV ZIP
+  //    Org Admin: strictly clamped server-side to last 4 months (~122 days)
   // =========================================================
   app.get('/api/v1/super/takeout', { preHandler: superOnly }, async (req, reply) => {
     const q = z.object({
       tenantId: z.string().uuid().optional(),
       from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
       to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-      format: z.enum(['json', 'csv']).default('json')
+      fullHistory: z.enum(['true', 'false']).optional(),
+      format: z.enum(['json', 'zip', 'csv']).default('json')
     }).parse(req.query);
 
-    const fromDate = q.from ?? '2020-01-01';
-    const toDate = q.to ?? new Date().toISOString().slice(0, 10);
+    const fromDate = q.fullHistory === 'true' ? '2020-01-01' : (q.from ?? '2020-01-01');
+    const toDate = q.fullHistory === 'true' ? new Date().toISOString().slice(0, 10) : (q.to ?? new Date().toISOString().slice(0, 10));
 
     const payload = await withDbContext({ isSuperAdmin: true }, async (client) => {
-      const params: unknown[] = [fromDate, toDate];
-      const tFilter = q.tenantId ? (params.push(q.tenantId), `AND tenant_id = $3`) : '';
-      const [tenants, institutions, people, attendance, scans, passes, leaves, wallets] = await Promise.all([
+      const tOnly = q.tenantId ? `AND tenant_id = $1` : '';
+      const tArgs = q.tenantId ? [q.tenantId] : [];
+      const dtArgs: unknown[] = [fromDate, toDate];
+      const tDtFilter = q.tenantId ? (dtArgs.push(q.tenantId), `AND tenant_id = $3`) : '';
+
+      const [
+        tenants, institutions, subscriptions, invoices, planChanges, paymentTx,
+        settings, customFields, customClasses, roles, users, people, idCards,
+        attendance, classRolls, scans, passes, leaves, wallets, busRoutes, busLogs,
+        tempPool, tempAudit, enquiries, demos, auditLogs
+      ] = await Promise.all([
         q.tenantId
-          ? client.query('SELECT id, slug, display_name, status, created_at FROM tenants WHERE id = $1', [q.tenantId])
-          : client.query('SELECT id, slug, display_name, status, created_at FROM tenants ORDER BY created_at DESC LIMIT 200'),
-        client.query(`SELECT id, tenant_id, code, name, unit_type, custom_unit_type, created_at FROM institutions WHERE created_at::date BETWEEN $1::date AND $2::date ${tFilter} LIMIT 500`, params),
-        client.query(`SELECT id, tenant_id, institution_id, unique_id, roll_no, full_name, person_type, class_name, section, created_at FROM people WHERE created_at::date BETWEEN $1::date AND $2::date ${tFilter} LIMIT 5000`, params),
-        client.query(`SELECT attendance_date::text AS date, tenant_id, institution_id, person_id, status, first_entry_at, last_exit_at FROM attendance_daily WHERE attendance_date BETWEEN $1::date AND $2::date ${tFilter} LIMIT 10000`, params),
-        client.query(`SELECT scan_date::text AS date, tenant_id, institution_id, scan_mode, outcome, is_allowed, gate_name, device_scanned_at FROM scan_events WHERE scan_date BETWEEN $1::date AND $2::date ${tFilter} LIMIT 10000`, params),
-        client.query(`SELECT tenant_id, institution_id, pass_type, reason, status, requested_exit_at, scheduled_exit_at, created_at FROM gate_pass_requests WHERE created_at::date BETWEEN $1::date AND $2::date ${tFilter} LIMIT 2000`, params),
-        client.query(`SELECT tenant_id, institution_id, applicant_name, leave_type, start_date::text, end_date::text, status, created_at FROM staff_leave_requests WHERE start_date BETWEEN $1::date AND $2::date ${tFilter} LIMIT 2000`, params),
-        client.query(`SELECT tenant_id, institution_id, person_id, balance_paise, daily_limit_paise, status FROM wallets WHERE true ${q.tenantId ? `AND tenant_id = $1` : ''} LIMIT 5000`, q.tenantId ? [q.tenantId] : [])
+          ? client.query(`SELECT id, slug, display_name, short_name, legal_name, tagline, status, primary_contact_email, primary_contact_phone, auth_delivery_mode, product_sku, addon_packs, selected_addons, require_access_code, access_code_hint, access_code_issued_at, access_code_unlocked_at, hold_reason, held_at, created_at, updated_at FROM tenants WHERE id = $1`, [q.tenantId])
+          : client.query(`SELECT id, slug, display_name, short_name, legal_name, tagline, status, primary_contact_email, primary_contact_phone, auth_delivery_mode, product_sku, addon_packs, selected_addons, require_access_code, access_code_hint, access_code_issued_at, access_code_unlocked_at, hold_reason, held_at, created_at, updated_at FROM tenants ORDER BY created_at DESC LIMIT 200`),
+        client.query(`SELECT id, tenant_id, code, name, unit_type, custom_unit_type, address, is_active, created_at FROM institutions WHERE true ${tOnly} LIMIT 1000`, tArgs),
+        client.query(`SELECT s.id, s.tenant_id, p.code AS plan_code, p.name AS plan_name, s.status, s.billing_cycle, s.starts_at, s.expires_at, s.limits_snapshot, s.created_at FROM subscriptions s LEFT JOIN plans p ON p.id = s.plan_id WHERE true ${q.tenantId ? 'AND s.tenant_id = $1' : ''} ORDER BY s.created_at DESC LIMIT 1000`, tArgs),
+        client.query(`SELECT id, tenant_id, invoice_number, amount_paise, currency, status, due_date, created_at FROM invoices WHERE created_at::date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 5000`, dtArgs),
+        client.query(`SELECT * FROM plan_change_events WHERE created_at::date BETWEEN $1::date AND $2::date ${tDtFilter} ORDER BY created_at DESC LIMIT 2000`, dtArgs),
+        client.query(`SELECT id, tenant_id, provider, provider_order_id, provider_payment_id, amount_paise, status, created_at FROM payment_transactions WHERE created_at::date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 5000`, dtArgs),
+        client.query(`SELECT tenant_id, institution_id, version, school_timings, gate_pass_rules, faculty_rules, attendance_rules, mwallet_mess_rules, transport_rules, change_summary, updated_by_name, updated_at FROM institution_settings WHERE true ${tOnly} ORDER BY updated_at DESC LIMIT 500`, tArgs),
+        client.query(`SELECT tenant_id, institution_id, target_entity, field_key, label, is_required, is_visible, appears_in, sort_order FROM custom_field_definitions WHERE true ${tOnly} LIMIT 1000`, tArgs),
+        client.query(`SELECT tenant_id, institution_id, label, created_at FROM custom_classes WHERE true ${tOnly} LIMIT 1000`, tArgs),
+        client.query(`SELECT id, tenant_id, institution_id, code, name, allowed_platforms, allowed_screens, is_active FROM roles WHERE true ${tOnly} LIMIT 500`, tArgs),
+        client.query(`SELECT id, tenant_id, institution_id, username, email, full_name, is_tenant_admin, is_active, teacher_scope, assigned_classes, view_classes, must_change_password, created_at FROM users WHERE true ${tOnly} LIMIT 5000`, tArgs),
+        client.query(`SELECT id, tenant_id, institution_id, unique_id, roll_no, full_name, person_type, class_name, section, gender, date_of_birth, blood_group, phone, guardian_name, guardian_phone, (photo_url IS NOT NULL AND photo_url <> '') AS has_photo, admission_date, admission_status, custom_data, created_at FROM people WHERE true ${tOnly} LIMIT 20000`, tArgs),
+        client.query(`SELECT id, tenant_id, institution_id, person_id, unique_id, card_kind, card_version, status, issue_reason, issued_by_name, expires_at, is_returned, created_at FROM id_cards WHERE true ${tOnly} LIMIT 20000`, tArgs),
+        client.query(`SELECT attendance_date::text AS date, tenant_id, institution_id, person_id, status, first_entry_at, last_exit_at, entry_count FROM attendance_daily WHERE attendance_date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 50000`, dtArgs),
+        client.query(`SELECT id, tenant_id, institution_id, roll_date::text, class_section, submitted_by_name, present_count, late_count, absent_count, created_at FROM class_rolls WHERE roll_date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 20000`, dtArgs),
+        client.query(`SELECT scan_date::text AS date, tenant_id, institution_id, scan_mode, outcome, is_allowed, gate_name, device_scanned_at FROM scan_events WHERE scan_date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 50000`, dtArgs),
+        client.query(`SELECT id, tenant_id, institution_id, pass_type, reason, status, requested_exit_at, scheduled_exit_at, created_at FROM gate_pass_requests WHERE created_at::date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 10000`, dtArgs),
+        client.query(`SELECT id, tenant_id, institution_id, applicant_name, leave_type, start_date::text, end_date::text, status, created_at FROM staff_leave_requests WHERE start_date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 10000`, dtArgs),
+        client.query(`SELECT id, tenant_id, institution_id, person_id, holder_type, balance_paise, daily_limit_paise, status FROM wallets WHERE true ${tOnly} LIMIT 20000`, tArgs),
+        client.query(`SELECT id, tenant_id, institution_id, route_code, route_name, vehicle_no, is_active FROM bus_routes WHERE true ${tOnly} LIMIT 1000`, tArgs),
+        client.query(`SELECT tenant_id, institution_id, route_id, person_id, event_type, recorded_at FROM bus_boarding_logs WHERE recorded_at::date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 20000`, dtArgs),
+        client.query(`SELECT id, tenant_id, institution_id, pool_code, status, assigned_srn, assigned_name, gate_name, allocated_at, allocated_by_name, expires_at, returned_at FROM temp_id_pool WHERE true ${tOnly} LIMIT 5000`, tArgs),
+        client.query(`SELECT tenant_id, institution_id, pool_code, action, student_srn, student_name, gate_name, actor_name, notes, created_at FROM temp_id_audit_logs WHERE created_at::date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 20000`, dtArgs),
+        client.query(`SELECT id, name, organization_name, email, phone, plan_interest_code, selected_addons, base_price_paise, addons_total_paise, final_total_paise, onboarding_mode, status, created_at FROM enquiries WHERE created_at::date BETWEEN $1::date AND $2::date ORDER BY created_at DESC LIMIT 2000`, [fromDate, toDate]),
+        client.query(`SELECT id, name, organization_name, email, phone, preferred_date, preferred_time, plan_interest_code, selected_addons, onboarding_mode, status, created_at FROM demo_requests WHERE created_at::date BETWEEN $1::date AND $2::date ORDER BY created_at DESC LIMIT 2000`, [fromDate, toDate]),
+        client.query(`SELECT id, tenant_id, institution_id, actor_type, actor_label, action, entity_type, entity_id, created_at FROM audit_logs WHERE created_at::date BETWEEN $1::date AND $2::date ${tDtFilter} ORDER BY created_at DESC LIMIT 20000`, dtArgs)
       ]);
+
+      const sections = {
+        onboarding_identity: tenants.rows,
+        institutions: institutions.rows,
+        subscriptions: subscriptions.rows,
+        invoices: invoices.rows,
+        plan_change_history: planChanges.rows,
+        payment_transactions: paymentTx.rows,
+        timings_rules_settings: settings.rows,
+        custom_admission_fields: customFields.rows,
+        custom_classes: customClasses.rows,
+        roles: roles.rows,
+        staff_logins: users.rows,
+        people_roster: people.rows,
+        issued_id_cards: idCards.rows,
+        attendance_daily: attendance.rows,
+        class_roll_calls: classRolls.rows,
+        scan_events: scans.rows,
+        gate_passes: passes.rows,
+        staff_leaves: leaves.rows,
+        wallets: wallets.rows,
+        bus_routes: busRoutes.rows,
+        bus_boarding_logs: busLogs.rows,
+        temp_id_pool: tempPool.rows,
+        temp_id_audit_logs: tempAudit.rows,
+        linked_enquiries: enquiries.rows,
+        trial_requests: demos.rows,
+        audit_logs: auditLogs.rows
+      };
+      const counts = Object.fromEntries(Object.entries(sections).map(([k, v]) => [k, v.length]));
+
       return {
-        exported_at: new Date().toISOString(),
+        schemaVersion: '2.0',
+        product: 'One Smart ID QR',
+        exportedAt: new Date().toISOString(),
         scope: q.tenantId ? `ORG:${q.tenantId}` : 'FULL_PLATFORM',
-        date_range: { from: fromDate, to: toDate },
-        counts: {
-          tenants: tenants.rowCount,
-          institutions: institutions.rowCount,
-          people: people.rowCount,
-          attendance: attendance.rowCount,
-          scans: scans.rowCount,
-          gate_passes: passes.rowCount,
-          leaves: leaves.rowCount,
-          wallets: wallets.rowCount
-        },
-        data: {
-          tenants: tenants.rows,
-          institutions: institutions.rows,
-          people: people.rows,
-          attendance: attendance.rows,
-          scans: scans.rows,
-          gate_passes: passes.rows,
-          leaves: leaves.rows,
-          wallets: wallets.rows
-        }
+        dateRange: { from: fromDate, to: toDate, fullHistory: q.fullHistory === 'true' },
+        redactedFields: ['password_hash', 'access_code_hash', 'secret_key_enc', 'webhook_secret', 'raw_passwords', 'raw_access_codes'],
+        counts,
+        organizations: tenants.rows,
+        sections
       };
     });
 
+    if (q.format === 'zip') {
+      const entries: ZipEntry[] = [
+        {
+          name: 'manifest.json',
+          content: JSON.stringify(
+            {
+              schemaVersion: payload.schemaVersion,
+              product: payload.product,
+              exportedAt: payload.exportedAt,
+              scope: payload.scope,
+              dateRange: payload.dateRange,
+              redactedFields: payload.redactedFields,
+              counts: payload.counts
+            },
+            null,
+            2
+          )
+        },
+        {
+          name: 'README.txt',
+          content: [
+            'One Smart ID QR — Complete Organization Takeout Archive',
+            `Exported At: ${payload.exportedAt}`,
+            `Scope: ${payload.scope}`,
+            `Date Range: ${payload.dateRange.from} to ${payload.dateRange.to}`,
+            '',
+            'Sensitive secrets (passwords, API keys, webhook secrets, raw access codes) are redacted for security.',
+            '',
+            'Included CSV Files & Record Counts:',
+            ...Object.entries(payload.counts).map(([k, v]) => `- ${k}.csv (${v} records)`)
+          ].join('\n')
+        }
+      ];
+      for (const [key, rows] of Object.entries(payload.sections)) {
+        entries.push({ name: `${key}.csv`, content: rowsToCsv(rows as any[]) || 'NO_RECORDS\n' });
+      }
+      const zipBuf = buildZipArchive(entries);
+      reply.header('Content-Type', 'application/zip');
+      reply.header('Content-Disposition', `attachment; filename="onesmartid-takeout-${fromDate}-to-${toDate}.zip"`);
+      return reply.send(zipBuf);
+    }
+
     if (q.format === 'csv') {
-      const header = ['DATE', 'TENANT_ID', 'INSTITUTION_ID', 'PERSON_ID', 'STATUS', 'FIRST_ENTRY', 'LAST_EXIT'].join(',');
-      const lines = payload.data.attendance.map((r: any) =>
-        [r.date, r.tenant_id, r.institution_id, r.person_id, r.status, r.first_entry_at ?? '', r.last_exit_at ?? ''].map(csvSafe).join(',')
+      const blocks = Object.entries(payload.sections).map(
+        ([k, rows]) => `# SECTION: ${k.toUpperCase()} (${(rows as any[]).length} rows)\n${rowsToCsv(rows as any[]) || '(none)'}`
       );
       reply.header('Content-Type', 'text/csv; charset=utf-8');
-      reply.header('Content-Disposition', `attachment; filename="takeout-super-${fromDate}-to-${toDate}.csv"`);
-      return reply.send([header, ...lines].join('\n'));
+      reply.header('Content-Disposition', `attachment; filename="onesmartid-takeout-${fromDate}-to-${toDate}.csv"`);
+      return reply.send(blocks.join('\n\n'));
     }
 
     reply.header('Content-Type', 'application/json; charset=utf-8');
-    reply.header('Content-Disposition', `attachment; filename="takeout-super-${fromDate}-to-${toDate}.json"`);
+    reply.header('Content-Disposition', `attachment; filename="onesmartid-takeout-${fromDate}-to-${toDate}.json"`);
     return reply.send(JSON.stringify(payload, null, 2));
   });
 

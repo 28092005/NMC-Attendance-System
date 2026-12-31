@@ -1,11 +1,13 @@
 import { useLocalSearchParams } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { isValidIndianPhone10 } from '@campus/shared';
 import { apiRequest } from '@/api/client';
 import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
+import { PhoneField } from '@/components/PhoneField';
 import { PublicLayout } from '@/components/PublicLayout';
 import { Badge, Banner, Button, Card, FormField, TimePickerField } from '@/components/ui';
-import { plural } from '@/utils/format';
+import { formatNumber, plural } from '@/utils/format';
 
 const WALKTHROUGH_ITEMS = [
   { icon: '✅', color: '#0D9488', title: 'Gate Entry, Late & Blocked Flows', desc: 'Live scan colour states, photo checks, repeat-scan alerts & holiday suppression.' },
@@ -16,18 +18,25 @@ const WALKTHROUGH_ITEMS = [
 ];
 
 export default function DemoPage() {
-  const { plan: planParam } = useLocalSearchParams<{ plan?: string }>();
+  const { plan: planParam, addons: addonsParam, mode: modeParam } = useLocalSearchParams<{
+    plan?: string;
+    addons?: string;
+    mode?: string;
+  }>();
   const { width } = useWindowDimensions();
   const isPhone = width < 680;
   const [plans, setPlans] = useState<any[]>([]);
+  const [addonsCatalog, setAddonsCatalog] = useState<any[]>([]);
+  const [toggledAddons, setToggledAddons] = useState<Record<string, boolean>>({});
+  const onboardingMode = modeParam ? String(modeParam).toUpperCase() : 'TRIAL';
   const [form, setForm] = useState({
     name: '',
     organization_name: '',
     email: '',
     phone: '',
-    preferred_date: '',
+    preferred_date: new Date().toISOString().slice(0, 10),
     preferred_time: '11:00',
-    plan_interest_code: planParam ? String(planParam).trim() : '',
+    plan_interest_code: planParam ? String(planParam).trim() : 'FREE_TRIAL',
     notes: '',
     website: ''
   });
@@ -37,10 +46,21 @@ export default function DemoPage() {
   const [success, setSuccess] = useState<string | null>(null);
 
   useEffect(() => {
-    apiRequest<{ items: any[] }>('/api/v1/public/plans', { skipAuth: true })
-      .then((res) => setPlans(res.items ?? []))
+    Promise.all([
+      apiRequest<{ items: any[] }>('/api/v1/public/plans', { skipAuth: true }),
+      apiRequest<{ items: any[] }>('/api/v1/public/addons', { skipAuth: true }).catch(() => ({ items: [] }))
+    ])
+      .then(([res, aRes]) => {
+        setPlans(res.items ?? []);
+        setAddonsCatalog(aRes.items ?? []);
+        if (addonsParam) {
+          const initial: Record<string, boolean> = {};
+          for (const c of String(addonsParam).split(',').map((x) => x.trim().toUpperCase()).filter(Boolean)) initial[c] = true;
+          setToggledAddons(initial);
+        }
+      })
       .catch(() => {});
-  }, []);
+  }, [addonsParam]);
 
   useEffect(() => {
     if (planParam) {
@@ -49,6 +69,10 @@ export default function DemoPage() {
   }, [planParam]);
 
   const selectedPlanObj = plans.find((p) => p.code === form.plan_interest_code);
+  const enabledAddons = addonsCatalog.filter((a) => Boolean(toggledAddons[a.code]));
+  const basePaise = selectedPlanObj ? Number(selectedPlanObj.price_paise) : 0;
+  const addonsPaise = enabledAddons.reduce((s, a) => s + Number(a.price_paise), 0);
+  const finalPaise = basePaise + addonsPaise;
 
   const submit = async () => {
     setErr(null);
@@ -57,9 +81,10 @@ export default function DemoPage() {
     if (!form.name.trim()) fe.name = 'Required (*): Please enter your name.';
     if (!form.organization_name.trim()) fe.organization_name = 'Required (*): Please enter your organization name.';
     if (!form.email.trim()) fe.email = 'Required (*): Please enter your email.';
-    if (!form.phone.trim()) fe.phone = 'Required (*): Please enter your phone number.';
+    if (!form.phone.trim()) fe.phone = 'Required (*): Please enter your 10-digit phone number.';
+    else if (!isValidIndianPhone10(form.phone)) fe.phone = 'Phone number must be exactly 10 digits (excluding +91).';
     if (!form.preferred_date.trim()) fe.preferred_date = 'Required (*): Please choose a preferred date.';
-    if (!form.plan_interest_code.trim()) fe.plan_interest_code = 'Required (*): Please select which Plan Type you want a demo for.';
+    if (!form.plan_interest_code.trim()) fe.plan_interest_code = 'Required (*): Please select a Plan Type.';
     setFieldErrors(fe);
     if (Object.keys(fe).length > 0) {
       setErr('Please fill in all required (*) fields highlighted in red.');
@@ -70,9 +95,16 @@ export default function DemoPage() {
       const res = await apiRequest<{ message: string }>('/api/v1/public/demos', {
         method: 'POST',
         skipAuth: true,
-        body: JSON.stringify(form)
+        body: JSON.stringify({
+          ...form,
+          selected_addons: enabledAddons.map((a) => ({ code: a.code, name: a.name, price_paise: Number(a.price_paise), billing_cycle: a.billing_cycle })),
+          base_price_paise: basePaise,
+          addons_total_paise: addonsPaise,
+          final_total_paise: finalPaise,
+          onboarding_mode: onboardingMode
+        })
       });
-      setSuccess(res.message);
+      setSuccess('Free Trial request received! Once our Super Admin approves it, you will receive your login credentials and one-time Access Code to unlock your portal.');
       setForm({
         name: '',
         organization_name: '',
@@ -94,10 +126,10 @@ export default function DemoPage() {
   return (
     <PublicLayout>
       <View style={styles.hero}>
-        <Text style={styles.eyebrow}>25-MINUTE GUIDED WALKTHROUGH</Text>
-        <Text style={styles.title}>See Smart QR Attendance Live</Text>
+        <Text style={styles.eyebrow}>FREE TRIAL · SUPER ADMIN APPROVAL &amp; ACCESS CODE</Text>
+        <Text style={styles.title}>Request Your One Smart ID QR Free Trial</Text>
         <Text style={styles.sub}>
-          Pick a date & time that suits your leadership team. We walk through every campus role — Admin, Teachers, Guards, Wardens & Mess.
+          Trials start with zero external service charges. After review, our team shares your credentials and a one-time Access Code to unlock your isolated portal.
         </Text>
       </View>
 
@@ -127,10 +159,10 @@ export default function DemoPage() {
           {/* Right: Booking Form */}
           <Card style={styles.rightCol}>
             <Text style={{ fontSize: 20, fontWeight: '900', color: '#0F2747', marginBottom: 4 }}>
-              Book Your Demo Slot
+              Request Free Trial Access
             </Text>
             <Text style={{ fontSize: 13, color: '#64748B', marginBottom: 14 }}>
-              We will confirm the slot and share a meeting link with your team.
+              Submit your organization details — our Super Admin reviews and issues your credentials + Access Code.
             </Text>
             {err ? <Banner message={err} tone="error" /> : null}
             {success ? <Banner message={success} tone="success" /> : null}
@@ -204,7 +236,16 @@ export default function DemoPage() {
               <FormField label="Your Name" required error={fieldErrors.name} value={form.name} onChangeText={(v) => { setForm({ ...form, name: v }); if (fieldErrors.name) setFieldErrors((c) => ({ ...c, name: '' })); }} />
               <FormField label="Organization Name" required error={fieldErrors.organization_name} value={form.organization_name} onChangeText={(v) => { setForm({ ...form, organization_name: v }); if (fieldErrors.organization_name) setFieldErrors((c) => ({ ...c, organization_name: '' })); }} />
               <FormField label="Email" required error={fieldErrors.email} keyboardType="email-address" autoCapitalize="none" value={form.email} onChangeText={(v) => { setForm({ ...form, email: v }); if (fieldErrors.email) setFieldErrors((c) => ({ ...c, email: '' })); }} />
-              <FormField label="Phone" required error={fieldErrors.phone} keyboardType="phone-pad" value={form.phone} onChangeText={(v) => { setForm({ ...form, phone: v }); if (fieldErrors.phone) setFieldErrors((c) => ({ ...c, phone: '' })); }} />
+              <PhoneField
+                label="Phone"
+                required
+                error={fieldErrors.phone}
+                value={form.phone}
+                onChangeDigits={(d) => {
+                  setForm({ ...form, phone: d });
+                  if (fieldErrors.phone) setFieldErrors((c) => ({ ...c, phone: '' }));
+                }}
+              />
               <CalendarDatePickerField
                 label="Preferred Date"
                 required
@@ -223,7 +264,33 @@ export default function DemoPage() {
               value={form.notes}
               onChangeText={(v) => setForm({ ...form, notes: v })}
             />
-            <Button label="Book Live Demo Slot →" variant="accent" size="lg" loading={submitting} onPress={submit} />
+            {addonsCatalog.length > 0 ? (
+              <View style={{ marginBottom: 12, padding: 10, borderRadius: 9, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#CBD5E1', gap: 6 }}>
+                <Text style={{ fontSize: 12, fontWeight: '800', color: '#0F2747' }}>
+                  Carried-Forward Add-Ons (₹0 external services by default on Free Trial)
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {addonsCatalog.map((a) => {
+                    const on = Boolean(toggledAddons[a.code]);
+                    return (
+                      <Pressable
+                        key={`dm-a-${a.code}`}
+                        onPress={() => setToggledAddons((cur) => ({ ...cur, [a.code]: !on }))}
+                        style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 7, borderWidth: 1, borderColor: on ? '#0D9488' : '#CBD5E1', backgroundColor: on ? '#CCFBF1' : '#FFFFFF' }}
+                      >
+                        <Text style={{ fontSize: 11.5, fontWeight: '800', color: on ? '#0F766E' : '#334155' }}>
+                          {on ? '✓ ' : '+ '}{a.name} (+₹{formatNumber(Number(a.price_paise) / 100)})
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+                <Text style={{ fontSize: 12, fontWeight: '800', color: '#0D9488' }}>
+                  Total Estimate: ₹{formatNumber(finalPaise / 100)} (Base ₹{formatNumber(basePaise / 100)} + Add-ons ₹{formatNumber(addonsPaise / 100)})
+                </Text>
+              </View>
+            ) : null}
+            <Button label="Submit Free Trial Request →" variant="accent" size="lg" loading={submitting} onPress={submit} />
           </Card>
         </View>
       </View>

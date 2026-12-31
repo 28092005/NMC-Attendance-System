@@ -5,6 +5,7 @@ import { API_BASE_URL, apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
 import { ClockTimePicker, getCurrentHHMM, getTodayISO } from '@/components/ClockTimePicker';
+import { PhoneField } from '@/components/PhoneField';
 import { Badge, Banner, Button, Card, FormField, LoadingView, Toast } from '@/components/ui';
 import { useAuth } from '@/state/AuthContext';
 
@@ -389,6 +390,14 @@ export default function StudentAdmissionsScreen() {
       setErr('Required (*): Enter SRN / ID, Student Name, and select a Grade / Class.');
       return;
     }
+    if (form.guardian_phone?.trim() && form.guardian_phone.replace(/\D/g, '').length !== 10) {
+      setErr('Parent / Guardian Phone must be exactly 10 digits (excluding +91).');
+      return;
+    }
+    if (form.phone?.trim() && form.phone.replace(/\D/g, '').length !== 10) {
+      setErr('Student Phone must be exactly 10 digits (excluding +91).');
+      return;
+    }
     if (rollDuplicate) {
       setErr(`Roll No "${form.roll_no}" is already assigned to ${rollDuplicate.full_name} in ${form.class_name}.`);
       return;
@@ -577,14 +586,23 @@ export default function StudentAdmissionsScreen() {
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
               {columns.filter((c) => c !== 'class_name' && c !== 'photo_url').map((colKey) => (
                 <View key={colKey} style={{ flex: 1, minWidth: 185 }}>
-                  <FormField
-                    label={labelFor(colKey)}
-                    required={requiredCols.includes(colKey)}
-                    error={colKey === 'roll_no' && rollDuplicate ? `Duplicate! Used by ${rollDuplicate.full_name}` : undefined}
-                    value={form[colKey] ?? ''}
-                    onChangeText={(v) => setForm((cur) => ({ ...cur, [colKey]: v }))}
-                    placeholder={colKey === 'section' ? 'e.g. A, B' : colKey === 'unique_id' ? 'e.g. SRN2026101' : colKey === 'roll_no' ? 'Auto-generated (editable)' : ''}
-                  />
+                  {colKey === 'phone' || colKey === 'guardian_phone' ? (
+                    <PhoneField
+                      label={labelFor(colKey)}
+                      required={requiredCols.includes(colKey)}
+                      value={form[colKey] ?? ''}
+                      onChangeDigits={(d) => setForm((cur) => ({ ...cur, [colKey]: d }))}
+                    />
+                  ) : (
+                    <FormField
+                      label={labelFor(colKey)}
+                      required={requiredCols.includes(colKey)}
+                      error={colKey === 'roll_no' && rollDuplicate ? `Duplicate! Used by ${rollDuplicate.full_name}` : undefined}
+                      value={form[colKey] ?? ''}
+                      onChangeText={(v) => setForm((cur) => ({ ...cur, [colKey]: v }))}
+                      placeholder={colKey === 'section' ? 'e.g. A, B' : colKey === 'unique_id' ? 'e.g. SRN2026101' : colKey === 'roll_no' ? 'Auto-generated (editable)' : ''}
+                    />
+                  )}
                 </View>
               ))}
             </View>

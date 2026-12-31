@@ -4,6 +4,7 @@ import jsQR from 'jsqr';
 import { apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { LiveBusMap } from '@/components/LiveBusMap';
+import { PhoneField } from '@/components/PhoneField';
 import { Badge, Banner, Button, Card, FormField, LoadingView, NumberField, Toast } from '@/components/ui';
 import { useAuth } from '@/state/AuthContext';
 import { useTheme } from '@/theme/ThemeContext';
@@ -619,7 +620,7 @@ export default function TransportScreen() {
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
               <View style={{ flex: 1, minWidth: 140 }}><FormField label="Vehicle Number" required value={vehicle} onChangeText={setVehicle} placeholder="e.g. KA-22-F-5678 (unique)" /></View>
               <View style={{ flex: 1, minWidth: 140 }}><FormField label="Driver Name" required value={driverName} onChangeText={setDriverName} placeholder="e.g. Mahesh Naik" /></View>
-              <View style={{ flex: 1, minWidth: 140 }}><FormField label="Driver Phone" required value={driverPhone} onChangeText={setDriverPhone} placeholder="10-digit mobile" /></View>
+              <View style={{ flex: 1, minWidth: 190 }}><PhoneField label="Driver Phone" required value={driverPhone} onChangeDigits={setDriverPhone} /></View>
             </View>
             <FormField label="Stops (comma-separated)" value={stopsText} onChangeText={setStopsText} placeholder="Stop A, Stop B, Campus Gate" />
             <Button label="Create Route" variant="primary" onPress={addRoute} />

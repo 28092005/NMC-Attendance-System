@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { LiveBusMap } from '@/components/LiveBusMap';
+import { PhoneField } from '@/components/PhoneField';
 import { Badge, Banner, Button, Card, FormField, LoadingView, Toast } from '@/components/ui';
 import { useAuth } from '@/state/AuthContext';
 import { formatDate, formatStatusLabel } from '@/utils/format';
@@ -193,7 +194,7 @@ export default function ParentStudentPortalScreen() {
                 <FormField label="Student SRN / ID" required value={linkSrn} onChangeText={setLinkSrn} placeholder="e.g. SRN20260001" />
               </View>
               <View style={{ flex: 1, minWidth: 160 }}>
-                <FormField label="Registered Parent Phone" required keyboardType="phone-pad" value={linkPhone} onChangeText={setLinkPhone} placeholder="10-digit mobile number" />
+                <PhoneField label="Registered Parent Phone" required value={linkPhone} onChangeDigits={setLinkPhone} placeholder="9876543210" />
               </View>
             </View>
             <Button label="Connect My Student Profile" variant="accent" loading={linkingBusy} onPress={linkMyStudent} />

@@ -194,8 +194,11 @@ export function registerAuthRoutes(app: FastifyInstance): void {
         short_name: string | null;
         tagline: string | null;
         status: string;
+        require_access_code: boolean;
+        access_code_hash: string | null;
+        access_code_unlocked_at: Date | null;
       }>(
-        'SELECT id, slug, display_name, short_name, tagline, status FROM tenants WHERE lower(slug) = lower($1)',
+        'SELECT id, slug, display_name, short_name, tagline, status, require_access_code, access_code_hash, access_code_unlocked_at FROM tenants WHERE lower(slug) = lower($1)',
         [resolvedTenantSlug]
       );
       return t.rows[0] ?? null;
@@ -206,6 +209,27 @@ export function registerAuthRoutes(app: FastifyInstance): void {
     }
     if (tenantLookup.status === 'SUSPENDED') {
       return reply.code(403).send({ error: 'TENANT_SUSPENDED', message: 'Workspace is suspended. Contact platform support.' });
+    }
+
+    // Code-gated Free Trial / New Organization portal unlock check
+    if (tenantLookup.require_access_code && !tenantLookup.access_code_unlocked_at) {
+      const providedCode = (body.accessCode ?? '').trim().toUpperCase();
+      if (!providedCode) {
+        return reply.code(403).send({
+          error: 'ACCESS_CODE_REQUIRED',
+          message: 'Enter the Access Code issued by the Platform Admin to unlock this workspace portal.'
+        });
+      }
+      const providedHash = sha256Hex(`${tenantLookup.id}:${providedCode}`);
+      if (!tenantLookup.access_code_hash || providedHash !== tenantLookup.access_code_hash) {
+        return reply.code(403).send({
+          error: 'INVALID_ACCESS_CODE',
+          message: 'Invalid Access Code. Please verify the code shared by the Platform Admin.'
+        });
+      }
+      await withDbContext({ isSuperAdmin: true }, async (client) => {
+        await client.query('UPDATE tenants SET access_code_unlocked_at = now() WHERE id = $1', [tenantLookup.id]);
+      });
     }
 
     const outcome = await withDbContext({ tenantId: tenantLookup.id }, async (client) => {
@@ -620,11 +644,16 @@ export function registerAuthRoutes(app: FastifyInstance): void {
     }
 
     const deliveryOutcome = await withDbContext({ tenantId: tenant.id }, async (client) => {
-      const tRes = await client.query<{ auth_delivery_mode: string }>(
-        'SELECT auth_delivery_mode FROM tenants WHERE id = $1 LIMIT 1',
+      const tRes = await client.query<{ auth_delivery_mode: string; status: string }>(
+        'SELECT auth_delivery_mode, status FROM tenants WHERE id = $1 LIMIT 1',
         [tenant!.id]
       );
-      const deliveryMode = tRes.rows[0]?.auth_delivery_mode || 'INHERIT_PLATFORM';
+      const rawDeliveryMode = tRes.rows[0]?.auth_delivery_mode || 'INHERIT_PLATFORM';
+      // Zero-external-service default for TRIAL orgs using "Use Platform Default"
+      const deliveryMode =
+        rawDeliveryMode === 'INHERIT_PLATFORM' && tRes.rows[0]?.status === 'TRIAL'
+          ? 'ADMIN_ASSISTED'
+          : rawDeliveryMode;
 
       const u = await client.query<{ id: string; email: string | null; phone: string | null; username: string }>(
         `SELECT id, email, phone, username FROM users

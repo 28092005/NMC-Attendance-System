@@ -296,6 +296,7 @@ export const loginSchema = z.object({
   identifier: z.string().min(1, 'Email or username is required'),
   password: z.string().min(1, 'Password is required'),
   tenantSlug: z.string().optional(),
+  accessCode: z.string().trim().max(40).optional(),
   loginAsSuperAdmin: z.boolean().optional(),
   platform: z.enum(['MOBILE', 'WEB']).default('WEB')
 });
@@ -396,7 +397,14 @@ export const onboardTenantSchema = z.object({
   short_name: z.string().max(40).optional().default(''),
   tagline: z.string().max(180).optional().default(''),
   primary_contact_email: z.string().email().or(z.literal('')).optional().default(''),
-  primary_contact_phone: z.string().max(20).optional().default(''),
+  primary_contact_phone: z
+    .string()
+    .max(20)
+    .optional()
+    .default('')
+    .refine((v) => !v || v.trim() === '' || /^\+?91[\s-]?\d{10}$/.test(v.trim()) || /^\d{10}$/.test(v.replace(/\D/g, '')), {
+      message: 'Phone number must be exactly 10 digits (excluding +91).'
+    }),
   plan_id: z.string().uuid(),
   institution_name: z.string().min(2).max(150),
   institution_code: z.string().max(40).optional().default(''),
@@ -441,7 +449,14 @@ export const updateTenantDetailsSchema = z.object({
   short_name: z.string().max(40).nullable().optional(),
   tagline: z.string().max(180).nullable().optional(),
   primary_contact_email: z.string().email().optional(),
-  primary_contact_phone: z.string().min(4).max(20).optional(),
+  primary_contact_phone: z
+    .string()
+    .min(10)
+    .max(20)
+    .refine((v) => /^\+?91[\s-]?\d{10}$/.test(v.trim()) || /^\d{10}$/.test(v.replace(/\D/g, '')), {
+      message: 'Phone number must be exactly 10 digits (excluding +91).'
+    })
+    .optional(),
   auth_delivery_mode: z.enum(['INHERIT_PLATFORM', 'SMTP', 'WHATSAPP', 'SMS', 'ADMIN_ASSISTED']).optional(),
   require_first_login_pw_change: z.boolean().optional(),
   custom_fields: z.record(z.any()).optional(),

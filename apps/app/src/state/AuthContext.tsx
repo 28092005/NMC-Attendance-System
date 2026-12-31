@@ -112,6 +112,7 @@ interface AuthContextValue {
     tenantSlug?: string;
     identifier: string;
     password: string;
+    accessCode?: string;
     loginAsSuperAdmin?: boolean;
   }) => Promise<{
     user: SessionUser;
@@ -281,6 +282,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         tenantSlug: params.tenantSlug,
         identifier: params.identifier,
         password: params.password,
+        accessCode: params.accessCode,
         loginAsSuperAdmin: Boolean(params.loginAsSuperAdmin),
         platform: CLIENT_PLATFORM
       })

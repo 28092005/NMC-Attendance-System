@@ -1,9 +1,12 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { isValidIndianPhone10 } from '@campus/shared';
 import { apiRequest } from '@/api/client';
+import { PhoneField } from '@/components/PhoneField';
 import { PublicLayout, useSiteInfo } from '@/components/PublicLayout';
-import { Banner, Button, Card, FormField, LoadingView } from '@/components/ui';
+import { Badge, Banner, Button, Card, FormField, LoadingView } from '@/components/ui';
+import { formatNumber } from '@/utils/format';
 
 const ONBOARD_STEPS = [
   { num: '1', color: '#0D9488', title: 'Review Your Campus Needs', desc: 'Schools, PU colleges, hostels, mess or canteen wings and approximate headcount.' },
@@ -26,12 +29,19 @@ interface DynamicEnquiryField {
 }
 
 export default function EnquiryPage() {
-  const { plan } = useLocalSearchParams<{ plan?: string }>();
+  const { plan, addons: addonsParam, mode: modeParam } = useLocalSearchParams<{
+    plan?: string;
+    addons?: string;
+    mode?: string;
+  }>();
   const router = useRouter();
   const site = useSiteInfo();
   const contactCustomFields = (site.custom_fields ?? []).filter((f) => f.placement === 'CONTACT' && f.is_active !== false);
 
   const [fields, setFields] = useState<DynamicEnquiryField[]>([]);
+  const [plans, setPlans] = useState<any[]>([]);
+  const [addonsCatalog, setAddonsCatalog] = useState<any[]>([]);
+  const [toggledAddons, setToggledAddons] = useState<Record<string, boolean>>({});
   const [values, setValues] = useState<Record<string, string>>({});
   const [loadingFields, setLoadingFields] = useState(true);
   const [submitting, setSubmitting] = useState(false);
@@ -41,19 +51,39 @@ export default function EnquiryPage() {
   const [website, setWebsite] = useState(''); // honeypot
 
   const planCode = plan ? String(plan).trim() : '';
+  const onboardingMode = modeParam ? String(modeParam).toUpperCase() : planCode === 'FREE_TRIAL' ? 'TRIAL' : 'PAID';
 
   useEffect(() => {
     setLoadingFields(true);
-    apiRequest<{ items: DynamicEnquiryField[] }>('/api/v1/public/enquiry-fields', { skipAuth: true })
-      .then((res) => {
+    Promise.all([
+      apiRequest<{ items: DynamicEnquiryField[] }>('/api/v1/public/enquiry-fields', { skipAuth: true }),
+      apiRequest<{ items: any[] }>('/api/v1/public/plans', { skipAuth: true }).catch(() => ({ items: [] })),
+      apiRequest<{ items: any[] }>('/api/v1/public/addons', { skipAuth: true }).catch(() => ({ items: [] }))
+    ])
+      .then(([res, pRes, aRes]) => {
         const sorted = (res.items ?? [])
           .filter((f) => f.is_active !== false)
           .sort((a, b) => Number(a.sort_order ?? 0) - Number(b.sort_order ?? 0));
         setFields(sorted);
+        setPlans(pRes.items ?? []);
+        setAddonsCatalog(aRes.items ?? []);
+        if (addonsParam) {
+          const initial: Record<string, boolean> = {};
+          for (const c of String(addonsParam).split(',').map((x) => x.trim().toUpperCase()).filter(Boolean)) {
+            initial[c] = true;
+          }
+          setToggledAddons(initial);
+        }
       })
       .catch(() => setErr('Unable to load enquiry form fields right now. Please try again.'))
       .finally(() => setLoadingFields(false));
-  }, []);
+  }, [addonsParam]);
+
+  const selectedPlanObj = plans.find((p) => p.code === planCode) ?? null;
+  const enabledAddons = addonsCatalog.filter((a) => Boolean(toggledAddons[a.code]));
+  const basePaise = selectedPlanObj ? Number(selectedPlanObj.price_paise) : 0;
+  const addonsPaise = enabledAddons.reduce((sum, a) => sum + Number(a.price_paise), 0);
+  const finalPaise = basePaise + addonsPaise;
 
   const setVal = (key: string, val: string) => {
     setValues((cur) => ({ ...cur, [key]: val }));
@@ -71,8 +101,8 @@ export default function EnquiryPage() {
         fe[k] = `Required (*): ${f.label} is missing.`;
       } else if (v && f.field_type === 'EMAIL' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) {
         fe[k] = `Enter a valid email address for ${f.label}.`;
-      } else if (v && f.field_type === 'PHONE' && v.replace(/\D/g, '').length < 6) {
-        fe[k] = `Enter a valid phone number for ${f.label}.`;
+      } else if (v && f.field_type === 'PHONE' && !isValidIndianPhone10(v)) {
+        fe[k] = `${f.label} must be exactly 10 digits (excluding +91).`;
       }
     }
     setFieldErrors(fe);
@@ -95,6 +125,11 @@ export default function EnquiryPage() {
           phone: values.phone || '',
           message: values.message || '',
           plan_interest_code: planCode || values.plan_interest || null,
+          selected_addons: enabledAddons.map((a) => ({ code: a.code, name: a.name, price_paise: Number(a.price_paise), billing_cycle: a.billing_cycle })),
+          base_price_paise: basePaise,
+          addons_total_paise: addonsPaise,
+          final_total_paise: finalPaise,
+          onboarding_mode: onboardingMode,
           values,
           extra_fields: values,
           website
@@ -158,7 +193,7 @@ export default function EnquiryPage() {
                 </Text>
               ))}
               <View style={{ marginTop: 12 }}>
-                <Button label="Prefer a Live Demo Walkthrough?" variant="outline" onPress={() => router.push('/demo' as any)} />
+                <Button label="Prefer a Free Trial Request?" variant="outline" onPress={() => router.push('/demo' as any)} />
               </View>
             </Card>
           </View>
@@ -169,13 +204,37 @@ export default function EnquiryPage() {
               Sales & Onboarding Enquiry
             </Text>
             <Text style={{ fontSize: 13, color: '#64748B', marginBottom: 14 }}>
-              Share your institution details and required modules (School, PU College, Hostel, Mess, Canteen).
+              Share your institution details and required modules (School, PU College, Hostel, PG, Mess, Canteen).
             </Text>
 
-            {planCode ? (
+            {planCode || selectedPlanObj ? (
               <View style={styles.planBanner}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 6 }}>
+                  <Text style={{ fontSize: 13, fontWeight: '900', color: '#0F2747' }}>
+                    🎯 Selected Plan: {selectedPlanObj?.name ?? planCode}
+                  </Text>
+                  <Badge label={onboardingMode === 'TRIAL' ? 'FREE TRIAL MODE' : 'PAID PLAN'} color="#0D9488" />
+                </View>
+                {addonsCatalog.length > 0 ? (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                    {addonsCatalog.map((a) => {
+                      const on = Boolean(toggledAddons[a.code]);
+                      return (
+                        <Pressable
+                          key={`enq-a-${a.code}`}
+                          onPress={() => setToggledAddons((cur) => ({ ...cur, [a.code]: !on }))}
+                          style={{ paddingHorizontal: 9, paddingVertical: 5, borderRadius: 7, borderWidth: 1, borderColor: on ? '#0D9488' : '#CBD5E1', backgroundColor: on ? '#CCFBF1' : '#FFFFFF' }}
+                        >
+                          <Text style={{ fontSize: 11.5, fontWeight: '800', color: on ? '#0F766E' : '#334155' }}>
+                            {on ? '✓ ' : '+ '}{a.name} (₹{formatNumber(Number(a.price_paise) / 100)})
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ) : null}
                 <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#0F766E' }}>
-                  🎯 Selected Plan Interest: {planCode}
+                  Base: ₹{formatNumber(basePaise / 100)} + Add-ons: ₹{formatNumber(addonsPaise / 100)} = Estimated Total: ₹{formatNumber(finalPaise / 100)}
                 </Text>
               </View>
             ) : null}
@@ -226,6 +285,20 @@ export default function EnquiryPage() {
                     );
                   }
 
+                  if (f.field_type === 'PHONE') {
+                    return (
+                      <PhoneField
+                        key={k}
+                        label={f.label}
+                        required={Boolean(f.is_required)}
+                        error={fErr}
+                        value={val}
+                        onChangeDigits={(d) => setVal(k, d)}
+                        placeholder={f.placeholder || '9876543210'}
+                      />
+                    );
+                  }
+
                   return (
                     <FormField
                       key={k}
@@ -237,11 +310,9 @@ export default function EnquiryPage() {
                       keyboardType={
                         f.field_type === 'EMAIL'
                           ? 'email-address'
-                          : f.field_type === 'PHONE'
-                            ? 'phone-pad'
-                            : f.field_type === 'NUMBER'
-                              ? 'numeric'
-                              : 'default'
+                          : f.field_type === 'NUMBER'
+                            ? 'numeric'
+                            : 'default'
                       }
                       autoCapitalize={f.field_type === 'EMAIL' ? 'none' : 'sentences'}
                       multiline={f.field_type === 'TEXTAREA'}

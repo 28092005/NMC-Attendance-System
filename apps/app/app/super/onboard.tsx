@@ -5,6 +5,7 @@ import { generateSlug, evaluatePasswordStrength, UNIT_TYPES, validateWorkspaceSl
 import { apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { PasswordStrengthMeter } from '@/components/PasswordStrengthMeter';
+import { PhoneField } from '@/components/PhoneField';
 import {
   makeDefaultSubscriptionSkuValue,
   SubscriptionSkuModulesSection,
@@ -505,7 +506,18 @@ export default function SuperOnboardOrganizationPage() {
                   if (fieldErrors.primary_contact_email) setFieldErrors((cur) => ({ ...cur, primary_contact_email: '' }));
                 }}
               />
-              <FormField label="Organization Contact Phone" required={isReq('primary_contact_phone', false)} error={fieldErrors.primary_contact_phone} autoComplete="off" keyboardType="phone-pad" value={form.primary_contact_phone} onChangeText={(v) => { setForm({ ...form, primary_contact_phone: v }); if (fieldErrors.primary_contact_phone) setFieldErrors((cur) => ({ ...cur, primary_contact_phone: '' })); }} />
+              <View style={{ flex: 1, minWidth: 220 }}>
+                <PhoneField
+                  label="Organization Contact Phone"
+                  required={isReq('primary_contact_phone', false)}
+                  error={fieldErrors.primary_contact_phone}
+                  value={form.primary_contact_phone}
+                  onChangeDigits={(d) => {
+                    setForm({ ...form, primary_contact_phone: d });
+                    if (fieldErrors.primary_contact_phone) setFieldErrors((cur) => ({ ...cur, primary_contact_phone: '' }));
+                  }}
+                />
+              </View>
             </View>
             {(() => {
               const BUILTIN_KEYS = new Set([
@@ -774,6 +786,7 @@ export default function SuperOnboardOrganizationPage() {
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
                 {(['INHERIT_PLATFORM', 'SMTP', 'WHATSAPP', 'SMS', 'ADMIN_ASSISTED'] as const).map((m) => {
                   const active = authDeliveryMode === m;
+                  const label = m === 'INHERIT_PLATFORM' ? 'Use Platform Default' : m.replace(/_/g, ' ');
                   return (
                     <Pressable
                       key={m}
@@ -781,12 +794,17 @@ export default function SuperOnboardOrganizationPage() {
                       style={[styles.pill, active && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}
                     >
                       <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#FFFFFF' : '#334155' }}>
-                        {m.replace(/_/g, ' ')}
+                        {label}
                       </Text>
                     </Pressable>
                   );
                 })}
               </View>
+              <Text style={{ fontSize: 11.5, color: '#0F766E', fontWeight: '600', marginBottom: 8 }}>
+                {subConfig.status === 'TRIAL' && authDeliveryMode === 'INHERIT_PLATFORM'
+                  ? 'Free Trial default: Resolves to Admin Assisted (No external service charges).'
+                  : 'Default follows your active Notification Channels settings.'}
+              </Text>
               <ToggleRow
                 label="Require First-Login Password Change"
                 description="Forces the Admin (and newly created staff) to replace their initial password before entering the dashboard."

@@ -300,14 +300,20 @@ export default function SuperOrganizationsConsole() {
   const [planChanges, setPlanChanges] = useState<{ summary: any; items: any[] }>({ summary: null, items: [] });
   const [takeoutFrom, setTakeoutFrom] = useState('2024-01-01');
   const [takeoutTo, setTakeoutTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const [takeoutFullHistory, setTakeoutFullHistory] = useState(true);
   const [takeoutTenantId, setTakeoutTenantId] = useState<string>('ALL');
   const [exportingTakeout, setExportingTakeout] = useState(false);
 
-  const downloadSuperTakeout = async (format: 'json' | 'csv') => {
+  const downloadSuperTakeout = async (format: 'json' | 'zip' | 'csv') => {
     setExportingTakeout(true);
     setErr(null);
     try {
-      const qs = new URLSearchParams({ from: takeoutFrom, to: takeoutTo, format });
+      const qs = new URLSearchParams({
+        from: takeoutFrom,
+        to: takeoutTo,
+        fullHistory: String(takeoutFullHistory),
+        format
+      });
       if (takeoutTenantId !== 'ALL') qs.set('tenantId', takeoutTenantId);
       const res = await fetch(`${API_BASE_URL}/api/v1/super/takeout?${qs.toString()}`, {
         headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined
@@ -316,19 +322,18 @@ export default function SuperOrganizationsConsole() {
         const body = await res.json().catch(() => null);
         throw new Error(body?.message ?? `Takeout failed (${res.status})`);
       }
-      const txt = await res.text();
+      const blob = await res.blob();
       if (Platform.OS === 'web' && typeof document !== 'undefined') {
-        const blob = new Blob([txt], { type: format === 'csv' ? 'text/csv;charset=utf-8;' : 'application/json;charset=utf-8;' });
         const href = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = href;
-        a.download = `super-takeout-${takeoutFrom}-to-${takeoutTo}.${format}`;
+        a.download = `onesmartid-takeout-${takeoutFullHistory ? 'full' : `${takeoutFrom}-to-${takeoutTo}`}.${format}`;
         document.body.appendChild(a);
         a.click();
         document.body.removeChild(a);
         URL.revokeObjectURL(href);
       }
-      setToast(`Downloaded ${format.toUpperCase()} platform takeout (${takeoutFrom} to ${takeoutTo})`);
+      setToast(`Downloaded complete ${format.toUpperCase()} Takeout Archive (26 sections, secrets redacted)!`);
     } catch (e: any) {
       setErr(e.message);
     } finally {
@@ -746,21 +751,34 @@ export default function SuperOrganizationsConsole() {
           )}
         </Card>
 
-        <Card style={{ flex: 1, minWidth: 310 }}>
+        <Card style={{ flex: 1, minWidth: 320 }}>
           <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#0F2747', marginBottom: 4 }}>
-            Full Platform / Org Takeout Backup
+            Complete Org / Platform Takeout Archive (v2.0)
           </Text>
-          <Text style={{ fontSize: 11.5, color: '#64748B', marginBottom: 8 }}>
-            Google Takeout-style export with unrestricted date range (Super Admin only).
+          <Text style={{ fontSize: 11.5, color: '#64748B', marginBottom: 8, lineHeight: 16 }}>
+            Full Google-Takeout-style archive covering 26 sections: onboarding, billing ledger, invoices, settings, Org Fields, people, photo manifests, ID cards, attendance, roll calls, gate passes, pooled Temp IDs, enquiries &amp; audit logs. All secrets redacted.
           </Text>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'flex-end' }}>
-            <View style={{ flex: 1, minWidth: 140 }}>
-              <CalendarDatePickerField label="From" value={takeoutFrom} onChange={setTakeoutFrom} />
+          <Pressable
+            onPress={() => setTakeoutFullHistory((v) => !v)}
+            style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 }}
+          >
+            <View style={[styles.checkboxBox, takeoutFullHistory && styles.checkboxBoxChecked]}>
+              {takeoutFullHistory ? <Text style={styles.checkboxMark}>✓</Text> : null}
             </View>
-            <View style={{ flex: 1, minWidth: 140 }}>
-              <CalendarDatePickerField label="To" value={takeoutTo} onChange={setTakeoutTo} />
+            <Text style={{ fontSize: 12, fontWeight: '700', color: '#0F2747' }}>
+              Include Full Unrestricted History (from onboarding to today)
+            </Text>
+          </Pressable>
+          {!takeoutFullHistory ? (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'flex-end' }}>
+              <View style={{ flex: 1, minWidth: 140 }}>
+                <CalendarDatePickerField label="From" value={takeoutFrom} onChange={setTakeoutFrom} />
+              </View>
+              <View style={{ flex: 1, minWidth: 140 }}>
+                <CalendarDatePickerField label="To" value={takeoutTo} onChange={setTakeoutTo} />
+              </View>
             </View>
-          </View>
+          ) : null}
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
             <Pressable
               onPress={() => setTakeoutTenantId('ALL')}
@@ -779,8 +797,8 @@ export default function SuperOrganizationsConsole() {
             ))}
           </View>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
-            <Button label="Export JSON" variant="primary" loading={exportingTakeout} onPress={() => void downloadSuperTakeout('json')} />
-            <Button label="Export CSV" variant="outline" loading={exportingTakeout} onPress={() => void downloadSuperTakeout('csv')} />
+            <Button label="Export ZIP (Multi-CSV + Manifest)" variant="accent" loading={exportingTakeout} onPress={() => void downloadSuperTakeout('zip')} />
+            <Button label="Export JSON (v2.0)" variant="primary" loading={exportingTakeout} onPress={() => void downloadSuperTakeout('json')} />
           </View>
         </Card>
       </View>

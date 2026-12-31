@@ -22,6 +22,8 @@ export default function LoginScreen() {
 
   const [tenantSlug, setTenantSlug] = useState('');
   const [showWorkspaceField, setShowWorkspaceField] = useState(false);
+  const [accessCode, setAccessCode] = useState('');
+  const [showAccessCodeField, setShowAccessCodeField] = useState(false);
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
@@ -45,6 +47,7 @@ export default function LoginScreen() {
         tenantSlug: tenantSlug.trim() || undefined,
         identifier: identifier.trim(),
         password,
+        accessCode: accessCode.trim().toUpperCase() || undefined,
         loginAsSuperAdmin: false
       });
       if (res.user.mustChangePassword) {
@@ -64,6 +67,9 @@ export default function LoginScreen() {
     } catch (e: any) {
       if (e.code === 'WORKSPACE_REQUIRED') {
         setShowWorkspaceField(true);
+      }
+      if (e.code === 'ACCESS_CODE_REQUIRED' || e.code === 'INVALID_ACCESS_CODE') {
+        setShowAccessCodeField(true);
       }
       setError(e.message ?? 'Sign-in failed');
     } finally {
@@ -96,9 +102,9 @@ export default function LoginScreen() {
       </View>
 
       <View style={styles.secStrip}>
-        <Text style={styles.secTxt}>🔒 Argon2id</Text>
-        <Text style={styles.secTxt}>🛡 RLS Isolated</Text>
-        <Text style={styles.secTxt}>⏱ 72h Temp Pass</Text>
+        <Text style={styles.secTxt}>🔒 Encrypted Auth</Text>
+        <Text style={styles.secTxt}>🛡 Campus Isolated</Text>
+        <Text style={styles.secTxt}>🔑 Code-Gated Trials</Text>
       </View>
     </View>
   );
@@ -151,6 +157,19 @@ export default function LoginScreen() {
             autoCapitalize="none"
             placeholder="e.g. nmc-campus"
             testID="login-tenant-slug"
+          />
+        ) : null}
+
+        {showAccessCodeField ? (
+          <FormField
+            label="Access Code (Issued by Platform Admin)"
+            required
+            helper="Required once to unlock your approved Free Trial or newly onboarded workspace."
+            value={accessCode}
+            onChangeText={(v) => setAccessCode(v.toUpperCase())}
+            autoCapitalize="characters"
+            placeholder="e.g. OSID-7F4K-9M2P"
+            testID="login-access-code"
           />
         ) : null}
       </View>
