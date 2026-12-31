@@ -1,10 +1,11 @@
 import { useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, Modal } from 'react-native';
 import jsQR from 'jsqr';
 import { API_BASE_URL, apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
+import { ClockTimePicker, getCurrentHHMM } from '@/components/ClockTimePicker';
 import { Badge, Button, Card, FormField, LoadingView, Toast } from '@/components/ui';
 import { useAuth } from '@/state/AuthContext';
 import { plural } from '@/utils/format';
@@ -90,7 +91,53 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
     allowed?: boolean;
   } | null>(null);
 
-  // Camera Scanner (Universal jsQR — works on Windows Chrome, Edge, Firefox, Safari & Mobile)
+  // Camera Scanner (Universal jsQR) + Pooled Temp ID Scan-to-Allocate Modal
+  const [poolAllocOpen, setPoolAllocOpen] = useState(false);
+  const [poolAllocCode, setPoolAllocCode] = useState('');
+  const [poolAllocSrn, setPoolAllocSrn] = useState('');
+  const [poolAllocName, setPoolAllocName] = useState('');
+  const [poolAllocExpiry, setPoolAllocExpiry] = useState(() => getCurrentHHMM());
+  const [poolAllocBusy, setPoolAllocBusy] = useState(false);
+
+  const handleAllocatePoolCard = async () => {
+    if (!instId || poolAllocCode.trim().length < 2 || poolAllocSrn.trim().length < 2 || poolAllocName.trim().length < 2) {
+      setErr('Enter the Temp Card code, Student SRN, and Student Name.');
+      return;
+    }
+    setPoolAllocBusy(true);
+    setErr(null);
+    try {
+      const res = await apiRequest<any>('/api/v1/temp-pool/allocate', {
+        method: 'POST',
+        body: JSON.stringify({
+          institution_id: instId,
+          pool_code: poolAllocCode.trim(),
+          student_srn: poolAllocSrn.trim(),
+          student_name: poolAllocName.trim(),
+          gate_name: gateName.trim() || 'Main Gate',
+          expires_time: poolAllocExpiry
+        })
+      });
+      setLastResult({
+        color: '#16A34A',
+        label: res.marked_present ? 'TEMP ID ALLOCATED · MARKED PRESENT' : 'TEMP ID ALLOCATED',
+        message: `${res.card.pool_code} assigned to ${res.card.assigned_name} (${res.card.assigned_srn}) until ${poolAllocExpiry}.`,
+        personName: res.card.assigned_name,
+        uniqueId: res.card.assigned_srn,
+        allowed: true
+      });
+      setToast({ msg: `${res.card.pool_code} allocated${res.marked_present ? ' & marked Present!' : '!'}`, tone: 'success' });
+      setPoolAllocOpen(false);
+      setPoolAllocCode('');
+      setPoolAllocSrn('');
+      setPoolAllocName('');
+      void loadSummaryAndFeed(true);
+    } catch (e: any) {
+      setErr(e.message || 'Failed to allocate temp ID card');
+    } finally {
+      setPoolAllocBusy(false);
+    }
+  };
   const isMobileDevice =
     Platform.OS !== 'web' ||
     (typeof navigator !== 'undefined' && /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent));
@@ -230,6 +277,15 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
   const processQrSubmit = useCallback(async (rawPayload: string, customOverride?: string) => {
     const clean = rawPayload.trim();
     if (!clean || !instId) return;
+    // Auto-detect pooled reusable temporary ID cards (e.g. TMP-001 or CS1|v1|TMP-001|...)
+    const maybeCode = clean.includes('|') ? (clean.split('|')[2] || clean) : clean;
+    if (/^TMP-\d+/i.test(maybeCode.trim()) && !customOverride) {
+      setPoolAllocCode(maybeCode.trim().toUpperCase());
+      setPoolAllocExpiry(getCurrentHHMM());
+      setPoolAllocOpen(true);
+      setQrInput('');
+      return;
+    }
     setErr(null);
     setScanning(true);
     try {
@@ -978,13 +1034,24 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
                     style={{ display: 'none' }}
                     onChange={handleQrImageUpload}
                   />
-                  <Button label="Snap QR Photo" variant="outline" onPress={() => qrCaptureInputRef.current?.click()} />
-                  <Button label="Scan QR Image" variant="outline" onPress={() => qrFileInputRef.current?.click()} />
+                  <Button label="Take Photo (Phone Cam)" variant="outline" onPress={() => qrCaptureInputRef.current?.click()} />
+                  <Button label="Upload Saved Image" variant="outline" onPress={() => qrFileInputRef.current?.click()} />
                 </>
               ) : null}
+              <Button
+                label="Allocate Temp ID"
+                variant="outline"
+                onPress={() => {
+                  setPoolAllocExpiry(getCurrentHHMM());
+                  setPoolAllocOpen(true);
+                }}
+              />
             </View>
-            <Text style={{ fontSize: 11.5, color: '#64748B', marginTop: 6 }}>
-              Tip: On a guard&apos;s phone, open <Text style={{ fontWeight: '800', color: '#0F2747' }}>/{tenant?.slug || 'your-org'}/kiosk</Text> or tap <Text style={{ fontWeight: '800', color: '#0F2747' }}>Full-Screen Phone / Gate Kiosk</Text> for a clean full-screen scanner without admin menus.
+            <Text style={{ fontSize: 11.5, color: '#475569', marginTop: 8, lineHeight: 17 }}>
+              <Text style={{ fontWeight: '800', color: '#0F2747' }}>Which option should I pick?</Text>{'\n'}
+              • <Text style={{ fontWeight: '800' }}>Start Camera Scanner</Text> — Live continuous scan (works on <Text style={{ fontWeight: '700' }}>https://</Text> links or <Text style={{ fontWeight: '700' }}>localhost</Text>).{'\n'}
+              • <Text style={{ fontWeight: '800' }}>Take Photo</Text> — Opens your phone camera to snap one ID card photo (works even over plain Wi-Fi HTTP).{'\n'}
+              • <Text style={{ fontWeight: '800' }}>Upload Saved Image</Text> — Pick a photo/screenshot of an ID card from your phone or computer.
             </Text>
 
             {cameraError ? (
@@ -1298,6 +1365,28 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
           </Card>
         </View>
       ) : null}
+
+      {/* Scan-to-Allocate Reusable Temporary ID Modal */}
+      <Modal visible={poolAllocOpen} transparent animationType="fade" onRequestClose={() => setPoolAllocOpen(false)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.55)', justifyContent: 'center', alignItems: 'center', padding: 16 }}>
+          <View style={{ width: '100%', maxWidth: 440, backgroundColor: '#FFFFFF', borderRadius: 14, padding: 20, borderWidth: 1.5, borderColor: '#0284C7', gap: 10 }}>
+            <Text style={{ fontSize: 17, fontWeight: '900', color: '#0F2747' }}>
+              Allocate Reusable Temp ID &amp; Mark Present
+            </Text>
+            <Text style={{ fontSize: 12.5, color: '#475569' }}>
+              Link this reusable card to a student who forgot their ID card. Matched students are marked PRESENT immediately.
+            </Text>
+            <FormField label="Temp Card Code *" value={poolAllocCode} onChangeText={(v) => setPoolAllocCode(v.toUpperCase())} placeholder="e.g. TMP-001" />
+            <FormField label="Student SRN / ID *" value={poolAllocSrn} onChangeText={setPoolAllocSrn} placeholder="e.g. SRN2026001" />
+            <FormField label="Student Full Name *" value={poolAllocName} onChangeText={setPoolAllocName} placeholder="e.g. Aarav Joshi" />
+            <ClockTimePicker label="Valid Until (Today)" value={poolAllocExpiry} onChange={setPoolAllocExpiry} />
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
+              <Button label="Cancel" variant="outline" onPress={() => setPoolAllocOpen(false)} />
+              <Button label={poolAllocBusy ? 'Allocating...' : 'Allocate & Mark Present'} variant="accent" loading={poolAllocBusy} onPress={() => void handleAllocatePoolCard()} />
+            </View>
+          </View>
+        </View>
+      </Modal>
 
       <Toast message={toast?.msg ?? null} tone={toast?.tone ?? 'success'} durationMs={3000} onDismiss={() => setToast(null)} />
     </AppShell>

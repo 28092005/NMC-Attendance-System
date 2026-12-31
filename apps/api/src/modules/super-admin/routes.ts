@@ -895,7 +895,25 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
         pages: nextPages
       };
 
+      const prevSubRes = await client.query<{ plan_id: string; plan_name: string; price_paise: number }>(
+        `SELECT s.plan_id, p.name AS plan_name, p.price_paise
+         FROM subscriptions s JOIN plans p ON p.id = s.plan_id
+         WHERE s.tenant_id = $1 AND s.status IN ('TRIAL','ACTIVE','GRACE','EXPIRED')
+         ORDER BY s.created_at DESC LIMIT 1`,
+        [id]
+      );
+      const prevSub = prevSubRes.rows[0] ?? null;
       await client.query(`UPDATE subscriptions SET status = 'SUPERSEDED' WHERE tenant_id = $1 AND status IN ('TRIAL','ACTIVE','GRACE','EXPIRED')`, [id]);
+      if (prevSub && prevSub.plan_id !== plan.id) {
+        const tenantNameRes = await client.query<{ display_name: string }>('SELECT display_name FROM tenants WHERE id = $1', [id]);
+        const deltaPaise = Number(plan.price_paise ?? 0) - Number(prevSub.price_paise ?? 0);
+        const changeType = deltaPaise >= 0 ? 'upgrade' : 'downgrade';
+        await client.query(
+          `INSERT INTO plan_change_events (tenant_id, tenant_name, from_plan_name, to_plan_name, change_type, mrr_delta_paise, actor_label)
+           VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+          [id, tenantNameRes.rows[0]?.display_name ?? 'Org', prevSub.plan_name, plan.name, changeType, Math.round(deltaPaise / 12), u.name]
+        );
+      }
       const subRes = await client.query(
         `INSERT INTO subscriptions (
            tenant_id, plan_id, status, billing_cycle, coupon_code,

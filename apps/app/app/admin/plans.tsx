@@ -1,14 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { ADDON_PACK_OPTIONS, PRODUCT_SKU_OPTIONS } from '@campus/shared';
-import { apiRequest } from '@/api/client';
+import { API_BASE_URL, apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
-import { Badge, Banner, Button, Card, LoadingView, Toast } from '@/components/ui';
+import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
+import { Badge, Banner, Button, Card, FormField, LoadingView, Toast } from '@/components/ui';
+import { useAuth } from '@/state/AuthContext';
 import { useTheme } from '@/theme/ThemeContext';
 import { formatBillingCycle, formatDate, formatNumber, formatStatusLabel, plural } from '@/utils/format';
 
 export default function PlansScreen() {
   const { theme } = useTheme();
+  const { accessToken } = useAuth();
   const { width } = useWindowDimensions();
   const isPhone = width < 640;
   const [current, setCurrent] = useState<any>(null);
@@ -18,7 +21,21 @@ export default function PlansScreen() {
   const [toast, setToast] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
-  useEffect(() => {
+  // Promo Coupon Redemption & Trial Decline
+  const [couponInput, setCouponInput] = useState('');
+  const [redeeming, setRedeeming] = useState(false);
+  const [declining, setDeclining] = useState(false);
+
+  // Org Admin 4-Month Workspace Takeout (server-enforced ~122 day cap)
+  const minTakeoutDate = (() => {
+    const d = new Date(Date.now() - 120 * 24 * 60 * 60 * 1000);
+    return d.toISOString().slice(0, 10);
+  })();
+  const [takeoutFrom, setTakeoutFrom] = useState(minTakeoutDate);
+  const [takeoutTo, setTakeoutTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const [exportingTakeout, setExportingTakeout] = useState(false);
+
+  const reloadBilling = () => {
     Promise.all([apiRequest<any>('/api/v1/billing/current'), apiRequest<any>('/api/v1/billing/plans')])
       .then(([c, p]) => {
         setCurrent(c);
@@ -27,7 +44,79 @@ export default function PlansScreen() {
       })
       .catch((e) => setErr(e.message))
       .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    reloadBilling();
   }, []);
+
+  const redeemCoupon = async () => {
+    if (couponInput.trim().length < 3) {
+      setErr('Enter a valid promo coupon code.');
+      return;
+    }
+    setRedeeming(true);
+    setErr(null);
+    try {
+      const res = await apiRequest<any>('/api/v1/coupons/redeem', {
+        method: 'POST',
+        body: JSON.stringify({ code: couponInput.trim().toUpperCase() })
+      });
+      setCouponInput('');
+      setToast(`Coupon ${res.coupon_code} applied! Trial extended by ${plural(res.validity_days, 'day')}.`);
+      reloadBilling();
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setRedeeming(false);
+    }
+  };
+
+  const declineTrial = async () => {
+    setDeclining(true);
+    setErr(null);
+    try {
+      const res = await apiRequest<any>('/api/v1/trial/decline', {
+        method: 'POST',
+        body: JSON.stringify({ feedback: 'Declined after trial review' })
+      });
+      setToast(res.message ?? 'Your data remains safely stored.');
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setDeclining(false);
+    }
+  };
+
+  const downloadOrgTakeout = async (format: 'json' | 'csv') => {
+    setExportingTakeout(true);
+    setErr(null);
+    try {
+      const url = `${API_BASE_URL}/api/v1/org/takeout?from=${takeoutFrom}&to=${takeoutTo}&format=${format}`;
+      const res = await fetch(url, { headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined });
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        throw new Error(body?.message ?? `Takeout export failed (${res.status})`);
+      }
+      const txt = await res.text();
+      if (Platform.OS === 'web' && typeof document !== 'undefined') {
+        const blob = new Blob([txt], { type: format === 'csv' ? 'text/csv;charset=utf-8;' : 'application/json;charset=utf-8;' });
+        const href = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = href;
+        a.download = `org-takeout-${takeoutFrom}-to-${takeoutTo}.${format}`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(href);
+      }
+      setToast(`Downloaded ${format.toUpperCase()} workspace takeout (${takeoutFrom} to ${takeoutTo})`);
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setExportingTakeout(false);
+    }
+  };
 
   const upgrade = async (planId: string, name: string) => {
     setErr(null);
@@ -225,6 +314,43 @@ export default function PlansScreen() {
               );
             })}
           </View>
+
+          {/* Promo Coupon Code & Trial Actions */}
+          <Card style={{ marginTop: 14, borderColor: '#0D9488', borderWidth: 1.5 }}>
+            <Text style={{ fontSize: 16, fontWeight: '900', color: theme.primary, marginBottom: 4 }}>
+              Promo Coupon Code &amp; Trial Options
+            </Text>
+            <Text style={{ fontSize: 12.5, color: '#64748B', marginBottom: 10 }}>
+              Have a trial or promo coupon code? Redeem it here to extend your active access automatically.
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end' }}>
+              <View style={{ flex: 1, minWidth: 200 }}>
+                <FormField label="Coupon Code" value={couponInput} onChangeText={(v) => setCouponInput(v.toUpperCase())} placeholder="e.g. LAUNCH30" />
+              </View>
+              <Button label="Redeem Coupon" variant="accent" loading={redeeming} onPress={() => void redeemCoupon()} />
+              <Button label="Decline Renewal (Keep Data Safe)" variant="outline" loading={declining} onPress={() => void declineTrial()} />
+            </View>
+          </Card>
+
+          {/* Org Admin Workspace Takeout (Strict 4-Month Server Cap) */}
+          <Card style={{ marginTop: 14 }}>
+            <Text style={{ fontSize: 16, fontWeight: '900', color: theme.primary, marginBottom: 4 }}>
+              Workspace Data Takeout (Last 4 Months Max)
+            </Text>
+            <Text style={{ fontSize: 12.5, color: '#64748B', marginBottom: 10 }}>
+              Export your organization&apos;s attendance, roster, gate passes &amp; leave records (Google Takeout style). Earlier dates older than ~4 months ({minTakeoutDate}) require Platform Super Admin.
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end' }}>
+              <View style={{ flex: 1, minWidth: 160 }}>
+                <CalendarDatePickerField label="From Date" value={takeoutFrom} onChange={setTakeoutFrom} />
+              </View>
+              <View style={{ flex: 1, minWidth: 160 }}>
+                <CalendarDatePickerField label="To Date" value={takeoutTo} onChange={setTakeoutTo} />
+              </View>
+              <Button label="Export JSON" variant="primary" loading={exportingTakeout} onPress={() => void downloadOrgTakeout('json')} />
+              <Button label="Export Attendance CSV" variant="outline" loading={exportingTakeout} onPress={() => void downloadOrgTakeout('csv')} />
+            </View>
+          </Card>
         </>
       )}
       <Toast message={toast} onDismiss={() => setToast(null)} />

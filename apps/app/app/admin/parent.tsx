@@ -24,6 +24,30 @@ export default function ParentStudentPortalScreen() {
   const [pinBusy, setPinBusy] = useState(false);
   const [topupAmount, setTopupAmount] = useState('500');
   const [topupBusy, setTopupBusy] = useState(false);
+  const [linkSrn, setLinkSrn] = useState('');
+  const [linkPhone, setLinkPhone] = useState('');
+  const [linkingBusy, setLinkingBusy] = useState(false);
+
+  const linkMyStudent = async () => {
+    if (!linkSrn.trim() || linkPhone.replace(/\D/g, '').length < 10) {
+      setErr('Enter your child’s SRN / Student ID and your 10-digit registered parent phone number.');
+      return;
+    }
+    setLinkingBusy(true);
+    setErr(null);
+    try {
+      const res = await apiRequest<any>('/api/v1/portal/link-student', {
+        method: 'POST',
+        body: JSON.stringify({ student_srn: linkSrn.trim(), guardian_phone: linkPhone.trim() })
+      });
+      setToast(`Connected to ${res.student.full_name} (${res.student.unique_id})!`);
+      await load(false);
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setLinkingBusy(false);
+    }
+  };
 
   const addMoneyToWallet = async () => {
     const amt = Number(topupAmount);
@@ -150,11 +174,39 @@ export default function ParentStudentPortalScreen() {
       {loading ? (
         <LoadingView label="Loading student portal..." />
       ) : !data?.linked ? (
-        <Card>
-          <Banner
-            tone="warning"
-            message="This account is not linked to a student profile yet. Ask your Organization Admin to link your account under Users & Resets → Assign Roles."
-          />
+        <Card style={{ gap: 12, borderColor: '#F59E0B', borderWidth: 1.5 }}>
+          <Text style={{ fontSize: 17, fontWeight: '900', color: '#0F2747' }}>
+            Connect Your Child&apos;s Student Profile
+          </Text>
+          <Text style={{ fontSize: 13.5, color: '#334155', lineHeight: 20 }}>
+            Your login isn&apos;t connected to a student yet. Connect in either of these 2 easy ways:
+          </Text>
+          <View style={{ padding: 12, borderRadius: 10, backgroundColor: '#F0FDFA', borderWidth: 1, borderColor: '#99F6E4', gap: 6 }}>
+            <Text style={{ fontWeight: '800', color: '#0F766E', fontSize: 13 }}>
+              Option 1 — Connect Instantly Right Here (Recommended)
+            </Text>
+            <Text style={{ fontSize: 12, color: '#334155' }}>
+              Enter your child&apos;s Student SRN / ID and the exact mobile number registered during Student Admission.
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 4 }}>
+              <View style={{ flex: 1, minWidth: 160 }}>
+                <FormField label="Student SRN / ID" required value={linkSrn} onChangeText={setLinkSrn} placeholder="e.g. SRN20260001" />
+              </View>
+              <View style={{ flex: 1, minWidth: 160 }}>
+                <FormField label="Registered Parent Phone" required keyboardType="phone-pad" value={linkPhone} onChangeText={setLinkPhone} placeholder="10-digit mobile number" />
+              </View>
+            </View>
+            <Button label="Connect My Student Profile" variant="accent" loading={linkingBusy} onPress={linkMyStudent} />
+          </View>
+          <View style={{ padding: 12, borderRadius: 10, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#CBD5E1', gap: 3 }}>
+            <Text style={{ fontWeight: '800', color: '#0F2747', fontSize: 13 }}>
+              Option 2 — Ask Your School / College Office
+            </Text>
+            <Text style={{ fontSize: 12, color: '#475569', lineHeight: 18 }}>
+              1. Admin opens <Text style={{ fontWeight: '800' }}>Student Admissions</Text> and confirms your phone number matches the student record.{'\n'}
+              2. Refresh this page after they save — your child&apos;s attendance, bus map &amp; wallet will appear automatically.
+            </Text>
+          </View>
         </Card>
       ) : (
         <View style={{ gap: 14 }}>

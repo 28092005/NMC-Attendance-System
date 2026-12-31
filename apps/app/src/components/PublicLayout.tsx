@@ -24,8 +24,8 @@ export interface SiteInfo {
 }
 
 const DEFAULT_SITE: SiteInfo = {
-  brand_name: 'Smart QR Attendance',
-  tagline: 'Unified QR Attendance, Gate Safety, Hostel & Mess Management for Schools, PU Colleges & Campuses',
+  brand_name: 'One Smart ID QR',
+  tagline: 'Unified ID Attendance, Gate Safety, Hostel, PG & Mess Management for Schools, PU Colleges & Campuses',
   contact_email: 'sales@campusattendance.local',
   contact_phone: '+91-9000000000',
   contact_address: 'Bengaluru, Karnataka, India',

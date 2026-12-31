@@ -3,6 +3,7 @@ import { Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextIn
 import { DEFAULT_TEMP_PASS_REASONS, formatIssueReasonLabel } from '@campus/shared';
 import { API_BASE_URL, apiRequest } from '@/api/client';
 import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
+import { ReusableTempPoolCard } from '@/components/ReusableTempPoolCard';
 import { Badge, Button, Card, FormField, NumberField } from '@/components/ui';
 import { useAuth } from '@/state/AuthContext';
 import { plural } from '@/utils/format';
@@ -1697,6 +1698,11 @@ export function TempPassHub({
           </View>
         </View>
       </Modal>
+
+      {/* Reusable Temporary ID Card Pool (Pre-Generated Durable Cards) */}
+      <View style={{ marginTop: 14 }}>
+        <ReusableTempPoolCard institutionId={institutionId} onToast={onToast} onError={onError} />
+      </View>
     </View>
   );
 }

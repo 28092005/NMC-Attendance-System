@@ -239,7 +239,8 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
       return {
         items: res.rows,
         grades: Array.from(new Set(classesRes.rows.map((r) => r.class_name).filter(Boolean))),
-        divisions: Array.from(new Set(classesRes.rows.map((r) => r.section).filter(Boolean)))
+        divisions: Array.from(new Set(classesRes.rows.map((r) => r.section).filter(Boolean))),
+        nextRollNo: String(res.rows.length + 1).padStart(2, '0')
       };
     });
   });
@@ -273,6 +274,34 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
       const teacher = await findClassTeacherFor(client, u.tenantId!, body.institution_id, body.class_name, body.section || null);
       const dob = body.date_of_birth && /^\d{4}-\d{2}-\d{2}$/.test(body.date_of_birth) ? body.date_of_birth : null;
 
+      // Roll number uniqueness check (or auto-generate next unique Roll No per org/class)
+      let rollNo = (body.roll_no ?? '').trim();
+      if (rollNo) {
+        const dupRoll = await client.query(
+          `SELECT unique_id, full_name FROM people
+           WHERE tenant_id = $1 AND institution_id = $2 AND person_type = 'STUDENT' AND is_active = TRUE
+             AND lower(COALESCE(class_name,'')) = lower($3)
+             AND lower(COALESCE(section,'')) = lower($4)
+             AND lower(COALESCE(roll_no,'')) = lower($5)
+             AND upper(unique_id) <> upper($6) LIMIT 1`,
+          [u.tenantId, body.institution_id, body.class_name, body.section || '', rollNo, body.unique_id]
+        );
+        if (dupRoll.rowCount) {
+          throw Object.assign(
+            new Error(`Roll No "${rollNo}" is already used by ${dupRoll.rows[0].full_name} (${dupRoll.rows[0].unique_id}) in ${body.class_name}${body.section ? `-${body.section}` : ''}.`),
+            { statusCode: 409 }
+          );
+        }
+      } else {
+        const cntRes = await client.query<{ next_num: number }>(
+          `SELECT COALESCE(MAX(NULLIF(regexp_replace(roll_no, '\\D', '', 'g'), '')::int), 0) + 1 AS next_num
+           FROM people WHERE tenant_id = $1 AND institution_id = $2 AND person_type = 'STUDENT'
+             AND lower(COALESCE(class_name,'')) = lower($3) AND lower(COALESCE(section,'')) = lower($4)`,
+          [u.tenantId, body.institution_id, body.class_name, body.section || '']
+        );
+        rollNo = String(cntRes.rows[0].next_num).padStart(2, '0');
+      }
+
       const pRes = await client.query(
         `INSERT INTO people (
            tenant_id, institution_id, unique_id, roll_no, person_type, full_name,
@@ -297,7 +326,7 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
           u.tenantId,
           body.institution_id,
           body.unique_id.toUpperCase(),
-          body.roll_no ?? null,
+          rollNo || null,
           body.full_name,
           body.class_name,
           body.section || null,

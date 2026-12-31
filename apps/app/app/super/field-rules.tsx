@@ -142,7 +142,7 @@ export default function SuperFieldRulesScreen() {
 
   return (
     <AppShell
-      title="Required Fields (*) — Super Admin"
+      title="Org Fields — Super Admin"
       subtitle="Single unified field list — add, modify, delete, and mark compulsory (*) for all organization registration forms"
     >
       {err ? <Banner message={err} tone="error" /> : null}

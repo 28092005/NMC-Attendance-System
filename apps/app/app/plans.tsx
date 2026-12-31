@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { apiRequest } from '@/api/client';
 import { PublicLayout } from '@/components/PublicLayout';
 import { Badge, Banner, Button, Card, LoadingView } from '@/components/ui';
@@ -11,16 +11,41 @@ const PLAN_ACCENTS = ['#0284C7', '#0D9488', '#4F46E5', '#D97706'];
 export default function PublicPlansPage() {
   const router = useRouter();
   const [plans, setPlans] = useState<any[]>([]);
+  const [addons, setAddons] = useState<any[]>([]);
+  const [selectedAddons, setSelectedAddons] = useState<Record<string, boolean>>({});
+  const [confirmHeavyAddon, setConfirmHeavyAddon] = useState<{ planName: string; addon: any } | null>(null);
+  const [calcPlanId, setCalcPlanId] = useState<string | null>(null);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
 
   useEffect(() => {
-    apiRequest<{ items: any[] }>('/api/v1/public/plans', { skipAuth: true })
-      .then((res) => setPlans(res.items))
+    Promise.all([
+      apiRequest<{ items: any[] }>('/api/v1/public/plans', { skipAuth: true }),
+      apiRequest<{ items: any[] }>('/api/v1/public/addons', { skipAuth: true }).catch(() => ({ items: [] }))
+    ])
+      .then(([pRes, aRes]) => {
+        setPlans(pRes.items ?? []);
+        setAddons(aRes.items ?? []);
+        if (pRes.items?.[0]?.id) setCalcPlanId(pRes.items[0].id);
+      })
       .catch((e) => setErr(e.message))
       .finally(() => setLoading(false));
   }, []);
+
+  const toggleAddon = (addon: any, planName: string) => {
+    const isOn = Boolean(selectedAddons[addon.code]);
+    if (!isOn && addon.is_heavy) {
+      setConfirmHeavyAddon({ planName, addon });
+      return;
+    }
+    setSelectedAddons((cur) => ({ ...cur, [addon.code]: !isOn }));
+  };
+
+  const selectedAddonList = addons.filter((a) => Boolean(selectedAddons[a.code]));
+  const selectedAddonCodes = selectedAddonList.map((a) => a.code);
+  const addonTotalInr = selectedAddonList.reduce((acc, a) => acc + Number(a.price_paise ?? 0) / 100, 0);
+  const calcPlan = plans.find((p) => p.id === calcPlanId) ?? plans[0] ?? null;
 
   // Build unique feature list dynamically from API plans (zero invented features)
   const allFeatures: Array<{ key: string; name: string }> = [];
@@ -125,18 +150,158 @@ export default function PublicPlansPage() {
                         label={`Select ${p.name} →`}
                         variant="accent"
                         size="lg"
-                        onPress={() => router.push(`/enquiry?plan=${encodeURIComponent(p.code)}` as any)}
+                        onPress={() => {
+                          const addParam = selectedAddonCodes.length ? `&addons=${encodeURIComponent(selectedAddonCodes.join(','))}` : '';
+                          router.push(`/enquiry?plan=${encodeURIComponent(p.code)}${addParam}` as any);
+                        }}
                       />
                       <Button
                         label="Book Demo for This Plan"
                         variant="outline"
-                        onPress={() => router.push(`/demo?plan=${encodeURIComponent(p.code)}` as any)}
+                        onPress={() => {
+                          const addParam = selectedAddonCodes.length ? `&addons=${encodeURIComponent(selectedAddonCodes.join(','))}` : '';
+                          router.push(`/demo?plan=${encodeURIComponent(p.code)}${addParam}` as any);
+                        }}
                       />
                     </View>
                   </Card>
                 );
               })}
             </View>
+
+            {/* Optional Paid Add-On Services + Dynamic Itemized Calculator */}
+            {addons.length > 0 ? (
+              <Card style={{ marginTop: 24, borderColor: '#0D9488', borderWidth: 2 }}>
+                <Text style={{ fontSize: 11, fontWeight: '800', color: '#0D9488', letterSpacing: 1 }}>
+                  DYNAMIC ADD-ON CALCULATOR
+                </Text>
+                <Text style={{ fontSize: 20, fontWeight: '900', color: '#0F2747', marginTop: 2, marginBottom: 6 }}>
+                  Customize With Optional Add-On Services
+                </Text>
+                <Text style={{ fontSize: 13, color: '#475569', marginBottom: 12 }}>
+                  All prices below load live from our platform database. Choose a base plan and toggle add-ons to see your exact itemized total.
+                </Text>
+
+                <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155', marginBottom: 6 }}>Base Plan:</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
+                  {plans.map((p) => (
+                    <Pressable
+                      key={`cp-${p.id}`}
+                      onPress={() => setCalcPlanId(p.id)}
+                      style={{
+                        paddingHorizontal: 12,
+                        paddingVertical: 8,
+                        borderRadius: 8,
+                        borderWidth: 1.5,
+                        borderColor: calcPlan?.id === p.id ? '#0F2747' : '#CBD5E1',
+                        backgroundColor: calcPlan?.id === p.id ? '#0F2747' : '#FFFFFF'
+                      }}
+                    >
+                      <Text style={{ fontSize: 12.5, fontWeight: '800', color: calcPlan?.id === p.id ? '#FFFFFF' : '#0F2747' }}>
+                        {p.name} (₹{formatNumber(Number(p.price_paise) / 100)})
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+
+                <Text style={{ fontSize: 12, fontWeight: '800', color: '#334155', marginBottom: 6 }}>Optional Add-On Services:</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 16 }}>
+                  {addons.map((a) => {
+                    const checked = Boolean(selectedAddons[a.code]);
+                    return (
+                      <Pressable
+                        key={a.id}
+                        onPress={() => toggleAddon(a, calcPlan?.name ?? 'Selected Plan')}
+                        style={{
+                          flex: 1,
+                          minWidth: 230,
+                          padding: 12,
+                          borderRadius: 10,
+                          borderWidth: 1.5,
+                          borderColor: checked ? '#0D9488' : '#CBD5E1',
+                          backgroundColor: checked ? '#F0FDFA' : '#FFFFFF'
+                        }}
+                      >
+                        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+                          <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#0F2747' }}>
+                            {checked ? '✓ ' : '+ '}{a.name}
+                          </Text>
+                          {a.is_heavy ? <Badge label="SEPARATELY BILLED" color="#D97706" /> : null}
+                        </View>
+                        <Text style={{ fontSize: 12, color: '#64748B', marginTop: 3 }}>{a.description}</Text>
+                        <Text style={{ fontSize: 14, fontWeight: '900', color: '#0D9488', marginTop: 6 }}>
+                          + ₹{formatNumber(Number(a.price_paise) / 100)} / {String(a.billing_cycle).toLowerCase()}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+
+                {calcPlan ? (
+                  <View style={{ padding: 14, borderRadius: 10, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#CBD5E1' }}>
+                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F2747', marginBottom: 6 }}>
+                      Itemized Breakdown
+                    </Text>
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 4 }}>
+                      <Text style={{ fontSize: 13, color: '#334155' }}>Base Plan: {calcPlan.name}</Text>
+                      <Text style={{ fontSize: 13, fontWeight: '700', color: '#0F2747' }}>₹{formatNumber(Number(calcPlan.price_paise) / 100)}</Text>
+                    </View>
+                    {selectedAddonList.map((a) => (
+                      <View key={`bd-${a.code}`} style={{ flexDirection: 'row', justifyContent: 'space-between', paddingVertical: 3 }}>
+                        <Text style={{ fontSize: 12.5, color: '#475569' }}>+ {a.name} ({String(a.billing_cycle).toLowerCase()})</Text>
+                        <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#0D9488' }}>₹{formatNumber(Number(a.price_paise) / 100)}</Text>
+                      </View>
+                    ))}
+                    <View style={{ flexDirection: 'row', justifyContent: 'space-between', borderTopWidth: 1, borderColor: '#CBD5E1', marginTop: 6, paddingTop: 8 }}>
+                      <Text style={{ fontSize: 15, fontWeight: '900', color: '#0F2747' }}>Estimated Total</Text>
+                      <Text style={{ fontSize: 17, fontWeight: '900', color: '#0D9488' }}>
+                        ₹{formatNumber(Number(calcPlan.price_paise) / 100 + addonTotalInr)}
+                      </Text>
+                    </View>
+                    <View style={{ marginTop: 10 }}>
+                      <Button
+                        label="Proceed With This Configuration →"
+                        variant="accent"
+                        onPress={() => {
+                          const addParam = selectedAddonCodes.length ? `&addons=${encodeURIComponent(selectedAddonCodes.join(','))}` : '';
+                          router.push(`/enquiry?plan=${encodeURIComponent(calcPlan.code)}${addParam}` as any);
+                        }}
+                      />
+                    </View>
+                  </View>
+                ) : null}
+              </Card>
+            ) : null}
+
+            {/* Heavy Add-On Confirmation Prompt */}
+            <Modal visible={Boolean(confirmHeavyAddon)} transparent animationType="fade" onRequestClose={() => setConfirmHeavyAddon(null)}>
+              <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.55)', justifyContent: 'center', alignItems: 'center', padding: 18 }}>
+                <View style={{ width: '100%', maxWidth: 440, backgroundColor: '#FFFFFF', borderRadius: 14, padding: 20, borderWidth: 1.5, borderColor: '#F59E0B' }}>
+                  <Text style={{ fontSize: 17, fontWeight: '900', color: '#92400E', marginBottom: 8 }}>
+                    Confirm Separately Billed Add-On
+                  </Text>
+                  <Text style={{ fontSize: 13.5, color: '#334155', lineHeight: 20, marginBottom: 14 }}>
+                    <Text style={{ fontWeight: '800' }}>{confirmHeavyAddon?.addon?.name}</Text> is a heavy add-on billed separately (+₹
+                    {formatNumber(Number(confirmHeavyAddon?.addon?.price_paise ?? 0) / 100)} /{' '}
+                    {String(confirmHeavyAddon?.addon?.billing_cycle ?? 'MONTHLY').toLowerCase()}) on top of{' '}
+                    <Text style={{ fontWeight: '800' }}>{confirmHeavyAddon?.planName}</Text>. Do you want to enable it?
+                  </Text>
+                  <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>
+                    <Button label="Cancel" variant="outline" onPress={() => setConfirmHeavyAddon(null)} />
+                    <Button
+                      label="Yes, Add Service"
+                      variant="accent"
+                      onPress={() => {
+                        if (confirmHeavyAddon) {
+                          setSelectedAddons((cur) => ({ ...cur, [confirmHeavyAddon.addon.code]: true }));
+                        }
+                        setConfirmHeavyAddon(null);
+                      }}
+                    />
+                  </View>
+                </View>
+              </View>
+            </Modal>
 
             {/* Side-by-Side Feature Comparison Table */}
             {plans.length > 1 && allFeatures.length > 0 ? (

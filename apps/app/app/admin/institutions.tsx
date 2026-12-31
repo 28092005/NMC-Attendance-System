@@ -18,6 +18,46 @@ export default function InstitutionsScreen() {
   const [err, setErr] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
+  // Duplicate Unit state
+  const [dupTarget, setDupTarget] = useState<any | null>(null);
+  const [dupName, setDupName] = useState('');
+  const [dupCode, setDupCode] = useState('');
+  const [dupAddr, setDupAddr] = useState('');
+  const [duplicating, setDuplicating] = useState(false);
+
+  const openDuplicate = (inst: any) => {
+    setDupTarget(inst);
+    setDupName(`${inst.name} — Branch 2`);
+    setDupCode(`${inst.code}_B2`);
+    setDupAddr('');
+  };
+
+  const confirmDuplicate = async () => {
+    if (!dupTarget || dupName.trim().length < 2 || dupCode.trim().length < 2) {
+      setErr('Enter a valid Unit Name and Unit Code (min 2 chars).');
+      return;
+    }
+    setDuplicating(true);
+    setErr(null);
+    try {
+      await apiRequest(`/api/v1/institutions/${dupTarget.id}/duplicate`, {
+        method: 'POST',
+        body: JSON.stringify({
+          name: dupName.trim(),
+          code: dupCode.trim().toUpperCase(),
+          address: dupAddr.trim()
+        })
+      });
+      setToast(`Duplicated "${dupTarget.name}" as "${dupName.trim()}" (timings, branding & card templates cloned)!`);
+      setDupTarget(null);
+      await refreshInstitutions();
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setDuplicating(false);
+    }
+  };
+
   const create = async () => {
     setErr(null);
     const fe: Record<string, string> = {};
@@ -60,18 +100,41 @@ export default function InstitutionsScreen() {
           Existing Units ({institutions.length})
         </Text>
         {institutions.map((i: any) => (
-          <View key={i.id} style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 10, borderBottomWidth: 1, borderColor: '#E2E8F0' }}>
-            <View>
+          <View key={i.id} style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, paddingVertical: 10, borderBottomWidth: 1, borderColor: '#E2E8F0' }}>
+            <View style={{ flex: 1, minWidth: 180 }}>
               <Text style={{ fontWeight: '700', color: theme.text }}>{i.name}</Text>
               <Text style={{ fontSize: 12, color: theme.mutedText }}>Code: {i.code}</Text>
             </View>
-            <Badge
-              label={i.unit_type === 'OTHER' && i.custom_unit_type ? String(i.custom_unit_type).toUpperCase() : i.unit_type.replace('_', ' ')}
-              color={theme.accent}
-            />
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+              <Badge
+                label={i.unit_type === 'OTHER' && i.custom_unit_type ? String(i.custom_unit_type).toUpperCase() : i.unit_type.replace('_', ' ')}
+                color={theme.accent}
+              />
+              <Button label="Duplicate Unit" variant="outline" onPress={() => openDuplicate(i)} />
+            </View>
           </View>
         ))}
       </Card>
+
+      {dupTarget ? (
+        <Card style={{ borderColor: '#0D9488', borderWidth: 2 }}>
+          <Text style={{ fontSize: 16, fontWeight: '800', color: '#0F766E', marginBottom: 4 }}>
+            Duplicate Unit: {dupTarget.name}
+          </Text>
+          <Text style={{ fontSize: 12.5, color: theme.mutedText, marginBottom: 10 }}>
+            Clones timings, rules, branding &amp; ID card templates into a new independent branch under your organization (zero student data copied).
+          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+            <FormField label="New Unit Name" required value={dupName} onChangeText={setDupName} placeholder="e.g. KLE College — Branch 2" />
+            <FormField label="New Unit Code" required value={dupCode} onChangeText={(v) => setDupCode(v.toUpperCase())} placeholder="e.g. KLE_B2" />
+          </View>
+          <FormField label="Location / Address (optional)" value={dupAddr} onChangeText={setDupAddr} placeholder="Branch address" />
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            <Button label="Create Duplicate Unit" variant="accent" loading={duplicating} onPress={() => void confirmDuplicate()} />
+            <Button label="Cancel" variant="outline" onPress={() => setDupTarget(null)} />
+          </View>
+        </Card>
+      ) : null}
 
       <Card>
         <Text style={{ fontSize: 17, fontWeight: '800', color: theme.text, marginBottom: 12 }}>Add Institution / Unit</Text>

@@ -296,6 +296,46 @@ export default function SuperOrganizationsConsole() {
   const [err, setErr] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
+  // Plan Upgrade/Downgrade Analytics & Super Admin Takeout Backup
+  const [planChanges, setPlanChanges] = useState<{ summary: any; items: any[] }>({ summary: null, items: [] });
+  const [takeoutFrom, setTakeoutFrom] = useState('2024-01-01');
+  const [takeoutTo, setTakeoutTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const [takeoutTenantId, setTakeoutTenantId] = useState<string>('ALL');
+  const [exportingTakeout, setExportingTakeout] = useState(false);
+
+  const downloadSuperTakeout = async (format: 'json' | 'csv') => {
+    setExportingTakeout(true);
+    setErr(null);
+    try {
+      const qs = new URLSearchParams({ from: takeoutFrom, to: takeoutTo, format });
+      if (takeoutTenantId !== 'ALL') qs.set('tenantId', takeoutTenantId);
+      const res = await fetch(`${API_BASE_URL}/api/v1/super/takeout?${qs.toString()}`, {
+        headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined
+      });
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        throw new Error(body?.message ?? `Takeout failed (${res.status})`);
+      }
+      const txt = await res.text();
+      if (Platform.OS === 'web' && typeof document !== 'undefined') {
+        const blob = new Blob([txt], { type: format === 'csv' ? 'text/csv;charset=utf-8;' : 'application/json;charset=utf-8;' });
+        const href = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = href;
+        a.download = `super-takeout-${takeoutFrom}-to-${takeoutTo}.${format}`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(href);
+      }
+      setToast(`Downloaded ${format.toUpperCase()} platform takeout (${takeoutFrom} to ${takeoutTo})`);
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setExportingTakeout(false);
+    }
+  };
+
   // Bell notifications
   const [showBell, setShowBell] = useState(false);
   const [notifs, setNotifs] = useState<any[]>([]);
@@ -336,16 +376,18 @@ export default function SuperOrganizationsConsole() {
         ...(search.trim() ? { search: search.trim() } : {}),
         ...(moduleFilter !== 'all' ? { module: moduleFilter } : {})
       });
-      const [k, o, n] = await Promise.all([
+      const [k, o, n, pc] = await Promise.all([
         apiRequest<any>('/api/v1/super/kpis'),
         apiRequest<any>(`/api/v1/super/organizations?${qs.toString()}`),
-        apiRequest<any>('/api/v1/super/notifications')
+        apiRequest<any>('/api/v1/super/notifications'),
+        apiRequest<any>('/api/v1/super/plan-changes').catch(() => ({ summary: null, items: [] }))
       ]);
       setKpis(k);
       setOrgs(o.items);
       setPagination(o.pagination);
       setNotifs(n.items);
       setUnreadCount(n.unreadCount);
+      setPlanChanges({ summary: pc.summary ?? null, items: pc.items ?? [] });
       setSelectedOrgIds((prev) => {
         const visibleIds = new Set((o.items ?? []).map((item: any) => String(item.id)));
         const next = new Set<string>();
@@ -675,6 +717,71 @@ export default function SuperOrganizationsConsole() {
                 : ''}
             </Text>
           ) : null}
+        </Card>
+      </View>
+
+      {/* Plan Upgrade / Downgrade Analytics + Super Admin Workspace Takeout */}
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginTop: 12 }}>
+        <Card style={{ flex: 1, minWidth: 290, borderColor: '#0D9488', borderWidth: 1.5 }}>
+          <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#0F2747', marginBottom: 6 }}>
+            Plan Upgrade / Downgrade Analytics (90 Days)
+          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+            <Badge label={`+${planChanges.summary?.upgrades ?? 0} Upgraded`} color="#16A34A" />
+            <Badge label={`-${planChanges.summary?.downgrades ?? 0} Downgraded`} color="#EA580C" />
+            <Badge label={`${planChanges.summary?.declines ?? 0} Trial Declined`} color="#64748B" />
+            <Badge
+              label={`Net MRR Δ: ₹${formatNumber(Math.round(Number(planChanges.summary?.net_mrr_delta_paise ?? 0) / 100))}/mo`}
+              color="#0F2747"
+            />
+          </View>
+          {planChanges.items.length === 0 ? (
+            <Text style={{ fontSize: 12, color: '#64748B' }}>No plan changes recorded in the last 90 days yet.</Text>
+          ) : (
+            planChanges.items.slice(0, 4).map((ev: any) => (
+              <Text key={ev.id} style={{ fontSize: 12, color: '#334155', paddingVertical: 2 }}>
+                • <Text style={{ fontWeight: '800' }}>{ev.tenant_name}</Text>: {ev.from_plan_name ? `${ev.from_plan_name} → ` : ''}{ev.to_plan_name || ev.change_type} ({ev.change_type})
+              </Text>
+            ))
+          )}
+        </Card>
+
+        <Card style={{ flex: 1, minWidth: 310 }}>
+          <Text style={{ fontSize: 13.5, fontWeight: '900', color: '#0F2747', marginBottom: 4 }}>
+            Full Platform / Org Takeout Backup
+          </Text>
+          <Text style={{ fontSize: 11.5, color: '#64748B', marginBottom: 8 }}>
+            Google Takeout-style export with unrestricted date range (Super Admin only).
+          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'flex-end' }}>
+            <View style={{ flex: 1, minWidth: 140 }}>
+              <CalendarDatePickerField label="From" value={takeoutFrom} onChange={setTakeoutFrom} />
+            </View>
+            <View style={{ flex: 1, minWidth: 140 }}>
+              <CalendarDatePickerField label="To" value={takeoutTo} onChange={setTakeoutTo} />
+            </View>
+          </View>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+            <Pressable
+              onPress={() => setTakeoutTenantId('ALL')}
+              style={[styles.filterPill, takeoutTenantId === 'ALL' && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}
+            >
+              <Text style={{ fontSize: 11.5, fontWeight: '700', color: takeoutTenantId === 'ALL' ? '#FFF' : '#334155' }}>All Orgs</Text>
+            </Pressable>
+            {orgs.slice(0, 4).map((o) => (
+              <Pressable
+                key={`tk-${o.id}`}
+                onPress={() => setTakeoutTenantId(o.id)}
+                style={[styles.filterPill, takeoutTenantId === o.id && { backgroundColor: '#0D9488', borderColor: '#0D9488' }]}
+              >
+                <Text style={{ fontSize: 11.5, fontWeight: '700', color: takeoutTenantId === o.id ? '#FFF' : '#334155' }}>{o.slug}</Text>
+              </Pressable>
+            ))}
+          </View>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
+            <Button label="Export JSON" variant="primary" loading={exportingTakeout} onPress={() => void downloadSuperTakeout('json')} />
+            <Button label="Export CSV" variant="outline" loading={exportingTakeout} onPress={() => void downloadSuperTakeout('csv')} />
+          </View>
         </Card>
       </View>
 

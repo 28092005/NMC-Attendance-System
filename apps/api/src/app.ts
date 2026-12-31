@@ -15,6 +15,7 @@ import { registerCampusOpsRoutes } from './modules/campus-ops/routes.js';
 import { registerCardRoutes } from './modules/cards/routes.js';
 import { registerCustomFieldAndAuditRoutes } from './modules/custom-fields/routes.js';
 import { registerInstitutionRoutes } from './modules/institutions/routes.js';
+import { registerPlatformExtrasRoutes } from './modules/platform-extras/routes.js';
 import { registerPublicRoutes } from './modules/public/routes.js';
 import { registerRbacRoutes } from './modules/rbac/routes.js';
 import { registerScannerRoutes } from './modules/scanner/routes.js';
@@ -111,6 +112,7 @@ export async function buildApp() {
   registerBillingRoutes(app);
   registerCardRoutes(app);
   registerAdmissionsRoutes(app);
+  registerPlatformExtrasRoutes(app);
   registerInstitutionRoutes(app);
   registerRbacRoutes(app);
   registerScannerRoutes(app);

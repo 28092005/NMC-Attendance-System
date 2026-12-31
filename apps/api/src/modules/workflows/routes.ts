@@ -60,8 +60,8 @@ export function registerWorkflowRoutes(app: FastifyInstance): void {
       if (q.status && q.status !== 'ALL') {
         const st = q.status.toUpperCase();
         if (st === 'APPROVED') {
-          // Only Principal-approved passes that have NOT been scanned/checked out yet
-          where += ` AND gp.status = 'APPROVED'`;
+          // Display all Principal-approved gate passes (including those later checked out)
+          where += ` AND gp.status IN ('APPROVED', 'CHECKED_OUT')`;
         } else if (st === 'PENDING_FINAL' || st === 'PENDING_CLASS') {
           // Principal handles all pending gate passes directly
           where += ` AND gp.status IN ('PENDING_FINAL', 'PENDING_CLASS')`;

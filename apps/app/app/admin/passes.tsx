@@ -260,7 +260,7 @@ export default function GatePassesScreen() {
           </View>
           {statusFilter === 'APPROVED' ? (
             <Text style={{ fontSize: 11.5, color: '#64748B', marginBottom: 10 }}>
-              Showing Principal-approved passes waiting for Gate Exit scan (they move to Checked Out only after scanning in Gate Exit mode).
+              Showing all Principal-approved gate passes (including those later checked out at the gate). Use &quot;Checked Out&quot; to see only exited passes.
             </Text>
           ) : null}
 

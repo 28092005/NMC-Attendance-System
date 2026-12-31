@@ -47,7 +47,7 @@ const SUPER_NAV: NavItemDef[] = [
   { label: 'Enquiries & Demos', href: '/super/enquiries' },
   { label: 'Plans & Packages', href: '/super/plans' },
   { label: 'Enquiry Form Fields', href: '/super/enquiry-fields' },
-  { label: 'Required Fields (*)', href: '/super/field-rules' },
+  { label: 'Org Fields', href: '/super/field-rules' },
   { label: 'Site Contact Details', href: '/super/site-settings' },
   { label: 'Notification Channels', href: '/super/notification-channels' },
   { label: 'Platform Owner', href: '/super/owners' },

@@ -36,6 +36,9 @@ export default function ReportsNoticesScreen() {
   });
   const [persistedFormat, setPersistedFormat] = useState<'CSV' | 'SATS_V1' | 'KSEAB_V1'>('SATS_V1');
   const [savingGovt, setSavingGovt] = useState(false);
+  const [syncLogs, setSyncLogs] = useState<any[]>([]);
+  const [testingGovt, setTestingGovt] = useState(false);
+  const [syncingGovt, setSyncingGovt] = useState(false);
 
   const [nTitle, setNTitle] = useState('');
   const [nBody, setNBody] = useState('');
@@ -48,13 +51,15 @@ export default function ReportsNoticesScreen() {
     setErr(null);
     try {
       const qs = `institutionId=${encodeURIComponent(activeInstitution.id)}&from=${from}&to=${to}${selectedClass !== 'ALL' ? `&classSection=${encodeURIComponent(selectedClass)}` : ''}`;
-      const [sRes, nRes, gRes] = await Promise.all([
+      const [sRes, nRes, gRes, lRes] = await Promise.all([
         apiRequest<any>(`/api/v1/reports/summary?${qs}`).catch(() => null),
         apiRequest<any>(`/api/v1/notices?institutionId=${encodeURIComponent(activeInstitution.id)}`).catch(() => ({ items: [] })),
-        apiRequest<any>(`/api/v1/institutions/${activeInstitution.id}/govt-portal`).catch(() => null)
+        apiRequest<any>(`/api/v1/institutions/${activeInstitution.id}/govt-portal`).catch(() => null),
+        apiRequest<{ items: any[] }>(`/api/v1/institutions/${activeInstitution.id}/govt-portal/logs`).catch(() => ({ items: [] }))
       ]);
       setSummary(sRes);
       setNotices(nRes.items ?? []);
+      setSyncLogs(lRes.items ?? []);
       if (gRes?.config) {
         const fmt: 'CSV' | 'SATS_V1' | 'KSEAB_V1' =
           gRes.config.export_format === 'KSEAB_V1' || gRes.config.export_format === 'CSV'
@@ -115,6 +120,43 @@ export default function ReportsNoticesScreen() {
       setErr(e.message);
     } finally {
       setSavingGovt(false);
+    }
+  };
+
+  const testGovtConnection = async () => {
+    if (!activeInstitution) return;
+    setTestingGovt(true);
+    setErr(null);
+    try {
+      const res = await apiRequest<any>(`/api/v1/institutions/${activeInstitution.id}/govt-portal/test`, {
+        method: 'POST',
+        body: '{}'
+      });
+      if (res.ok) setToast(res.message ?? 'Connection verified!');
+      else setErr(res.message ?? 'Connection test failed.');
+      await loadAll();
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setTestingGovt(false);
+    }
+  };
+
+  const runGovtSync = async () => {
+    if (!activeInstitution) return;
+    setSyncingGovt(true);
+    setErr(null);
+    try {
+      const res = await apiRequest<any>(`/api/v1/institutions/${activeInstitution.id}/govt-portal/sync`, {
+        method: 'POST',
+        body: '{}'
+      });
+      setToast(`Synced ${formatNumber(res.records_synced ?? 0)} active student records to SATS / KSEAB log!`);
+      await loadAll();
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setSyncingGovt(false);
     }
   };
 
@@ -304,7 +346,31 @@ export default function ReportsNoticesScreen() {
                 <Button key={fmt} label={`Format: ${fmt}`} variant={govtCfg.export_format === fmt ? 'accent' : 'outline'} onPress={() => setGovtCfg((c) => ({ ...c, export_format: fmt }))} />
               ))}
             </View>
-            <Button label="Save KSEAB / SATS Config" variant="primary" loading={savingGovt} onPress={saveGovtPortal} />
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              <Button label="Save KSEAB / SATS Config" variant="primary" loading={savingGovt} onPress={saveGovtPortal} />
+              <Button label="Test Connection" variant="outline" loading={testingGovt} onPress={() => void testGovtConnection()} />
+              <Button label="Run Manual Sync" variant="accent" loading={syncingGovt} onPress={() => void runGovtSync()} />
+            </View>
+            {syncLogs.length > 0 ? (
+              <View style={{ marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderColor: '#E2E8F0' }}>
+                <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#0F2747', marginBottom: 6 }}>
+                  Recent Sync Logs ({syncLogs.length})
+                </Text>
+                {syncLogs.slice(0, 6).map((lg) => (
+                  <View key={lg.id} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 6, paddingVertical: 5, borderBottomWidth: 1, borderColor: '#F1F5F9' }}>
+                    <Text style={{ fontSize: 12, color: '#334155', flex: 1, minWidth: 180 }}>
+                      {lg.sync_mode} · {lg.portal_type} · {formatNumber(lg.records_synced ?? 0)} records
+                      {lg.error_message ? ` — ${lg.error_message}` : ''}
+                    </Text>
+                    <Text style={{ fontSize: 11, color: '#64748B' }}>{new Date(lg.created_at).toLocaleString()}</Text>
+                    <Badge
+                      label={lg.status}
+                      color={lg.status === 'SUCCESS' || lg.status === 'TEST_OK' ? '#16A34A' : '#DC2626'}
+                    />
+                  </View>
+                ))}
+              </View>
+            ) : null}
           </Card>
         ) : null}
 

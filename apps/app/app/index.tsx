@@ -7,17 +7,45 @@ const CAMPUS_UNITS = [
   { icon: '🏫', label: 'K-12 Schools', color: '#0D9488' },
   { icon: '🎓', label: 'PU & Degree Colleges', color: '#4F46E5' },
   { icon: '🏠', label: 'Day & Residential Hostels', color: '#0284C7' },
+  { icon: '🛏', label: 'PGs & Co-Living', color: '#7C3AED' },
   { icon: '🍽', label: 'Dining Halls & Mess', color: '#D97706' },
   { icon: '☕', label: 'Campus Canteens', color: '#EA580C' },
   { icon: '🚌', label: 'Bus & Transport', color: '#16A34A' }
 ];
 
+const EDUCATION_BOARDS = [
+  {
+    code: 'KA',
+    name: 'Karnataka Board',
+    sub: 'KSEAB · SSLC & PU College (SATS Ready)',
+    color: '#B45309',
+    bg: '#FFFBEB',
+    badge: '🏛'
+  },
+  {
+    code: 'MH',
+    name: 'Maharashtra Board',
+    sub: 'MSBSHSE · SSC & HSC Schools & Junior Colleges',
+    color: '#0F766E',
+    bg: '#F0FDFA',
+    badge: '📘'
+  },
+  {
+    code: 'GA',
+    name: 'Goa Board',
+    sub: 'GBSHSE · Secondary & Higher Secondary Education',
+    color: '#4338CA',
+    bg: '#EEF2FF',
+    badge: '🎓'
+  }
+];
+
 const CAMPUS_DAY_TIMELINE = [
-  { time: '07:30 AM', title: 'Gate Entry Opens', desc: 'Guard switches kiosk to Gate Entry mode; signed QR scans verify photo on-device.', color: '#0D9488', tag: 'ON-TIME' },
-  { time: '08:00 AM', title: 'On-Time Cutoff', desc: 'Arrivals after cutoff automatically flag LATE (Orange) with instant parent notice.', color: '#EA580C', tag: 'CUTOFF' },
-  { time: '09:10 AM', title: 'Classroom Roll Confirm', desc: 'Teachers see gate-prefilled rolls and confirm Present / Absent / Missing-in-Class.', color: '#4F46E5', tag: 'CLASS' },
-  { time: '12:30 PM', title: 'Mess & Canteen Window', desc: 'One-meal-per-slot QR check prevents double meals and supports wallet PIN rules.', color: '#D97706', tag: 'DINING' },
-  { time: '01:45 PM', title: 'Approved Half-Day Exit', desc: 'Single-use exit pass approved by Class Teacher & Principal before gate release.', color: '#0284C7', tag: 'PASS' },
+  { time: '07:30 AM', title: 'Gate Entry Opens', desc: 'Guard switches kiosk to Gate Entry mode; signed ID scans verify photo on-device.', color: '#0D9488', tag: 'ON-TIME' },
+  { time: '08:00 AM', title: 'On-Time Cutoff', desc: 'Arrivals after cutoff automatically flag LATE (Orange) with instant parent notification.', color: '#EA580C', tag: 'CUTOFF' },
+  { time: '09:10 AM', title: 'Classroom Roll Calls', desc: 'Teachers see gate-prefilled lists and confirm Present / Absent / Missing-in-Class.', color: '#4F46E5', tag: 'CLASS' },
+  { time: '12:30 PM', title: 'Mess & Canteen Window', desc: 'Smart meal-slot ID check prevents duplicate meals and supports wallet PIN rules.', color: '#D97706', tag: 'DINING' },
+  { time: '01:45 PM', title: 'Approved Half-Day Exit', desc: 'Single-use exit pass approved by the Principal with scheduled pickup date & time.', color: '#0284C7', tag: 'PASS' },
   { time: '04:00 PM', title: 'School Dismissal & Bus', desc: 'Exit scan logs departure; hostel wardens switch to evening curfew check-in.', color: '#16A34A', tag: 'EXIT' }
 ];
 
@@ -34,7 +62,7 @@ const ROLE_SHOWCASE = [
       'Configure timings, late cutoffs, holidays & meal windows with versioned history',
       'Build custom campus roles using View / Edit / Delete permission matrices',
       'Multi-step gate pass approvals, leave delegation & backup routing',
-      'Monitor live attendance counts, abuse alerts & immutable audit logs'
+      'Monitor live attendance counts, alerts & permanent activity history'
     ],
     mockTitle: 'Principal Live Overview',
     mockRows: [
@@ -54,8 +82,8 @@ const ROLE_SHOWCASE = [
     highlights: [
       'Gate-prefilled attendance roll highlights Present, Late & Missing-in-Class',
       'Edit lock window protects records after configured grace minutes',
-      'Apply for planned leave or half-day with mandatory substitute details',
-      'Approve student class-level gate passes right from your phone'
+      'Apply for planned leave or half-day with substitute teacher support',
+      'View & manage strictly your assigned class roll from phone or desktop'
     ],
     mockTitle: 'Class Roll — Prefilled from Gate',
     mockRows: [
@@ -70,19 +98,19 @@ const ROLE_SHOWCASE = [
     icon: '🛡',
     color: '#0D9488',
     accent: '#14B8A6',
-    tagline: 'Big colour-coded feedback designed for bright sunlight & fast morning queues.',
+    tagline: 'Big colour-coded feedback designed for bright sunlight & fast queues.',
     platform: 'Mobile / Tablet Kiosk',
     highlights: [
-      'Green (Valid), Orange (Late), Red (Blocked) with distinct sound & icon cues',
+      'Green (Valid), Orange (Arrived Late), Red (Blocked) with distinct sound & icon cues',
       'Photo verification stops buddy-punching & borrowed ID cards',
-      'Offline-first local scan queue survives Wi-Fi/power outages',
-      'PIN-locked kiosk mode & temporary one-day pass issuance for forgotten cards'
+      'Time-constrained local scan queue survives Wi-Fi/power outages',
+      'PIN-locked kiosk mode & pooled reusable temporary ID cards for forgotten IDs'
     ],
     mockTitle: 'Main Gate Kiosk Display',
     mockRows: [
-      { badge: 'VALID', text: 'Photo matched · Gate Entry logged locally', tone: '#16A34A' },
-      { badge: 'REPEAT', text: '3rd scan within 5 min · Supervisor alerted', tone: '#991B1B' },
-      { badge: 'OFFLINE', text: 'Outbox queued safely · Auto-syncs on network', tone: '#0284C7' }
+      { badge: 'VALID', text: 'Photo matched · Gate Entry logged safely', tone: '#16A34A' },
+      { badge: 'REPEAT', text: 'Repeated scan within 5 min · Principal alerted', tone: '#991B1B' },
+      { badge: 'OFFLINE', text: 'Queued safely · Auto-syncs when online', tone: '#0284C7' }
     ]
   },
   {
@@ -95,9 +123,9 @@ const ROLE_SHOWCASE = [
     platform: 'Mobile App + Web',
     highlights: [
       'Separate hostel unit configuration, timings & staff roles per wing',
-      'Approved outing & return tracking tied to student ID QR cards',
+      'Approved outing & return tracking tied to student ID cards',
       'Instant alerts when a boarder misses evening return window',
-      'Unified audit history shared cleanly with campus leadership'
+      'Unified activity history shared cleanly with campus leadership'
     ],
     mockTitle: 'Hostel Wing — Evening Curfew',
     mockRows: [
@@ -112,12 +140,12 @@ const ROLE_SHOWCASE = [
     icon: '🍽',
     color: '#D97706',
     accent: '#F59E0B',
-    tagline: 'Eliminate duplicate meal claims and speed up lunch lines with QR scans.',
+    tagline: 'Eliminate duplicate meal claims and speed up lunch lines with ID scans.',
     platform: 'Tablet / Phone Scanner',
     highlights: [
-      'Configurable Breakfast, Lunch & Dinner windows enforced automatically',
-      'Strict one-meal-per-slot rule stops repeat scans instantly',
-      'm-Wallet balance tracking & optional 4/6-digit payment PIN support',
+      'Configurable Breakfast, Lunch, Snacks & Dinner windows',
+      'Flexible meal plans stop unapproved duplicate claims instantly',
+      'm-Wallet balance tracking with private parent-controlled PIN',
       'Low-balance alerts and clear meal headcount summaries'
     ],
     mockTitle: 'Dining Hall — Lunch Slot',
@@ -137,14 +165,14 @@ const ROLE_SHOWCASE = [
     platform: 'Alerts & ID Card',
     highlights: [
       'Instant notification on gate entry, late flag, approved exit & dismissal',
-      'Zero personal data printed inside QR — only a signed opaque token hash',
+      'Zero personal details exposed inside the printed ID code',
       'Automatic holiday & exam-day notification suppression',
-      'Durable Level H/Q QR ID card scans reliably even after everyday wear'
+      'Durable ID card scans reliably even after everyday wear'
     ],
     mockTitle: 'Guardian Notification Feed',
     mockRows: [
       { badge: 'ENTRY', text: 'Checked in at Gate 1 — On Time', tone: '#16A34A' },
-      { badge: 'EXIT PASS', text: 'Half-day pass approved by class teacher', tone: '#0284C7' },
+      { badge: 'EXIT PASS', text: 'Scheduled pickup time approved by Principal', tone: '#0284C7' },
       { badge: 'HOLIDAY', text: 'Campus closed tomorrow — alerts paused', tone: '#64748B' }
     ]
   },
@@ -154,33 +182,33 @@ const ROLE_SHOWCASE = [
     icon: '🚌',
     color: '#7C3AED',
     accent: '#8B5CF6',
-    tagline: 'Boarding/drop checkpoints & delay-alert hooks ready as you scale.',
+    tagline: 'Pickup/drop ID boarding scans, live GPS tracking & instant parent alerts.',
     platform: 'Mobile App (Optional Add-on)',
     highlights: [
-      'Pickup & drop QR scan rules configurable per organization',
-      'Delay alert threshold triggers guardian notice automatically',
-      'Toggleable via Product SKU & Plan Entitlements per campus',
-      'Live GPS tracking hooks reserved for upcoming transport phase'
+      'Pickup & drop ID scan checkpoints inside every bus',
+      'Live map tracking & delay alerts straight to parents',
+      'Toggleable via Plans & Add-On Services per campus',
+      'Automatic boarding alerts sent to linked family accounts'
     ],
     mockTitle: 'Transport Module (Add-on Ready)',
     mockRows: [
       { badge: 'PICKUP', text: 'Student boarded morning route bus', tone: '#16A34A' },
       { badge: 'DELAY', text: 'Alert rule triggers after configured min', tone: '#EA580C' },
-      { badge: 'GPS', text: 'Tracking hook planned in later phase', tone: '#7C3AED' }
+      { badge: 'GPS', text: 'Live route map & parent tracking ready', tone: '#7C3AED' }
     ]
   }
 ];
 
 const CORE_PILLARS = [
-  { icon: '⚡', color: '#0D9488', title: 'Offline-First Resilience', desc: 'Scans save locally with UUID idempotency and sync safely whenever internet returns — zero lost morning entries.' },
-  { icon: '🛡', color: '#4F46E5', title: 'Signed Zero-PII QR Cards', desc: 'No names, phone numbers or addresses inside the QR. Level H/Q error correction handles scratches and faded prints.' },
-  { icon: '🏢', color: '#0F2747', title: 'True Multi-Tenant Isolation', desc: 'Every school, college, hostel & mess stays completely separated by PostgreSQL Row-Level Security.' },
-  { icon: '🎨', color: '#D97706', title: 'White-Label Org Portals', desc: 'Each organization gets its own branded login URL (/:slug/portal), logo, favicon, colours & layout mode.' },
-  { icon: '🔐', color: '#DC2626', title: 'Role & Credential Security', desc: 'Argon2id hashing, 72-hour forced temp password change, 6-digit OTP reset, lockout & append-only audit logs.' },
-  { icon: '📋', color: '#16A34A', title: 'Immutable Rule Versioning', desc: 'Every timing or holiday edit creates a new version (v1 → v2 → v3) with change summary & instant WebSocket sync.' }
+  { icon: '⚡', color: '#0D9488', title: 'Offline-First Resilience', desc: 'Scans save locally and sync safely whenever internet returns — zero lost entries.' },
+  { icon: '🛡', color: '#4F46E5', title: 'Privacy-First ID Cards', desc: 'No names, phone numbers or addresses exposed inside the ID code. Built to handle scratches and faded prints.' },
+  { icon: '🏢', color: '#0F2747', title: 'True Multi-Tenant Isolation', desc: 'Every school, college, hostel & mess stays completely separated by strong database security.' },
+  { icon: '🎨', color: '#D97706', title: 'White-Label Org Portals', desc: 'Each organization gets its own branded login link, logo, colours & layout style.' },
+  { icon: '🔐', color: '#DC2626', title: 'Role & Credential Security', desc: 'Strong password policy, first-login reset, OTP recovery, lockout protection & permanent change history.' },
+  { icon: '🏛', color: '#16A34A', title: 'Real-Time SATS & KSEAB API', desc: 'Built-in Karnataka SATS & KSEAB portal integration with scheduled/manual sync and audit logs.' }
 ];
 
-const QR_PATTERN = [
+const ID_PATTERN = [
   1, 1, 1, 0, 1, 1, 1,
   1, 0, 1, 1, 1, 0, 1,
   1, 1, 1, 0, 1, 1, 1,
@@ -198,19 +226,19 @@ export default function WelcomePage() {
 
   return (
     <PublicLayout>
-      {/* 1. Split Hero with Live Gate Preview + Signed QR ID Card */}
+      {/* 1. Split Hero with Live Gate Preview + ID Card */}
       <View style={styles.hero}>
         <View style={styles.heroInner}>
           <View style={styles.heroLeft}>
             <View style={styles.pillBadge}>
-              <Text style={styles.pillText}>★  PURPOSE-BUILT FOR SCHOOLS, PU COLLEGES, HOSTELS & MESS</Text>
+              <Text style={styles.pillText}>★  ONE SMART ID QR · SCHOOLS, PU COLLEGES, HOSTELS, PGs & MESS</Text>
             </View>
             <Text style={styles.heroTitle}>
-              One Smart QR Pass.{'\n'}
+              One Smart ID QR.{'\n'}
               <Text style={{ color: '#2DD4BF' }}>Every Gate, Class & Meal.</Text>
             </Text>
             <Text style={styles.heroSub}>
-              Replace paper registers and buddy-punching with sub-second QR attendance, classroom roll confirmation, approved gate passes, hostel curfew logs, and mess meal verification — isolated per campus and built to work even offline.
+              Replace paper registers and buddy-punching with instant ID attendance, classroom roll calls, approved gate passes, hostel curfew logs, and mess meal verification — isolated per campus and built to work even offline.
             </Text>
 
             <View style={styles.ctaRow}>
@@ -226,10 +254,9 @@ export default function WelcomePage() {
             </View>
 
             <View style={styles.trustRow}>
-              <Text style={styles.trustChip}>✓ PostgreSQL RLS Multi-Tenant</Text>
-              <Text style={styles.trustChip}>✓ Offline-First Queue</Text>
-              <Text style={styles.trustChip}>✓ Signed Zero-PII QR</Text>
+              <Text style={styles.trustChip}>✓ Time Constrained Queue</Text>
               <Text style={styles.trustChip}>✓ Web + Mobile App</Text>
+              <Text style={styles.trustChip}>✓ Real-Time SATS & KSEAB API</Text>
               {(site.custom_fields ?? [])
                 .filter((cf) => cf.placement === 'HERO' && cf.is_active !== false)
                 .map((cf) => (
@@ -241,19 +268,19 @@ export default function WelcomePage() {
           </View>
 
           <View style={styles.heroRight}>
-            {/* Realistic Student QR ID Badge Preview */}
+            {/* Realistic Student ID Badge Preview */}
             <View style={styles.idCard}>
               <View style={styles.idTop}>
                 <View>
                   <Text style={{ color: '#FCD34D', fontSize: 10, fontWeight: '900', letterSpacing: 1.2 }}>
-                    SAMPLE CAMPUS QR ID
+                    ONE SMART ID QR
                   </Text>
                   <Text style={{ color: '#FFFFFF', fontSize: 15, fontWeight: '900', marginTop: 1 }}>
                     Your Branded Campus Card
                   </Text>
                 </View>
                 <View style={styles.signedBadge}>
-                  <Text style={{ color: '#0A192F', fontSize: 10, fontWeight: '900' }}>SIGNED QR</Text>
+                  <Text style={{ color: '#0A192F', fontSize: 10, fontWeight: '900' }}>VERIFIED ID</Text>
                 </View>
               </View>
               <View style={styles.idBody}>
@@ -278,23 +305,23 @@ export default function WelcomePage() {
                 </View>
                 <View style={styles.qrFrame}>
                   <View style={styles.qrGrid}>
-                    {QR_PATTERN.map((bit, i) => (
+                    {ID_PATTERN.map((bit, i) => (
                       <View key={i} style={{ width: 6, height: 6, backgroundColor: bit ? '#0F2747' : '#FFFFFF' }} />
                     ))}
                   </View>
-                  <Text style={{ fontSize: 7, fontWeight: '800', color: '#64748B', marginTop: 2 }}>ZERO PII</Text>
+                  <Text style={{ fontSize: 7, fontWeight: '800', color: '#64748B', marginTop: 2 }}>SMART ID</Text>
                 </View>
               </View>
             </View>
 
-            {/* Live Scanner Result States */}
+            {/* Daily Attendance Quick Reports */}
             <View style={styles.mockCard}>
               <View style={styles.mockTop}>
                 <Text style={{ color: '#5EEAD4', fontSize: 11, fontWeight: '800', letterSpacing: 1 }}>
-                  LIVE GATE RESULT STATES
+                  Daily Attendance Quick Reports
                 </Text>
                 <View style={{ backgroundColor: '#16A34A', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 999 }}>
-                  <Text style={{ color: '#FFFFFF', fontSize: 10, fontWeight: '800' }}>● COLOUR + SOUND</Text>
+                  <Text style={{ color: '#FFFFFF', fontSize: 10, fontWeight: '800' }}>● COLOUR + SOUND ENABLED</Text>
                 </View>
               </View>
               <View style={[styles.scanRow, { backgroundColor: '#DCFCE7', borderColor: '#16A34A' }]}>
@@ -307,15 +334,15 @@ export default function WelcomePage() {
               <View style={[styles.scanRow, { backgroundColor: '#FFEDD5', borderColor: '#EA580C' }]}>
                 <Text style={{ fontSize: 18 }}>⚠️</Text>
                 <View style={{ flex: 1 }}>
-                  <Text style={{ fontWeight: '900', color: '#9A3412', fontSize: 13 }}>LATE — FLAGGED & NOTIFIED</Text>
-                  <Text style={{ color: '#C2410C', fontSize: 11 }}>08:14 AM · After configured cutoff</Text>
+                  <Text style={{ fontWeight: '900', color: '#9A3412', fontSize: 13 }}>Arrived after permissible time</Text>
+                  <Text style={{ color: '#C2410C', fontSize: 11 }}>08:14 AM · Flagged &amp; parent notified</Text>
                 </View>
               </View>
               <View style={[styles.scanRow, { backgroundColor: '#FEE2E2', borderColor: '#DC2626', marginBottom: 0 }]}>
                 <Text style={{ fontSize: 18 }}>⛔</Text>
                 <View style={{ flex: 1 }}>
                   <Text style={{ fontWeight: '900', color: '#991B1B', fontSize: 13 }}>BLOCKED — PASS REQUIRED</Text>
-                  <Text style={{ color: '#B91C1C', fontSize: 11 }}>No duplicate mess meal or unapproved exit</Text>
+                  <Text style={{ color: '#B91C1C', fontSize: 11 }}>Duplicate mess meal or unapproved exit</Text>
                 </View>
               </View>
             </View>
@@ -323,7 +350,29 @@ export default function WelcomePage() {
         </View>
       </View>
 
-      {/* 2. Campus Units Strip */}
+      {/* 2. Education Board Logos Section (New — Karnataka, Maharashtra, Goa) */}
+      <View style={styles.boardsSection}>
+        <Text style={styles.sectionEyebrow}>BUILT FOR STATE EDUCATION BOARDS</Text>
+        <Text style={[styles.sectionTitle, { fontSize: 21 }]}>
+          Welcoming Schools &amp; Colleges Across Your Board
+        </Text>
+        <View style={styles.boardsRow}>
+          {EDUCATION_BOARDS.map((b) => (
+            <View key={b.code} style={[styles.boardCard, { backgroundColor: b.bg, borderColor: `${b.color}55` }]}>
+              <View style={[styles.boardEmblem, { backgroundColor: b.color }]}>
+                <Text style={{ fontSize: 20 }}>{b.badge}</Text>
+                <Text style={{ color: '#FFFFFF', fontSize: 9, fontWeight: '900' }}>{b.code}</Text>
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 16, fontWeight: '900', color: '#0F2747' }}>{b.name}</Text>
+                <Text style={{ fontSize: 12, color: '#475569', marginTop: 2 }}>{b.sub}</Text>
+              </View>
+            </View>
+          ))}
+        </View>
+      </View>
+
+      {/* 3. Campus Units Strip (includes PGs & Co-Living) */}
       <View style={styles.unitsStrip}>
         {CAMPUS_UNITS.map((u) => (
           <View key={u.label} style={[styles.unitChip, { borderColor: `${u.color}44` }]}>
@@ -333,10 +382,10 @@ export default function WelcomePage() {
         ))}
       </View>
 
-      {/* 3. Interactive Role Showcase (ALL 7 ROLES) */}
+      {/* 4. Interactive Role Workflow Showcase */}
       <View style={styles.section}>
         <Text style={styles.sectionEyebrow}>DESIGNED FOR EVERY ROLE ON CAMPUS</Text>
-        <Text style={styles.sectionTitle}>Pick a Role to See Its Exact Workspace</Text>
+        <Text style={styles.sectionTitle}>Pick a Role to See Its Exact Workflow</Text>
         <Text style={styles.sectionSub}>
           Each campus configures its own permissions, screens, and web/mobile access — no hardcoded rigid roles.
         </Text>
@@ -348,10 +397,7 @@ export default function WelcomePage() {
               <Pressable
                 key={r.key}
                 onPress={() => setActiveRoleKey(r.key)}
-                style={[
-                  styles.roleTab,
-                  active && { backgroundColor: r.color, borderColor: r.color }
-                ]}
+                style={[styles.roleTab, active && { backgroundColor: r.color, borderColor: r.color }]}
               >
                 <Text style={{ fontSize: 15 }}>{r.icon}</Text>
                 <Text style={{ fontSize: 13, fontWeight: '800', color: active ? '#FFFFFF' : '#0F2747' }}>
@@ -405,12 +451,12 @@ export default function WelcomePage() {
         </View>
       </View>
 
-      {/* 4. A Day on Campus Timeline */}
+      {/* 5. A Real Day on Campus Timeline */}
       <View style={[styles.section, { backgroundColor: '#FFFFFF' }]}>
         <Text style={styles.sectionEyebrow}>A REAL DAY ON CAMPUS</Text>
         <Text style={styles.sectionTitle}>Automated From First Bell to Evening Curfew</Text>
         <Text style={styles.sectionSub}>
-          Example schedule — every cutoff, holiday rule, and meal window is configured per campus unit in Timings & Rules.
+          Example schedule — every cutoff, holiday rule, and meal window is configured per campus unit in Timings &amp; Rules.
         </Text>
         <View style={styles.grid3}>
           {CAMPUS_DAY_TIMELINE.map((t) => (
@@ -428,10 +474,23 @@ export default function WelcomePage() {
         </View>
       </View>
 
-      {/* 5. Architecture & Security Pillars */}
+      {/* 6. Real-Time SATS & KSEAB Highlight Banner */}
+      <View style={styles.satsBanner}>
+        <Text style={{ color: '#FCD34D', fontSize: 11, fontWeight: '900', letterSpacing: 1.4 }}>
+          ★ KEY SELLING POINT · GOVERNMENT PORTAL READY
+        </Text>
+        <Text style={{ color: '#FFFFFF', fontSize: 24, fontWeight: '900', textAlign: 'center', marginTop: 4 }}>
+          Real-Time SATS &amp; KSEAB Portal API Integration
+        </Text>
+        <Text style={{ color: '#CBD5E1', fontSize: 14, textAlign: 'center', maxWidth: 680, marginTop: 6, lineHeight: 21 }}>
+          Connect your school&apos;s UDISE, SATS Institute ID &amp; KSEAB Center Code once — export or sync attendance automatically with live status &amp; full sync history.
+        </Text>
+      </View>
+
+      {/* 7. Reliability & Security Pillars */}
       <View style={styles.section}>
-        <Text style={styles.sectionEyebrow}>PRODUCTION-GRADE FOUNDATION</Text>
-        <Text style={styles.sectionTitle}>Built for Reliability, Privacy & Multi-Campus Scale</Text>
+        <Text style={styles.sectionEyebrow}>RELIABLE &amp; BUILT FOR SCALE</Text>
+        <Text style={styles.sectionTitle}>Built for Reliability, Privacy &amp; Multi-Campus Scale</Text>
         <View style={styles.grid3}>
           {CORE_PILLARS.map((f) => (
             <View key={f.title} style={styles.featureCard}>
@@ -445,16 +504,16 @@ export default function WelcomePage() {
         </View>
       </View>
 
-      {/* 6. Rich Bottom CTA */}
+      {/* 8. Rich Bottom CTA */}
       <View style={styles.bottomCta}>
         <Text style={{ color: '#FCD34D', fontSize: 11, fontWeight: '800', letterSpacing: 1.5, marginBottom: 8 }}>
           ONBOARDED SECURELY BY OUR PLATFORM TEAM
         </Text>
         <Text style={{ color: '#FFFFFF', fontSize: 32, fontWeight: '900', textAlign: 'center', maxWidth: 740 }}>
-          Ready to Bring Smart QR Safety to Your Campus?
+          Ready to Bring One Smart ID QR Safety to Your Campus?
         </Text>
         <Text style={{ color: '#CBD5E1', fontSize: 15, textAlign: 'center', marginTop: 10, maxWidth: 640, lineHeight: 23 }}>
-          We set up your organization portal, branding, plan, Product SKU, and one-time Admin credentials — so your staff can go live without manual guesswork.
+          We set up your organization portal, branding, plan, add-ons, and one-time Admin credentials — so your staff can go live without manual guesswork.
         </Text>
         <View style={[styles.ctaRow, { justifyContent: 'center', marginTop: 24 }]}>
           <Pressable onPress={() => router.push('/demo' as any)} style={styles.ctaPrimary}>
@@ -501,8 +560,13 @@ const styles = StyleSheet.create({
   qrGrid: { width: 42, height: 42, flexDirection: 'row', flexWrap: 'wrap' },
 
   mockCard: { backgroundColor: '#112240', borderRadius: 14, padding: 16, borderWidth: 1.5, borderColor: '#1E3A5F' },
-  mockTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 },
+  mockTop: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 10 },
   scanRow: { flexDirection: 'row', alignItems: 'center', gap: 10, padding: 10, borderRadius: 10, borderWidth: 1.5, marginBottom: 8 },
+
+  boardsSection: { width: '100%', backgroundColor: '#F8FAFC', paddingHorizontal: 20, paddingVertical: 24, borderBottomWidth: 1, borderBottomColor: '#E2E8F0' },
+  boardsRow: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'center', gap: 14, marginTop: 14 },
+  boardCard: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18, paddingVertical: 14, borderRadius: 14, borderWidth: 1.5, minWidth: 250, flex: 1, maxWidth: 360 },
+  boardEmblem: { width: 48, height: 48, borderRadius: 12, alignItems: 'center', justifyContent: 'center' },
 
   unitsStrip: {
     width: '100%',
@@ -517,6 +581,8 @@ const styles = StyleSheet.create({
     gap: 8
   },
   unitChip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999, borderWidth: 1, backgroundColor: '#F8FAFC' },
+
+  satsBanner: { width: '100%', backgroundColor: '#0F2747', paddingHorizontal: 20, paddingVertical: 28, alignItems: 'center' },
 
   section: { width: '100%', paddingHorizontal: 16, paddingVertical: 34 },
   sectionEyebrow: { fontSize: 11, fontWeight: '800', color: '#0D9488', letterSpacing: 1.5, textAlign: 'center', marginBottom: 6 },

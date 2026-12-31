@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { normalizeClassKey } from '@campus/shared';
 import { API_BASE_URL, apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
+import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
+import { ClockTimePicker, getCurrentHHMM, getTodayISO } from '@/components/ClockTimePicker';
 import { Badge, Banner, Button, Card, FormField, LoadingView, Toast } from '@/components/ui';
 import { useAuth } from '@/state/AuthContext';
 
@@ -10,17 +12,17 @@ type AdmTab = 'directory' | 'format' | 'import';
 
 const ALL_ADMISSION_FIELDS = [
   { key: 'unique_id', label: 'SRN / Student ID' },
-  { key: 'roll_no', label: 'Roll No' },
+  { key: 'roll_no', label: 'Roll No (Auto-filled)' },
   { key: 'full_name', label: 'Student Full Name' },
   { key: 'class_name', label: 'Grade / Class' },
   { key: 'section', label: 'Division / Section' },
-  { key: 'date_of_birth', label: 'Date of Birth (YYYY-MM-DD)' },
+  { key: 'date_of_birth', label: 'Date of Birth' },
   { key: 'gender', label: 'Gender' },
   { key: 'blood_group', label: 'Blood Group' },
   { key: 'guardian_name', label: 'Parent / Guardian Name' },
   { key: 'guardian_phone', label: 'Parent / Guardian Phone' },
   { key: 'phone', label: 'Student Phone' },
-  { key: 'photo_url', label: 'Photo URL' }
+  { key: 'photo_url', label: 'Student Photo' }
 ];
 
 export default function StudentAdmissionsScreen() {
@@ -35,33 +37,114 @@ export default function StudentAdmissionsScreen() {
   const [divisions, setDivisions] = useState<string[]>([]);
   const [classTeachers, setClassTeachers] = useState<any[]>([]);
   const [customFields, setCustomFields] = useState<any[]>([]);
+  const [extraClasses, setExtraClasses] = useState<string[]>([]);
+  const [newClassInput, setNewClassInput] = useState('');
 
   // Config state
-  const [columns, setColumns] = useState<string[]>(['unique_id', 'roll_no', 'full_name', 'class_name', 'section', 'date_of_birth', 'gender', 'blood_group', 'guardian_name', 'guardian_phone', 'phone']);
+  const [columns, setColumns] = useState<string[]>(['unique_id', 'roll_no', 'full_name', 'class_name', 'section', 'date_of_birth', 'gender', 'blood_group', 'guardian_name', 'guardian_phone', 'phone', 'photo_url']);
   const [requiredCols, setRequiredCols] = useState<string[]>(['unique_id', 'full_name', 'class_name', 'section']);
   const [includeSampleRow, setIncludeSampleRow] = useState(true);
   const [savingCfg, setSavingCfg] = useState(false);
+
+  // Inline + Add Field Builder state
+  const [showAddField, setShowAddField] = useState(false);
+  const [nfLabel, setNfLabel] = useState('');
+  const [nfType, setNfType] = useState<'TEXT' | 'NUMBER' | 'DATE' | 'SELECT'>('TEXT');
+  const [nfReq, setNfReq] = useState(false);
+  const [addingField, setAddingField] = useState(false);
 
   // Filters
   const [searchQ, setSearchQ] = useState('');
   const [gradeFilter, setGradeFilter] = useState('ALL');
   const [divFilter, setDivFilter] = useState('ALL');
 
-  // Manual Entry Form
+  // Manual Entry Form (default date = today, default time = current time!)
+  const [admDate, setAdmDate] = useState(getTodayISO);
+  const [admTime, setAdmTime] = useState(getCurrentHHMM);
   const [form, setForm] = useState<Record<string, string>>({
     unique_id: '',
-    roll_no: '',
+    roll_no: '01',
     full_name: '',
     class_name: '',
     section: '',
-    date_of_birth: '',
+    date_of_birth: getTodayISO(),
     gender: '',
     blood_group: '',
     guardian_name: '',
     guardian_phone: '',
-    phone: ''
+    phone: '',
+    photo_url: ''
   });
   const [savingStudent, setSavingStudent] = useState(false);
+
+  // Camera capture state
+  const [camOpen, setCamOpen] = useState(false);
+  const videoRef = useRef<any>(null);
+  const canvasRef = useRef<any>(null);
+  const streamRef = useRef<any>(null);
+  const photoUploadRef = useRef<any>(null);
+
+  const stopCam = useCallback(() => {
+    if (streamRef.current) {
+      for (const t of streamRef.current.getTracks?.() ?? []) t.stop();
+      streamRef.current = null;
+    }
+    setCamOpen(false);
+  }, []);
+
+  useEffect(() => () => stopCam(), [stopCam]);
+
+  const startPhotoCam = async () => {
+    setErr(null);
+    if (Platform.OS !== 'web' || typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      photoUploadRef.current?.click?.();
+      return;
+    }
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: false });
+      streamRef.current = s;
+      setCamOpen(true);
+      setTimeout(() => {
+        if (videoRef.current) {
+          videoRef.current.srcObject = s;
+          void videoRef.current.play?.().catch(() => {});
+        }
+      }, 100);
+    } catch {
+      setErr('Live camera needs HTTPS or localhost — opening photo upload/camera capture fallback.');
+      photoUploadRef.current?.click?.();
+    }
+  };
+
+  const snapPhoto = () => {
+    const v = videoRef.current;
+    const c = canvasRef.current;
+    if (!v || !c) return;
+    c.width = v.videoWidth || 240;
+    c.height = v.videoHeight || 280;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      ctx.drawImage(v, 0, 0, c.width, c.height);
+      const dataUrl = c.toDataURL('image/jpeg', 0.8);
+      setForm((cur) => ({ ...cur, photo_url: dataUrl }));
+      setToast('Student photo captured — live ID preview updated!');
+    }
+    stopCam();
+  };
+
+  const handlePhotoFile = (e: any) => {
+    const f = e.target?.files?.[0];
+    if (!f) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setForm((cur) => ({ ...cur, photo_url: reader.result as string }));
+        setToast('Student photo loaded — live ID preview updated!');
+      }
+    };
+    reader.readAsDataURL(f);
+    e.target.value = '';
+  };
 
   // Import state
   const [fileObj, setFileObj] = useState<any>(null);
@@ -92,6 +175,9 @@ export default function StudentAdmissionsScreen() {
       setStudents(stRes.items ?? []);
       setGrades(stRes.grades ?? []);
       setDivisions(stRes.divisions ?? []);
+      if (stRes.nextRollNo && !form.roll_no) {
+        setForm((cur) => ({ ...cur, roll_no: stRes.nextRollNo }));
+      }
     } catch (e: any) {
       setErr(e.message);
     } finally {
@@ -103,7 +189,52 @@ export default function StudentAdmissionsScreen() {
     void loadAll();
   }, [loadAll]);
 
-  // Auto-resolve Class Teacher matching chosen Grade + Division in manual entry!
+  // Auto-generate next unique Roll No whenever class/section changes
+  const gradeOptions = useMemo(
+    () => Array.from(new Set([...grades, ...extraClasses, 'VIII', 'IX', 'X', 'XI', 'XII'])).filter(Boolean).sort(),
+    [grades, extraClasses]
+  );
+
+  const selectGradeAndAutoRoll = (nextGrade: string) => {
+    const classStudents = students.filter(
+      (s) => String(s.class_name ?? '').toLowerCase() === nextGrade.toLowerCase() &&
+        (!form.section || String(s.section ?? '').toLowerCase() === form.section.toLowerCase())
+    );
+    const maxNum = classStudents.reduce((acc, s) => {
+      const n = Number(String(s.roll_no ?? '').replace(/\D/g, ''));
+      return Number.isFinite(n) && n > acc ? n : acc;
+    }, classStudents.length);
+    const autoRoll = String(maxNum + 1).padStart(2, '0');
+    setForm((cur) => ({ ...cur, class_name: nextGrade, roll_no: autoRoll }));
+  };
+
+  // Deduplicate built-in vs custom fields cleanly (fixes duplicate `blood_group` in screenshot!)
+  const allAvailableFields = useMemo(() => {
+    const seen = new Set<string>();
+    const merged: Array<{ key: string; label: string }> = [];
+    for (const f of [...ALL_ADMISSION_FIELDS, ...customFields.map((cf) => ({ key: cf.field_key, label: cf.label }))]) {
+      if (!seen.has(f.key)) {
+        seen.add(f.key);
+        merged.push(f);
+      }
+    }
+    return merged;
+  }, [customFields]);
+
+  const labelFor = (k: string) => allAvailableFields.find((f) => f.key === k)?.label ?? k;
+
+  // Duplicate roll no warning live
+  const rollDuplicate = useMemo(() => {
+    const r = (form.roll_no ?? '').trim().toLowerCase();
+    const cls = (form.class_name ?? '').trim().toLowerCase();
+    if (!r || !cls) return null;
+    return students.find(
+      (s) => String(s.class_name ?? '').toLowerCase() === cls &&
+        String(s.section ?? '').toLowerCase() === (form.section ?? '').trim().toLowerCase() &&
+        String(s.roll_no ?? '').toLowerCase() === r
+    ) ?? null;
+  }, [form.roll_no, form.class_name, form.section, students]);
+
   const matchedTeacher = useMemo(() => {
     const cls = (form.class_name ?? '').trim();
     const div = (form.section ?? '').trim();
@@ -118,15 +249,41 @@ export default function StudentAdmissionsScreen() {
     );
   }, [form.class_name, form.section, classTeachers]);
 
-  const allAvailableFields = useMemo(
-    () => [
-      ...ALL_ADMISSION_FIELDS,
-      ...customFields.map((cf) => ({ key: cf.field_key, label: cf.label }))
-    ],
-    [customFields]
-  );
-
-  const labelFor = (k: string) => allAvailableFields.find((f) => f.key === k)?.label ?? k;
+  const addCustomAdmissionField = async () => {
+    const cleanLabel = nfLabel.trim();
+    const cleanKey = cleanLabel.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+    if (cleanLabel.length < 2 || cleanKey.length < 2) {
+      setErr('Enter a field name (min 2 characters).');
+      return;
+    }
+    setAddingField(true);
+    setErr(null);
+    try {
+      await apiRequest('/api/v1/custom-fields', {
+        method: 'POST',
+        body: JSON.stringify({
+          target_entity: 'STUDENT',
+          field_key: cleanKey,
+          label: cleanLabel,
+          data_type: nfType,
+          is_required: nfReq,
+          is_visible: true,
+          appears_in: ['ADMISSION_FORM', 'ADD_STUDENT', 'EXCEL']
+        })
+      });
+      setColumns((cur) => (cur.includes(cleanKey) ? cur : [...cur, cleanKey]));
+      if (nfReq) setRequiredCols((cur) => (cur.includes(cleanKey) ? cur : [...cur, cleanKey]));
+      setNfLabel('');
+      setNfReq(false);
+      setShowAddField(false);
+      setToast(`Added field "${cleanLabel}" to Admission Form!`);
+      await loadAll();
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setAddingField(false);
+    }
+  };
 
   const saveConfig = async () => {
     if (!activeInstitution) return;
@@ -153,7 +310,11 @@ export default function StudentAdmissionsScreen() {
     if (!activeInstitution) return;
     setErr(null);
     if (!form.unique_id?.trim() || !form.full_name?.trim() || !form.class_name?.trim()) {
-      setErr('Required (*): Enter SRN / ID, Student Name, and Grade / Class.');
+      setErr('Required (*): Enter SRN / ID, Student Name, and select a Grade / Class.');
+      return;
+    }
+    if (rollDuplicate) {
+      setErr(`Roll No "${form.roll_no}" is already assigned to ${rollDuplicate.full_name} in ${form.class_name}.`);
       return;
     }
     setSavingStudent(true);
@@ -177,14 +338,18 @@ export default function StudentAdmissionsScreen() {
           guardian_name: form.guardian_name?.trim() || null,
           guardian_phone: form.guardian_phone?.trim() || null,
           phone: form.phone?.trim() || null,
-          custom_data: customData
+          photo_url: form.photo_url || null,
+          custom_data: { ...customData, admission_date: admDate, admission_time: admTime }
         })
       });
-      setForm({ unique_id: '', roll_no: '', full_name: '', class_name: '', section: '', date_of_birth: '', gender: '', blood_group: '', guardian_name: '', guardian_phone: '', phone: '' });
+      setForm({
+        unique_id: '', roll_no: String(students.length + 2).padStart(2, '0'), full_name: '', class_name: form.class_name,
+        section: form.section, date_of_birth: getTodayISO(), gender: '', blood_group: '', guardian_name: '', guardian_phone: '', phone: '', photo_url: ''
+      });
       setToast(
         res.student.assigned_teacher_name
           ? `Admitted ${res.student.full_name} → Auto-assigned to Class Teacher ${res.student.assigned_teacher_name}!`
-          : `Admitted ${res.student.full_name} (no Class Teacher assigned for ${res.student.class_name}${res.student.section ? `-${res.student.section}` : ''} yet).`
+          : `Admitted ${res.student.full_name} successfully!`
       );
       await loadAll();
     } catch (e: any) {
@@ -242,7 +407,7 @@ export default function StudentAdmissionsScreen() {
       setImportRes(json);
       setFileObj(null);
       if (fileRef.current) fileRef.current.value = '';
-      setToast(`Imported ${json.imported_count} student(s) (${json.auto_assigned_teachers} auto-assigned to Class Teachers)!`);
+      setToast(`Imported ${json.imported_count} student(s) (${json.auto_assigned_teachers} auto-assigned)!`);
       await loadAll();
     } catch (e: any) {
       setErr(e.message);
@@ -254,7 +419,7 @@ export default function StudentAdmissionsScreen() {
   return (
     <AppShell
       title="Student Admissions"
-      subtitle="Manual & bulk student admissions with automatic Class Teacher assignment"
+      subtitle="Auto Roll No, Grade dropdown, camera photo capture, live ID preview & automatic Class Teacher link"
       headerRight={<Button label="Refresh" variant="outline" onPress={loadAll} />}
     >
       {err ? <Banner message={err} tone="error" /> : null}
@@ -265,11 +430,7 @@ export default function StudentAdmissionsScreen() {
           { k: 'format' as const, label: '2. Admission Form & Excel Setup' },
           { k: 'import' as const, label: '3. Import & Download' }
         ].map((t) => (
-          <Pressable
-            key={t.k}
-            onPress={() => setTab(t.k)}
-            style={[styles.tabPill, tab === t.k && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}
-          >
+          <Pressable key={t.k} onPress={() => setTab(t.k)} style={[styles.tabPill, tab === t.k && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}>
             <Text style={{ fontWeight: '800', fontSize: 13, color: tab === t.k ? '#FFFFFF' : '#334155' }}>{t.label}</Text>
           </Pressable>
         ))}
@@ -278,26 +439,131 @@ export default function StudentAdmissionsScreen() {
       {tab === 'directory' ? (
         <View style={{ gap: 14 }}>
           <Card>
-            <Text style={styles.secTitle}>+ Admit Student Manually</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+              <Text style={[styles.secTitle, { marginBottom: 0 }]}>+ Admit Student Manually</Text>
+              <Button label={showAddField ? 'Close Field Builder' : '+ Add Custom Field'} variant="outline" onPress={() => setShowAddField((v) => !v)} />
+            </View>
+
+            {showAddField ? (
+              <View style={{ padding: 12, borderRadius: 10, borderWidth: 1.5, borderColor: '#0D9488', backgroundColor: '#F0FDFA', marginBottom: 12, gap: 8 }}>
+                <Text style={{ fontWeight: '800', color: '#0F766E', fontSize: 13 }}>+ Add New Admission Field</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'flex-end' }}>
+                  <View style={{ flex: 2, minWidth: 180 }}><FormField label="Field Label" required value={nfLabel} onChangeText={setNfLabel} placeholder="e.g. Hostel Room, Bus Stop" /></View>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginBottom: 10 }}>
+                    {(['TEXT', 'NUMBER', 'DATE', 'SELECT'] as const).map((tp) => (
+                      <Pressable key={tp} onPress={() => setNfType(tp)} style={[styles.chip, nfType === tp && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: nfType === tp ? '#FFFFFF' : '#334155' }}>{tp}</Text>
+                      </Pressable>
+                    ))}
+                    <Pressable onPress={() => setNfReq((v) => !v)} style={[styles.chip, nfReq && { backgroundColor: '#DC2626', borderColor: '#DC2626' }]}>
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: nfReq ? '#FFFFFF' : '#334155' }}>{nfReq ? '* Required' : 'Optional'}</Text>
+                    </Pressable>
+                  </View>
+                  <View style={{ marginBottom: 10 }}><Button label="Save Field" variant="accent" loading={addingField} onPress={addCustomAdmissionField} /></View>
+                </View>
+              </View>
+            ) : null}
+
+            {/* Date & Clock-Style Time Picker (pre-filled with Today & Current Time!) */}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 8 }}>
+              <View style={{ flex: 1, minWidth: 170 }}>
+                <CalendarDatePickerField label="Admission Date (Default: Today)" value={admDate} onChange={setAdmDate} />
+              </View>
+              <View style={{ flex: 1, minWidth: 170 }}>
+                <ClockTimePicker label="Admission Time (Clock Picker)" value={admTime} onChange={setAdmTime} />
+              </View>
+            </View>
+
+            {/* Grade / Class Dropdown + inline Add Class */}
+            <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#0F172A', marginBottom: 5 }}>
+              Grade / Class <Text style={{ color: '#DC2626' }}>*</Text>
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8, alignItems: 'center' }}>
+              {gradeOptions.map((g) => (
+                <Pressable key={g} onPress={() => selectGradeAndAutoRoll(g)} style={[styles.chip, form.class_name === g && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: form.class_name === g ? '#FFFFFF' : '#334155' }}>{g}</Text>
+                </Pressable>
+              ))}
+              <TextInput
+                value={newClassInput}
+                onChangeText={setNewClassInput}
+                placeholder="+ New class"
+                placeholderTextColor="#94A3B8"
+                onSubmitEditing={() => {
+                  const c = newClassInput.trim();
+                  if (c) { setExtraClasses((prev) => Array.from(new Set([...prev, c]))); selectGradeAndAutoRoll(c); setNewClassInput(''); }
+                }}
+                style={{ width: 110, borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5, fontSize: 12, color: '#0F172A', backgroundColor: '#FFFFFF' }}
+              />
+            </View>
+
+            {/* Dynamic fields grid (excluding class_name which uses dropdown above & photo_url which uses camera block below) */}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
-              {columns.map((colKey) => (
+              {columns.filter((c) => c !== 'class_name' && c !== 'photo_url').map((colKey) => (
                 <View key={colKey} style={{ flex: 1, minWidth: 185 }}>
                   <FormField
                     label={labelFor(colKey)}
                     required={requiredCols.includes(colKey)}
+                    error={colKey === 'roll_no' && rollDuplicate ? `Duplicate! Used by ${rollDuplicate.full_name}` : undefined}
                     value={form[colKey] ?? ''}
                     onChangeText={(v) => setForm((cur) => ({ ...cur, [colKey]: v }))}
-                    placeholder={colKey === 'class_name' ? 'e.g. X or IX' : colKey === 'section' ? 'e.g. A or B' : colKey === 'unique_id' ? 'e.g. SRN2026101' : ''}
+                    placeholder={colKey === 'section' ? 'e.g. A, B' : colKey === 'unique_id' ? 'e.g. SRN2026101' : colKey === 'roll_no' ? 'Auto-generated (editable)' : ''}
                   />
                 </View>
               ))}
             </View>
+
+            {/* Camera Capture + Live ID Card Photo Preview */}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 14, alignItems: 'center', marginVertical: 10, padding: 12, borderRadius: 12, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#CBD5E1' }}>
+              <View style={{ flex: 1, minWidth: 200, gap: 8 }}>
+                <Text style={{ fontWeight: '800', color: '#0F2747', fontSize: 13.5 }}>📸 Student Photo (Camera Capture / Upload)</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                  <Button label={camOpen ? 'Capture Photo' : '📷 Capture with Camera'} variant="accent" onPress={camOpen ? snapPhoto : () => void startPhotoCam()} />
+                  {camOpen ? <Button label="Cancel" variant="outline" onPress={stopCam} /> : null}
+                  {Platform.OS === 'web' ? (
+                    <>
+                      <input ref={photoUploadRef} type="file" accept="image/*" capture="user" style={{ display: 'none' }} onChange={handlePhotoFile} />
+                      <Button label="Upload Image" variant="outline" onPress={() => photoUploadRef.current?.click?.()} />
+                    </>
+                  ) : null}
+                </View>
+                {camOpen && Platform.OS === 'web' ? (
+                  <View style={{ borderRadius: 8, overflow: 'hidden', maxWidth: 220, borderWidth: 2, borderColor: '#0D9488' }}>
+                    {React.createElement('video', { ref: videoRef, playsInline: true, muted: true, style: { width: '100%', display: 'block' } })}
+                    {React.createElement('canvas', { ref: canvasRef, style: { display: 'none' } })}
+                  </View>
+                ) : null}
+              </View>
+
+              {/* Live ID Card Mini Preview */}
+              <View style={{ width: 220, borderRadius: 10, overflow: 'hidden', borderWidth: 1.5, borderColor: '#0F2747', backgroundColor: '#FFFFFF' }}>
+                <View style={{ backgroundColor: '#0F2747', paddingVertical: 6, paddingHorizontal: 10 }}>
+                  <Text style={{ color: '#FCD34D', fontSize: 8.5, fontWeight: '900' }}>LIVE ID CARD PREVIEW</Text>
+                  <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '800' }} numberOfLines={1}>{activeInstitution?.name ?? 'Campus'}</Text>
+                </View>
+                <View style={{ flexDirection: 'row', gap: 8, padding: 8, alignItems: 'center' }}>
+                  {form.photo_url ? (
+                    <Image source={{ uri: form.photo_url }} style={{ width: 48, height: 56, borderRadius: 6, backgroundColor: '#E2E8F0' }} resizeMode="cover" />
+                  ) : (
+                    <View style={{ width: 48, height: 56, borderRadius: 6, backgroundColor: '#E2E8F0', alignItems: 'center', justifyContent: 'center' }}>
+                      <Text style={{ fontSize: 9, fontWeight: '800', color: '#64748B' }}>PHOTO</Text>
+                    </View>
+                  )}
+                  <View style={{ flex: 1, minWidth: 0 }}>
+                    <Text style={{ fontWeight: '900', fontSize: 12, color: '#0F2747' }} numberOfLines={1}>{form.full_name || 'Student Name'}</Text>
+                    <Text style={{ fontSize: 10, color: '#475569' }} numberOfLines={1}>SRN: {form.unique_id || '—'}</Text>
+                    <Text style={{ fontSize: 10, color: '#475569' }} numberOfLines={1}>Roll: {form.roll_no || '—'} · {form.class_name || '—'}{form.section ? `-${form.section}` : ''}</Text>
+                  </View>
+                </View>
+              </View>
+            </View>
+
             {form.class_name?.trim() ? (
               <View style={{ padding: 10, borderRadius: 8, marginBottom: 10, backgroundColor: matchedTeacher ? '#F0FDFA' : '#FEF3C7', borderWidth: 1, borderColor: matchedTeacher ? '#0D9488' : '#F59E0B' }}>
                 <Text style={{ fontSize: 12.5, fontWeight: '800', color: matchedTeacher ? '#0F766E' : '#92400E' }}>
                   {matchedTeacher
-                    ? `✓ Auto-Assigned Class Teacher: ${matchedTeacher.full_name} (for ${form.class_name}${form.section ? `-${form.section}` : ''})`
-                    : `No Class Teacher assigned for ${form.class_name}${form.section ? `-${form.section}` : ''} yet — create/assign one in Staff Logins anytime.`}
+                    ? `✓ Auto-Assigned Class Teacher: ${matchedTeacher.full_name}`
+                    : `No Class Teacher assigned for ${form.class_name}${form.section ? `-${form.section}` : ''} yet — assign one in Staff Logins anytime.`}
                 </Text>
               </View>
             ) : null}
@@ -343,19 +609,17 @@ export default function StudentAdmissionsScreen() {
             ) : (
               students.map((st) => (
                 <View key={st.id} style={styles.row}>
-                  <View style={{ flex: 1, minWidth: 180 }}>
-                    <Text style={{ fontWeight: '800', color: '#0F2747' }}>
-                      {st.full_name} {st.roll_no ? `(#${st.roll_no})` : ''}
-                    </Text>
-                    <Text style={{ fontSize: 12, color: '#475569' }}>
-                      SRN: {st.unique_id} · Class: {st.class_name || '—'}{st.section ? `-${st.section}` : ''}
-                      {st.guardian_phone ? ` · Parent: ${st.guardian_phone}` : ''}
-                    </Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 180 }}>
+                    {st.photo_url ? <Image source={{ uri: st.photo_url }} style={{ width: 34, height: 38, borderRadius: 6 }} /> : null}
+                    <View style={{ flex: 1 }}>
+                      <Text style={{ fontWeight: '800', color: '#0F2747' }}>{st.full_name} {st.roll_no ? `(#${st.roll_no})` : ''}</Text>
+                      <Text style={{ fontSize: 12, color: '#475569' }}>
+                        SRN: {st.unique_id} · Class: {st.class_name || '—'}{st.section ? `-${st.section}` : ''}
+                        {st.guardian_phone ? ` · Parent: ${st.guardian_phone}` : ''}
+                      </Text>
+                    </View>
                   </View>
-                  <Badge
-                    label={st.assigned_teacher_name ? `👩‍🏫 ${st.assigned_teacher_name}` : 'No Class Teacher'}
-                    color={st.assigned_teacher_name ? '#0D9488' : '#64748B'}
-                  />
+                  <Badge label={st.assigned_teacher_name ? `👩‍🏫 ${st.assigned_teacher_name}` : 'No Class Teacher'} color={st.assigned_teacher_name ? '#0D9488' : '#64748B'} />
                 </View>
               ))
             )}
@@ -366,27 +630,39 @@ export default function StudentAdmissionsScreen() {
       {tab === 'format' ? (
         <View style={{ gap: 14 }}>
           <Card>
-            <Text style={styles.secTitle}>Configure Admission Form &amp; Excel Columns</Text>
-            <Text style={{ fontSize: 12.5, color: '#64748B', marginBottom: 10 }}>
-              Toggle which fields appear in the manual admission form and Excel template. Mark mandatory fields with *.
-            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+              <Text style={[styles.secTitle, { marginBottom: 0 }]}>Configure Admission Form &amp; Excel Columns</Text>
+              <Button label={showAddField ? 'Close' : '+ Add Field'} variant="accent" onPress={() => setShowAddField((v) => !v)} />
+            </View>
+            {showAddField ? (
+              <View style={{ padding: 12, borderRadius: 10, borderWidth: 1.5, borderColor: '#0D9488', backgroundColor: '#F0FDFA', marginBottom: 12, gap: 8 }}>
+                <Text style={{ fontWeight: '800', color: '#0F766E', fontSize: 13 }}>+ Add New Column / Field</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'flex-end' }}>
+                  <View style={{ flex: 2, minWidth: 180 }}><FormField label="Column / Field Name" required value={nfLabel} onChangeText={setNfLabel} placeholder="e.g. Caste, House, Bus Stop" /></View>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginBottom: 10 }}>
+                    {(['TEXT', 'NUMBER', 'DATE', 'SELECT'] as const).map((tp) => (
+                      <Pressable key={tp} onPress={() => setNfType(tp)} style={[styles.chip, nfType === tp && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: nfType === tp ? '#FFFFFF' : '#334155' }}>{tp}</Text>
+                      </Pressable>
+                    ))}
+                    <Pressable onPress={() => setNfReq((v) => !v)} style={[styles.chip, nfReq && { backgroundColor: '#DC2626', borderColor: '#DC2626' }]}>
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: nfReq ? '#FFFFFF' : '#334155' }}>{nfReq ? '* Required' : 'Optional'}</Text>
+                    </Pressable>
+                  </View>
+                  <View style={{ marginBottom: 10 }}><Button label="Add Column" variant="accent" loading={addingField} onPress={addCustomAdmissionField} /></View>
+                </View>
+              </View>
+            ) : null}
+
             {allAvailableFields.map((f) => {
               const inc = columns.includes(f.key);
               const req = requiredCols.includes(f.key);
               return (
                 <View key={f.key} style={styles.row}>
                   <Text style={{ flex: 1, fontWeight: '700', color: '#0F172A' }}>{f.label} <Text style={{ color: '#64748B', fontSize: 11 }}>({f.key})</Text></Text>
-                  <Button
-                    label={inc ? '✓ Included' : '+ Include'}
-                    variant={inc ? 'accent' : 'outline'}
-                    onPress={() => setColumns((cur) => (cur.includes(f.key) ? cur.filter((x) => x !== f.key) : [...cur, f.key]))}
-                  />
+                  <Button label={inc ? '✓ Included' : '+ Include'} variant={inc ? 'accent' : 'outline'} onPress={() => setColumns((cur) => (cur.includes(f.key) ? cur.filter((x) => x !== f.key) : [...cur, f.key]))} />
                   {inc ? (
-                    <Button
-                      label={req ? '* Required' : 'Optional'}
-                      variant={req ? 'danger' : 'outline'}
-                      onPress={() => setRequiredCols((cur) => (cur.includes(f.key) ? cur.filter((x) => x !== f.key) : [...cur, f.key]))}
-                    />
+                    <Button label={req ? '* Required' : 'Optional'} variant={req ? 'danger' : 'outline'} onPress={() => setRequiredCols((cur) => (cur.includes(f.key) ? cur.filter((x) => x !== f.key) : [...cur, f.key]))} />
                   ) : null}
                 </View>
               );
@@ -403,9 +679,7 @@ export default function StudentAdmissionsScreen() {
                 {columns.map((c, idx) => (
                   <View key={c} style={{ paddingHorizontal: 12, paddingVertical: 8, backgroundColor: '#F1F5F9', borderRadius: 6, borderWidth: 1, borderColor: '#CBD5E1' }}>
                     <Text style={{ fontSize: 10, color: '#64748B', fontWeight: '700' }}>Col {idx + 1}</Text>
-                    <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#0F2747' }}>
-                      {labelFor(c)}{requiredCols.includes(c) ? ' *' : ''}
-                    </Text>
+                    <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#0F2747' }}>{labelFor(c)}{requiredCols.includes(c) ? ' *' : ''}</Text>
                   </View>
                 ))}
               </View>
@@ -418,32 +692,16 @@ export default function StudentAdmissionsScreen() {
         <View style={{ gap: 14 }}>
           <Card>
             <Text style={styles.secTitle}>Bulk Import &amp; Download Students</Text>
-            <Text style={{ fontSize: 12.5, color: '#475569', marginBottom: 12 }}>
-              1. Download the blank template matching your configured columns.{'\n'}
-              2. Fill in student details (Grade/Class &amp; Division).{'\n'}
-              3. Upload CSV/Excel — every student is automatically routed to their Class &amp; Division and linked to that class&apos;s Teacher!
-            </Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
               <Button label="⬇ Download Blank Template" variant="outline" onPress={() => downloadCsvFile('template', 'student-admission-template.csv')} />
               <Button label="⬇ Download Saved Students" variant="outline" onPress={() => downloadCsvFile('export', 'student-admissions-roster.csv')} />
             </View>
             {Platform.OS === 'web' ? (
               // @ts-ignore web-only file input
-              <input
-                ref={fileRef}
-                type="file"
-                accept=".csv,.xlsx"
-                onChange={(e: any) => setFileObj(e.target.files?.[0] ?? null)}
-                style={{ marginBottom: 12 }}
-              />
+              <input ref={fileRef} type="file" accept=".csv,.xlsx" onChange={(e: any) => setFileObj(e.target.files?.[0] ?? null)} style={{ marginBottom: 12 }} />
             ) : null}
             <Button label="Import Students & Auto-Assign Class Teachers" variant="accent" loading={importing} onPress={runImport} />
-            {importRes ? (
-              <Banner
-                tone="success"
-                message={`Imported ${importRes.imported_count} / ${importRes.total_rows} row(s). Auto-assigned ${importRes.auto_assigned_teachers} to existing Class Teachers.${importRes.errors?.length ? ` (${importRes.errors.length} skipped)` : ''}`}
-              />
-            ) : null}
+            {importRes ? <Banner tone="success" message={`Imported ${importRes.imported_count} / ${importRes.total_rows} row(s). Auto-assigned ${importRes.auto_assigned_teachers} to existing Class Teachers.`} /> : null}
           </Card>
         </View>
       ) : null}
