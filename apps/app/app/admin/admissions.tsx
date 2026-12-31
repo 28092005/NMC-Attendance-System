@@ -226,7 +226,10 @@ export default function StudentAdmissionsScreen() {
   const fileRef = useRef<any>(null);
 
   const loadAll = useCallback(async () => {
-    if (!activeInstitution) return;
+    if (!activeInstitution) {
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setErr(null);
     try {
@@ -718,6 +721,11 @@ export default function StudentAdmissionsScreen() {
 
             {loading ? (
               <LoadingView />
+            ) : !activeInstitution ? (
+              <Banner
+                tone="info"
+                message="No campus unit selected. If you switched to Super Admin in another tab, please sign back in as an Organization Admin to manage admissions."
+              />
             ) : students.length === 0 ? (
               <Text style={{ color: '#64748B', fontSize: 13 }}>No students match your filters yet.</Text>
             ) : (
