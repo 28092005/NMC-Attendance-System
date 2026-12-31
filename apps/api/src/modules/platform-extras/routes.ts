@@ -1139,7 +1139,9 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
   app.post('/api/v1/temp-pool/allocate', { preHandler: [authenticate] }, async (req, reply) => {
     const body = z.object({
       institution_id: z.string().uuid(),
-      pool_code: z.string().trim().min(2).max(60),
+      pool_code: z.string().trim().min(2).max(160),
+      qr_payload: z.string().trim().max(260).optional(),
+      scan_mode: z.enum(['GATE_ENTRY', 'GATE_EXIT', 'MESS', 'CANTEEN', 'BUS']).optional().default('GATE_ENTRY'),
       student_srn: z.string().trim().min(2).max(60),
       student_name: z.string().trim().min(2).max(120),
       gate_name: z.string().trim().max(80).default('Main Gate'),
@@ -1147,19 +1149,62 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
     }).parse(req.body);
     const u = req.authUser!;
 
+    // STRICT Guard / Entry Gate Role + Session Verification (blocks Parents, Students & non-gate outsiders!)
+    const isParentOrStudentOnly =
+      !u.isTenantAdmin &&
+      !u.isSuperAdmin &&
+      (u.roleCodes ?? []).length > 0 &&
+      (u.roleCodes ?? []).every((rc) => /PARENT|STUDENT/i.test(rc));
+    const hasGateRight =
+      u.isSuperAdmin ||
+      u.isTenantAdmin ||
+      u.permissions.has('*') ||
+      u.permissions.has('scanner.gate_entry') ||
+      u.permissions.has('cards.issue') ||
+      (u.roleCodes ?? []).some((rc) => /GUARD|SECURITY|PRINCIPAL|CLERK/i.test(rc));
+    if (isParentOrStudentOnly || !hasGateRight) {
+      return reply.code(403).send({
+        error: 'GUARD_ROLE_REQUIRED',
+        message: 'Only an authenticated Entry Gate Guard or Campus Staff session can allocate a Temporary Pass.'
+      });
+    }
+    if (body.scan_mode !== 'GATE_ENTRY') {
+      return reply.code(400).send({
+        error: 'ENTRY_GATE_REQUIRED',
+        message: 'Unassigned Temporary Passes can only be linked by the Guard at the Entry Gate.'
+      });
+    }
+
+    const actorRole = (u.roleCodes ?? []).join(',') || (u.isTenantAdmin ? 'ADMIN' : 'STAFF');
+
     const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
-      const codeClean = body.pool_code.includes('|') ? (body.pool_code.split('|')[2] || body.pool_code) : body.pool_code;
+      const rawQr = (body.qr_payload || body.pool_code).trim();
+      const parts = rawQr.includes('|') ? rawQr.split('|') : null;
+      const codeClean = parts ? (parts[2] || rawQr).trim() : rawQr;
       const pRes = await client.query(
         `SELECT * FROM temp_id_pool WHERE tenant_id = $1 AND institution_id = $2 AND upper(pool_code) = upper($3) LIMIT 1`,
         [u.tenantId, body.institution_id, codeClean]
       );
       if (!pRes.rowCount) return { code: 404 as const, message: `Temporary ID "${codeClean}" not found in pool.` };
       const card = pRes.rows[0];
+      // Verify cryptographic token hash when QR payload is supplied
+      if (parts && parts.length >= 4 && card.token_hash) {
+        const suppliedHash = sha256Hex(rawQr);
+        if (suppliedHash !== card.token_hash) {
+          return { code: 403 as const, message: 'Forged or mismatched Temporary Pass QR signature rejected.' };
+        }
+      }
       if (card.status === 'DISABLED') return { code: 403 as const, message: `Temporary ID ${card.pool_code} is disabled.` };
-      if (card.status === 'ASSIGNED' && card.assigned_srn?.toUpperCase() !== body.student_srn.toUpperCase()) {
+      if (card.status === 'ASSIGNED' && card.expires_at && new Date(card.expires_at).getTime() >= Date.now()) {
+        if (card.assigned_srn?.toUpperCase() !== body.student_srn.toUpperCase()) {
+          return {
+            code: 409 as const,
+            message: `Card ${card.pool_code} is already allocated to ${card.assigned_name} (${card.assigned_srn}) until ${new Date(card.expires_at).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit', hour12: true })}.`
+          };
+        }
         return {
           code: 409 as const,
-          message: `Card ${card.pool_code} is currently assigned to ${card.assigned_name} (${card.assigned_srn}). Return it first.`
+          message: `Card ${card.pool_code} is already active for ${card.assigned_name}. Re-scan it normally to check Present / Duplicate / Exit.`
         };
       }
 
@@ -1176,13 +1221,39 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
       const upd = await client.query(
         `UPDATE temp_id_pool
          SET status='ASSIGNED', assigned_person_id=$1, assigned_srn=$2, assigned_name=$3,
-             allocated_at=now(), allocated_by=$4, allocated_by_name=$5, gate_name=$6,
-             expires_at=$7::timestamptz, returned_at=NULL
-         WHERE id=$8 RETURNING *`,
-        [personId, body.student_srn.toUpperCase(), body.student_name, u.id, u.name, body.gate_name, expiresAt, card.id]
+             allocated_at=now(), allocated_by=$4, allocated_by_name=$5, allocated_by_role=$6,
+             gate_name=$7, expires_at=$8::timestamptz, returned_at=NULL
+         WHERE id=$9 RETURNING *`,
+        [personId, body.student_srn.toUpperCase(), body.student_name, u.id, u.name, actorRole, body.gate_name, expiresAt, card.id]
       );
 
-      // Immediately mark student PRESENT for today when matched in roster!
+      // Record initial Entry Gate scan event so repeat scans detect duplicate / cooldown cleanly!
+      await client.query(
+        `INSERT INTO scan_events (
+           tenant_id, institution_id, client_event_id, person_id, id_card_id, temp_pool_id,
+           unique_id, card_kind, pass_category, scan_mode, gate_name, outcome, is_allowed,
+           display_color, reason_message, scan_date, device_scanned_at, scanned_by, scanned_by_name, meta
+         ) VALUES (
+           $1,$2,$3,$4,NULL,$5,$6,'TEMP_ONE_DAY','TEMP_POOL','GATE_ENTRY',$7,'VALID_ON_TIME',TRUE,
+           '#16A34A',$8,$9::date,now(),$10,$11,$12::jsonb
+         )`,
+        [
+          u.tenantId,
+          body.institution_id,
+          crypto.randomUUID(),
+          personId,
+          card.id,
+          card.pool_code,
+          body.gate_name,
+          `Allocated & Entry recorded at ${body.gate_name} by ${u.name} (${actorRole}).`,
+          today,
+          u.id,
+          u.name,
+          JSON.stringify({ pool_id: card.id, guard_role: actorRole, allocated: true })
+        ]
+      );
+
+      // Immediately mark student/staff PRESENT for today when matched in roster!
       if (personId) {
         await client.query(
           `INSERT INTO attendance_daily (tenant_id, institution_id, person_id, attendance_date, first_entry_at, first_entry_status, entry_count, status)
@@ -1198,7 +1269,17 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
       await client.query(
         `INSERT INTO temp_id_audit_logs (tenant_id, institution_id, pool_id, pool_code, action, student_srn, student_name, gate_name, actor_name, notes)
          VALUES ($1,$2,$3,$4,'ALLOCATED',$5,$6,$7,$8,$9)`,
-        [u.tenantId, body.institution_id, card.id, card.pool_code, body.student_srn.toUpperCase(), body.student_name, body.gate_name, u.name, personId ? 'Allocated & marked Present' : 'Allocated (guest/unlisted SRN)']
+        [
+          u.tenantId,
+          body.institution_id,
+          card.id,
+          card.pool_code,
+          body.student_srn.toUpperCase(),
+          body.student_name,
+          body.gate_name,
+          u.name,
+          `${personId ? 'Allocated & marked Present' : 'Allocated (guest/unlisted SRN)'} · Guard Role: ${actorRole}`
+        ]
       );
       return { code: 200 as const, card: upd.rows[0], marked_present: Boolean(personId) };
     });

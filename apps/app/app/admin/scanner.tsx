@@ -91,13 +91,33 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
     allowed?: boolean;
   } | null>(null);
 
-  // Camera Scanner (Universal jsQR) + Pooled Temp ID Scan-to-Allocate Modal
+  // Camera Scanner (Universal jsQR) + Guard-Verified Pooled Temp ID Scan-to-Allocate Modal
   const [poolAllocOpen, setPoolAllocOpen] = useState(false);
   const [poolAllocCode, setPoolAllocCode] = useState('');
+  const [poolAllocQrPayload, setPoolAllocQrPayload] = useState('');
   const [poolAllocSrn, setPoolAllocSrn] = useState('');
   const [poolAllocName, setPoolAllocName] = useState('');
   const [poolAllocExpiry, setPoolAllocExpiry] = useState(() => getCurrentHHMM());
   const [poolAllocBusy, setPoolAllocBusy] = useState(false);
+  const [poolPeopleHint, setPoolPeopleHint] = useState<Array<{ id: string; unique_id: string; full_name: string; class_name?: string; section?: string }>>([]);
+
+  useEffect(() => {
+    const curInst = activeInstitution?.id;
+    if (!poolAllocOpen || !curInst) return;
+    const q = (poolAllocSrn || poolAllocName).trim();
+    if (q.length < 1) {
+      setPoolPeopleHint([]);
+      return;
+    }
+    const timer = setTimeout(() => {
+      apiRequest<{ items: any[] }>(
+        `/api/v1/cards/people?institutionId=${encodeURIComponent(curInst)}&search=${encodeURIComponent(q)}&limit=6`
+      )
+        .then((r) => setPoolPeopleHint(r.items ?? []))
+        .catch(() => setPoolPeopleHint([]));
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [poolAllocOpen, activeInstitution?.id, poolAllocSrn, poolAllocName]);
 
   const handleAllocatePoolCard = async () => {
     if (!instId || poolAllocCode.trim().length < 2 || poolAllocSrn.trim().length < 2 || poolAllocName.trim().length < 2) {
@@ -112,6 +132,8 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
         body: JSON.stringify({
           institution_id: instId,
           pool_code: poolAllocCode.trim(),
+          qr_payload: poolAllocQrPayload.trim() || undefined,
+          scan_mode: scanMode,
           student_srn: poolAllocSrn.trim(),
           student_name: poolAllocName.trim(),
           gate_name: gateName.trim() || 'Main Gate',
@@ -121,7 +143,7 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
       setLastResult({
         color: '#16A34A',
         label: res.marked_present ? 'TEMP ID ALLOCATED · MARKED PRESENT' : 'TEMP ID ALLOCATED',
-        message: `${res.card.pool_code} assigned to ${res.card.assigned_name} (${res.card.assigned_srn}) until ${poolAllocExpiry}.`,
+        message: `${res.card.pool_code} assigned to ${res.card.assigned_name} (${res.card.assigned_srn}) until ${poolAllocExpiry}. Subsequent scans before expiry verify Present / Duplicate / Exit.`,
         personName: res.card.assigned_name,
         uniqueId: res.card.assigned_srn,
         allowed: true
@@ -129,6 +151,7 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
       setToast({ msg: `${res.card.pool_code} allocated${res.marked_present ? ' & marked Present!' : '!'}`, tone: 'success' });
       setPoolAllocOpen(false);
       setPoolAllocCode('');
+      setPoolAllocQrPayload('');
       setPoolAllocSrn('');
       setPoolAllocName('');
       void loadSummaryAndFeed(true);
@@ -277,15 +300,6 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
   const processQrSubmit = useCallback(async (rawPayload: string, customOverride?: string) => {
     const clean = rawPayload.trim();
     if (!clean || !instId) return;
-    // Auto-detect pooled reusable temporary ID cards (e.g. TMP-001 or CS1|v1|TMP-001|...)
-    const maybeCode = clean.includes('|') ? (clean.split('|')[2] || clean) : clean;
-    if (/^TMP-\d+/i.test(maybeCode.trim()) && !customOverride) {
-      setPoolAllocCode(maybeCode.trim().toUpperCase());
-      setPoolAllocExpiry(getCurrentHHMM());
-      setPoolAllocOpen(true);
-      setQrInput('');
-      return;
-    }
     setErr(null);
     setScanning(true);
     try {
@@ -359,6 +373,26 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
       const ev = res.event;
       const p = res.person;
       const c = res.card;
+
+      // Backend determined this pooled Temp ID is unassigned & Guard is scanning at Entry Gate -> open Guard form!
+      if (res.needsAllocation && res.poolCard) {
+        setPoolAllocCode(res.poolCard.pool_code);
+        setPoolAllocQrPayload(clean);
+        setPoolAllocSrn('');
+        setPoolAllocName('');
+        setPoolAllocExpiry(getCurrentHHMM());
+        setPoolAllocOpen(true);
+        setLastResult({
+          color: '#0284C7',
+          label: 'UNASSIGNED TEMP PASS · GUARD LINK REQUIRED',
+          message: ev.reason_message,
+          uniqueId: res.poolCard.pool_code,
+          allowed: false,
+          rawPayload: clean
+        });
+        setQrInput('');
+        return;
+      }
       const passMetaParts: string[] = [];
       if (c?.pass_category === 'VISITOR') passMetaParts.push(`Visitor${c.visitor_purpose ? `: ${c.visitor_purpose}` : ''}`);
       if (c?.pass_category === 'EVENT_FAMILY') passMetaParts.push(`${c.event_name || 'Event'} · Admits ${c.guests_allowed || 1}`);
@@ -1371,14 +1405,34 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
         <View style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.55)', justifyContent: 'center', alignItems: 'center', padding: 16 }}>
           <View style={{ width: '100%', maxWidth: 440, backgroundColor: '#FFFFFF', borderRadius: 14, padding: 20, borderWidth: 1.5, borderColor: '#0284C7', gap: 10 }}>
             <Text style={{ fontSize: 17, fontWeight: '900', color: '#0F2747' }}>
-              Allocate Reusable Temp ID &amp; Mark Present
+              Guard-Only Temp ID Link &amp; Mark Present
             </Text>
             <Text style={{ fontSize: 12.5, color: '#475569' }}>
-              Link this reusable card to a student who forgot their ID card. Matched students are marked PRESENT immediately.
+              Verified Entry Gate session required. Link this Temp Pass to a student/visitor; later scans before expiry mark Present / Duplicate / Exit automatically.
             </Text>
             <FormField label="Temp Card Code *" value={poolAllocCode} onChangeText={(v) => setPoolAllocCode(v.toUpperCase())} placeholder="e.g. TMP-001" />
-            <FormField label="Student SRN / ID *" value={poolAllocSrn} onChangeText={setPoolAllocSrn} placeholder="e.g. SRN2026001" />
-            <FormField label="Student Full Name *" value={poolAllocName} onChangeText={setPoolAllocName} placeholder="e.g. Aarav Joshi" />
+            <FormField label="Student / Visitor SRN or ID *" value={poolAllocSrn} onChangeText={setPoolAllocSrn} placeholder="Type SRN or search..." />
+            <FormField label="Full Name *" value={poolAllocName} onChangeText={setPoolAllocName} placeholder="Type name to auto-suggest..." />
+            {poolPeopleHint.length > 0 ? (
+              <View style={{ maxHeight: 130, borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, backgroundColor: '#F8FAFC', padding: 4 }}>
+                {poolPeopleHint.map((hp) => (
+                  <Pressable
+                    key={hp.id}
+                    onPress={() => {
+                      setPoolAllocSrn(hp.unique_id);
+                      setPoolAllocName(hp.full_name);
+                      setPoolPeopleHint([]);
+                    }}
+                    style={{ paddingVertical: 6, paddingHorizontal: 8, borderBottomWidth: 1, borderColor: '#E2E8F0' }}
+                  >
+                    <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#0F2747' }}>{hp.full_name}</Text>
+                    <Text style={{ fontSize: 11, color: '#475569' }}>
+                      {hp.unique_id}{hp.class_name ? ` · ${hp.class_name}${hp.section ? `-${hp.section}` : ''}` : ''}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            ) : null}
             <ClockTimePicker label="Valid Until (Today)" value={poolAllocExpiry} onChange={setPoolAllocExpiry} />
             <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
               <Button label="Cancel" variant="outline" onPress={() => setPoolAllocOpen(false)} />

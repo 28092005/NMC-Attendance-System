@@ -42,6 +42,8 @@ export interface ScanInput {
 
 export interface ScanResult {
   duplicateReplay: boolean;
+  needsAllocation?: boolean;
+  poolCard?: { id: string; pool_code: string; status: string };
   event: Record<string, any>;
   person: Record<string, any> | null;
   card: Record<string, any> | null;
@@ -201,38 +203,150 @@ export async function processScanEvent(
   let cardRow: any = null;
   let personRow: any = null;
   let alertCreated: any = null;
+  let poolRowId: string | null = null;
   const meta: Record<string, any> = {};
 
-  // 2. Parse zero-PII QR payload
+  // 2. Parse zero-PII QR payload (or check pooled Temp ID card from temp_id_pool)
   const parsedQr = parseCardQrPayload(input.qrPayload);
-  if (!parsedQr) {
+  const rawTrimmed = input.qrPayload.trim();
+  const isBarePoolCode = !parsedQr && /^TMP-[A-Z0-9-]+$/i.test(rawTrimmed);
+
+  if (!parsedQr && !isBarePoolCode) {
     reasonMessage = 'Invalid QR format (expected Smart QR CS1 payload).';
   } else {
-    // 3. Lookup card under tenant RLS
-    const cRes = await client.query(
-      `SELECT c.*,
-              eb.event_name AS event_name,
-              p.id AS p_id, p.full_name AS p_full_name, p.person_type AS p_person_type,
-              p.class_name AS p_class_name, p.section AS p_section, p.photo_url AS p_photo_url,
-              p.unique_id AS p_unique_id
-       FROM id_cards c
-       LEFT JOIN people p ON p.id = c.person_id
-       LEFT JOIN event_pass_batches eb ON eb.id = c.event_batch_id
-       WHERE c.tenant_id=$1 AND c.institution_id=$2 AND c.token_hash=$3
-       LIMIT 1`,
-      [input.tenantId, input.institutionId, parsedQr.tokenHash]
-    );
+    // 3. Lookup permanent/temp card in id_cards first (only when CS1 payload exists)
+    const cRes = parsedQr
+      ? await client.query(
+          `SELECT c.*,
+                  eb.event_name AS event_name,
+                  p.id AS p_id, p.full_name AS p_full_name, p.person_type AS p_person_type,
+                  p.class_name AS p_class_name, p.section AS p_section, p.photo_url AS p_photo_url,
+                  p.unique_id AS p_unique_id
+           FROM id_cards c
+           LEFT JOIN people p ON p.id = c.person_id
+           LEFT JOIN event_pass_batches eb ON eb.id = c.event_batch_id
+           WHERE c.tenant_id=$1 AND c.institution_id=$2 AND c.token_hash=$3
+           LIMIT 1`,
+          [input.tenantId, input.institutionId, parsedQr.tokenHash]
+        )
+      : { rowCount: 0, rows: [] as any[] };
 
-    if (!cRes.rowCount) {
-      reasonMessage = 'QR card not found in this organization (foreign or fake card).';
-      meta.uniqueIdAttempted = parsedQr.uniqueId;
-    } else {
+    let signatureVerified = false;
+    if (cRes.rowCount && parsedQr) {
       cardRow = cRes.rows[0];
       if (!verifyTokenHash(cardRow.token_hash, parsedQr.tokenHash)) {
         reasonMessage = 'QR signature mismatch.';
       } else if (cardRow.unique_id !== parsedQr.uniqueId || Number(cardRow.card_version) !== parsedQr.cardVersion) {
         reasonMessage = 'QR version/ID mismatch — old card version rejected.';
       } else {
+        signatureVerified = true;
+      }
+    } else {
+      // 3b. Fallback lookup in reusable temp_id_pool (token_hash match for signed QR, or pool_code for bare code on Guard terminal)
+      const poolRes = parsedQr
+        ? await client.query(
+            `SELECT tp.*,
+                    p.id AS p_id, p.full_name AS p_full_name, p.person_type AS p_person_type,
+                    p.class_name AS p_class_name, p.section AS p_section, p.photo_url AS p_photo_url,
+                    p.unique_id AS p_unique_id
+             FROM temp_id_pool tp
+             LEFT JOIN people p ON p.id = tp.assigned_person_id
+             WHERE tp.tenant_id=$1 AND tp.institution_id=$2 AND tp.token_hash=$3
+             LIMIT 1`,
+            [input.tenantId, input.institutionId, parsedQr.tokenHash]
+          )
+        : await client.query(
+            `SELECT tp.*,
+                    p.id AS p_id, p.full_name AS p_full_name, p.person_type AS p_person_type,
+                    p.class_name AS p_class_name, p.section AS p_section, p.photo_url AS p_photo_url,
+                    p.unique_id AS p_unique_id
+             FROM temp_id_pool tp
+             LEFT JOIN people p ON p.id = tp.assigned_person_id
+             WHERE tp.tenant_id=$1 AND tp.institution_id=$2 AND upper(tp.pool_code)=upper($3)
+             LIMIT 1`,
+            [input.tenantId, input.institutionId, rawTrimmed]
+          );
+
+      if (!poolRes.rowCount) {
+        reasonMessage = 'QR card not found in this organization (foreign or fake card).';
+        meta.uniqueIdAttempted = parsedQr?.uniqueId ?? rawTrimmed;
+      } else {
+        const poolRow = poolRes.rows[0];
+        if (poolRow.status === 'ASSIGNED' && poolRow.expires_at && new Date(poolRow.expires_at).getTime() < deviceScannedAt.getTime()) {
+          await client.query(`UPDATE temp_id_pool SET status='EXPIRED' WHERE id=$1`, [poolRow.id]);
+          poolRow.status = 'EXPIRED';
+        }
+        if (poolRow.status === 'AVAILABLE' || poolRow.status === 'RETURNED') {
+          if (input.scanMode !== 'GATE_ENTRY') {
+            poolRowId = poolRow.id;
+            cardRow = {
+              id: null,
+              unique_id: poolRow.pool_code,
+              card_kind: 'TEMP_ONE_DAY',
+              pass_category: 'TEMP_POOL',
+              card_version: 1,
+              visitor_name: null,
+              return_required: true
+            };
+            outcome = 'BLOCKED_UNAVAILABLE';
+            reasonMessage = `Unassigned Temp ID ${poolRow.pool_code} — Guard must scan & link it at the Entry Gate first.`;
+          } else {
+            return {
+              duplicateReplay: false,
+              needsAllocation: true,
+              poolCard: { id: poolRow.id, pool_code: poolRow.pool_code, status: poolRow.status },
+              event: {
+                id: poolRow.id,
+                tenant_id: input.tenantId,
+                institution_id: input.institutionId,
+                unique_id: poolRow.pool_code,
+                scan_mode: input.scanMode,
+                gate_name: gateName,
+                outcome: 'NEEDS_ALLOCATION',
+                is_allowed: false,
+                display_color: '#0284C7',
+                reason_message: `Temp ID ${poolRow.pool_code} is unassigned — complete the Entry Gate form to issue & mark Present.`,
+                scan_date: localDate,
+                device_scanned_at: deviceScannedAt.toISOString(),
+                meta: { needsAllocation: true, pool_code: poolRow.pool_code }
+              },
+              person: null,
+              card: null,
+              alertCreated: null
+            };
+          }
+        } else {
+          poolRowId = poolRow.id;
+          meta.pool_id = poolRow.id;
+          meta.allocated_by_role = poolRow.allocated_by_role ?? null;
+          cardRow = {
+            id: null,
+            unique_id: poolRow.pool_code,
+            card_kind: 'TEMP_ONE_DAY',
+            pass_category: 'TEMP_POOL',
+            card_version: 1,
+            visitor_name: poolRow.assigned_name,
+            visitor_purpose: poolRow.assigned_srn ? `Pooled Temp Pass (${poolRow.assigned_srn})` : 'Pooled Temp Pass',
+            status: poolRow.status,
+            return_required: true,
+            is_returned: false,
+            expires_at: poolRow.expires_at,
+            max_scans: 2,
+            valid_from: poolRow.allocated_at,
+            p_id: poolRow.p_id,
+            p_full_name: poolRow.p_full_name || poolRow.assigned_name,
+            p_person_type: poolRow.p_person_type || 'STUDENT',
+            p_class_name: poolRow.p_class_name,
+            p_section: poolRow.p_section,
+            p_photo_url: poolRow.p_photo_url,
+            p_unique_id: poolRow.p_unique_id || poolRow.assigned_srn
+          };
+          signatureVerified = true;
+        }
+      }
+    }
+
+    if (signatureVerified && cardRow) {
         if (cardRow.p_id) {
           personRow = {
             id: cardRow.p_id,
@@ -253,9 +367,11 @@ export async function processScanEvent(
         if (cardRow.status === 'AVAILABLE') {
           outcome = 'BLOCKED_UNAVAILABLE';
           reasonMessage = `Reusable badge ${cardRow.unique_id} is currently returned/AVAILABLE. Check it out at the Visitor Desk first.`;
-        } else if (cardRow.status === 'REPLACED') {
+        } else if (cardRow.status === 'REPLACED' || cardRow.status === 'DISABLED') {
           outcome = 'BLOCKED_REVOKED';
-          reasonMessage = `Old card replaced by a newer version. Use the latest card.`;
+          reasonMessage = cardRow.status === 'DISABLED'
+            ? `Temp pass ${cardRow.unique_id} is disabled.`
+            : `Old card replaced by a newer version. Use the latest card.`;
         } else if (cardRow.status === 'REVOKED' || cardRow.is_returned) {
           outcome = 'BLOCKED_REVOKED';
           reasonMessage = cardRow.is_returned
@@ -273,13 +389,15 @@ export async function processScanEvent(
           //    - Repeat scans 1–3 within day -> INFO ("Valid - Already Scanned"), no WARN alert, no block, no double-count
           //    - Scan 4+ (>3 scans) -> Temp block (15–30m configurable), WARN alert escalated to Principal (REPORTED_TO_PRINCIPAL)
           const cooldownMins = Math.min(30, Math.max(15, Number(secRules.repeat_scan_cooldown_minutes ?? 15)));
+          const blockCol = poolRowId ? 'temp_pool_id' : 'id_card_id';
+          const blockKeyId = poolRowId ?? cardRow.id;
           const activeBlockRes = await client.query(
             `SELECT * FROM qr_scan_blocks
-             WHERE tenant_id=$1 AND institution_id=$2 AND id_card_id=$3
+             WHERE tenant_id=$1 AND institution_id=$2 AND ${blockCol}=$3
                AND gate_name=$4 AND scan_mode=$5
                AND unblocked_at IS NULL AND block_until > now()
              ORDER BY block_until DESC LIMIT 1`,
-            [input.tenantId, input.institutionId, cardRow.id, gateName, input.scanMode]
+            [input.tenantId, input.institutionId, blockKeyId, gateName, input.scanMode]
           );
           if (activeBlockRes.rowCount && !input.overrideReason) {
             const blk = activeBlockRes.rows[0];
@@ -328,15 +446,15 @@ export async function processScanEvent(
             `SELECT id, device_scanned_at, gate_name
              FROM scan_events
              WHERE tenant_id=$1
-               AND (id_card_id=$2 ${personRow ? 'OR person_id=$5' : ''})
+               AND (${blockCol}=$2 ${personRow ? 'OR person_id=$5' : ''})
                AND scan_mode=$3
                AND scan_date=$4
                AND is_allowed=TRUE
              ORDER BY device_scanned_at ASC
              LIMIT 1`,
             personRow
-              ? [input.tenantId, cardRow.id, input.scanMode, localDate, personRow.id]
-              : [input.tenantId, cardRow.id, input.scanMode, localDate]
+              ? [input.tenantId, blockKeyId, input.scanMode, localDate, personRow.id]
+              : [input.tenantId, blockKeyId, input.scanMode, localDate]
           );
           if (dupTodayRes.rowCount && !input.overrideReason) {
             const firstScan = dupTodayRes.rows[0];
@@ -351,12 +469,12 @@ export async function processScanEvent(
             // Track total scan count today for this card+gate+mode
             const existingBlk = await client.query(
               `SELECT * FROM qr_scan_blocks
-               WHERE tenant_id=$1 AND institution_id=$2 AND id_card_id=$3
+               WHERE tenant_id=$1 AND institution_id=$2 AND ${blockCol}=$3
                  AND gate_name=$4 AND scan_mode=$5
                  AND created_at::date = $6::date
                  AND unblocked_at IS NULL
                ORDER BY created_at DESC LIMIT 1`,
-              [input.tenantId, input.institutionId, cardRow.id, gateName, input.scanMode, localDate]
+              [input.tenantId, input.institutionId, blockKeyId, gateName, input.scanMode, localDate]
             );
 
             let scanCount = 2; // first valid scan = 1, first repeat = 2
@@ -377,10 +495,10 @@ export async function processScanEvent(
               blockRow = upd.rows[0];
             } else {
               const ins = await client.query(
-                `INSERT INTO qr_scan_blocks (tenant_id, institution_id, id_card_id, person_id, person_label, gate_name, scan_mode, scan_count, report_status)
-                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'NONE')
+                `INSERT INTO qr_scan_blocks (tenant_id, institution_id, id_card_id, temp_pool_id, person_id, person_label, gate_name, scan_mode, scan_count, report_status)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'NONE')
                  RETURNING *`,
-                [input.tenantId, input.institutionId, cardRow.id, personRow?.id ?? null, personLabel, gateName, input.scanMode, scanCount]
+                [input.tenantId, input.institutionId, poolRowId ? null : cardRow.id, poolRowId, personRow?.id ?? null, personLabel, gateName, input.scanMode, scanCount]
               );
               blockRow = ins.rows[0];
             }
@@ -508,14 +626,14 @@ export async function processScanEvent(
 
             // 7. Temp Pass Max Gate Scans check — STRICTLY GATE_ENTRY / GATE_EXIT ONLY!
             let blockedByMaxScans = false;
-            if (!blockedByCalendar && isGateMode && cardRow.card_kind === 'TEMP_ONE_DAY' && cardRow.max_scans) {
+            if (!blockedByCalendar && isGateMode && cardRow.card_kind === 'TEMP_ONE_DAY' && cardRow.max_scans && cardRow.valid_from) {
               const usedRes = await client.query<{ cnt: number }>(
                 `SELECT count(*)::int AS cnt FROM scan_events
-                 WHERE tenant_id=$1 AND id_card_id=$2
+                 WHERE tenant_id=$1 AND ${blockCol}=$2
                    AND scan_mode IN ('GATE_ENTRY', 'GATE_EXIT')
                    AND is_allowed = TRUE
                    AND device_scanned_at >= $3::timestamptz`,
-                [input.tenantId, cardRow.id, cardRow.valid_from]
+                [input.tenantId, blockKeyId, cardRow.valid_from]
               );
               const used = usedRes.rows[0].cnt;
               meta.gate_scans_used = used;
@@ -614,20 +732,22 @@ export async function processScanEvent(
 
                 // Real-time sync back to Module 2 Temp Pass Hub!
                 if (isAllowed && cardRow.card_kind === 'TEMP_ONE_DAY' && cardRow.return_required !== false && !cardRow.is_returned) {
-                  await client.query(
-                    `UPDATE id_cards
-                     SET exit_scanned_at = COALESCE(exit_scanned_at, $1),
-                         exit_scan_gate = COALESCE(exit_scan_gate, $2)
-                     WHERE id=$3 AND tenant_id=$4`,
-                    [deviceScannedAt.toISOString(), gateName, cardRow.id, input.tenantId]
-                  );
+                  if (!poolRowId && cardRow.id) {
+                    await client.query(
+                      `UPDATE id_cards
+                       SET exit_scanned_at = COALESCE(exit_scanned_at, $1),
+                           exit_scan_gate = COALESCE(exit_scan_gate, $2)
+                       WHERE id=$3 AND tenant_id=$4`,
+                      [deviceScannedAt.toISOString(), gateName, cardRow.id, input.tenantId]
+                    );
+                  }
                   meta.temp_pass_exit_flagged = true;
                   reasonMessage = `Exit recorded — Reminder: collect physical pass ${cardRow.unique_id} back!`;
                   void publishEvent(CHANNELS.TEMP_PASS_UPDATED, {
                     tenantId: input.tenantId,
                     institutionId: input.institutionId,
                     action: 'temp_pass_exit_scanned',
-                    passId: cardRow.id
+                    passId: poolRowId || cardRow.id
                   });
                   alertCreated = await createAlert(client, {
                     tenantId: input.tenantId,
@@ -636,8 +756,8 @@ export async function processScanEvent(
                     severity: 'WARN',
                     title: 'Exited — Temp Pass Not Returned',
                     message: `${personRow?.full_name || cardRow.visitor_name || cardRow.unique_id} exited at ${gateName} without returning pass ${cardRow.unique_id}.`,
-                    entityType: 'id_cards',
-                    entityId: cardRow.id
+                    entityType: poolRowId ? 'temp_id_pool' : 'id_cards',
+                    entityId: poolRowId || cardRow.id
                   });
                 }
               } else {
@@ -682,7 +802,6 @@ export async function processScanEvent(
             }
           }
         }
-      }
     }
   }
 
@@ -710,12 +829,14 @@ export async function processScanEvent(
   // Deduplicate repeated BLOCKED scans for the exact same card + mode + outcome today
   // so holding a card in front of the webcam never creates 7 duplicate rows!
   if (!isAllowed && !input.overrideReason && cardRow && !syncExceptionFlag) {
+    const dupCol = poolRowId ? 'temp_pool_id' : 'id_card_id';
+    const dupKey = poolRowId ?? cardRow.id;
     const dupBlocked = await client.query(
       `SELECT * FROM scan_events
-       WHERE tenant_id=$1 AND institution_id=$2 AND id_card_id=$3
+       WHERE tenant_id=$1 AND institution_id=$2 AND ${dupCol}=$3
          AND scan_mode=$4 AND scan_date=$5 AND outcome=$6 AND is_allowed=FALSE
        ORDER BY device_scanned_at DESC LIMIT 1`,
-      [input.tenantId, input.institutionId, cardRow.id, input.scanMode, localDate, outcome]
+      [input.tenantId, input.institutionId, dupKey, input.scanMode, localDate, outcome]
     );
     if (dupBlocked.rowCount) {
       return {
@@ -727,7 +848,7 @@ export async function processScanEvent(
         },
         person: personRow,
         card: {
-          id: cardRow.id,
+          id: poolRowId || cardRow.id,
           unique_id: cardRow.unique_id,
           card_kind: cardRow.card_kind,
           pass_category: cardRow.pass_category,
@@ -746,20 +867,21 @@ export async function processScanEvent(
 
   const ins = await client.query(
     `INSERT INTO scan_events (
-       tenant_id, institution_id, client_event_id, person_id, id_card_id, device_id, sync_batch_id,
+       tenant_id, institution_id, client_event_id, person_id, id_card_id, temp_pool_id, device_id, sync_batch_id,
        unique_id, card_kind, pass_category, scan_mode, gate_name, outcome, is_allowed,
        display_color, reason_message, override_reason, scan_date, is_offline_sync,
        device_scanned_at, server_received_at, clock_skew_seconds,
        sync_exception_flag, sync_exception_reason, scanned_by, scanned_by_name, meta
      ) VALUES (
-       $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,now(),$21,$22,$23,$24,$25,$26::jsonb
+       $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,now(),$22,$23,$24,$25,$26,$27::jsonb
      ) RETURNING *`,
     [
       input.tenantId,
       input.institutionId,
       clientEventId,
       personRow?.id ?? null,
-      cardRow?.id ?? null,
+      poolRowId ? null : (cardRow?.id ?? null),
+      poolRowId,
       input.deviceId ?? null,
       input.syncBatchId ?? null,
       cardRow?.unique_id ?? parsedQr?.uniqueId ?? null,

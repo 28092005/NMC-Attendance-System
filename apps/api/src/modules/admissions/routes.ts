@@ -143,12 +143,20 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
         return list.includes('ADMISSION_FORM');
       });
       return {
-        config: raw ?? {
-          columns: DEFAULT_ADMISSION_COLS,
-          required_columns: DEFAULT_REQUIRED_COLS,
-          field_labels: STANDARD_LABELS,
-          include_sample_row: true
-        },
+        config: raw
+          ? {
+              ...raw,
+              student_id_prefix: raw.student_id_prefix || 'SRN2026',
+              staff_id_prefix: raw.staff_id_prefix || 'EMP2026'
+            }
+          : {
+              columns: DEFAULT_ADMISSION_COLS,
+              required_columns: DEFAULT_REQUIRED_COLS,
+              field_labels: STANDARD_LABELS,
+              include_sample_row: true,
+              student_id_prefix: 'SRN2026',
+              staff_id_prefix: 'EMP2026'
+            },
         customFields: admissionCustomFields,
         classTeachers: teacherRes.rows
       };
@@ -166,17 +174,20 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
           columns: z.array(z.string().min(1)).min(1),
           required_columns: z.array(z.string()).default(['unique_id', 'full_name']),
           field_labels: z.record(z.string()).default({}),
-          include_sample_row: z.boolean().default(true)
+          include_sample_row: z.boolean().default(true),
+          student_id_prefix: z.string().trim().min(1).max(20).optional().default('SRN2026'),
+          staff_id_prefix: z.string().trim().min(1).max(20).optional().default('EMP2026')
         })
         .parse(req.body);
       const u = req.authUser!;
       return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
         const res = await client.query(
-          `INSERT INTO admission_form_configs (tenant_id, institution_id, columns, required_columns, field_labels, include_sample_row, updated_by, updated_at)
-           VALUES ($1,$2,$3::jsonb,$4::jsonb,$5::jsonb,$6,$7,now())
+          `INSERT INTO admission_form_configs (tenant_id, institution_id, columns, required_columns, field_labels, include_sample_row, student_id_prefix, staff_id_prefix, updated_by, updated_at)
+           VALUES ($1,$2,$3::jsonb,$4::jsonb,$5::jsonb,$6,$7,$8,$9,now())
            ON CONFLICT (tenant_id, institution_id)
            DO UPDATE SET columns=EXCLUDED.columns, required_columns=EXCLUDED.required_columns,
              field_labels=EXCLUDED.field_labels, include_sample_row=EXCLUDED.include_sample_row,
+             student_id_prefix=EXCLUDED.student_id_prefix, staff_id_prefix=EXCLUDED.staff_id_prefix,
              updated_by=EXCLUDED.updated_by, updated_at=now()
            RETURNING *`,
           [
@@ -186,6 +197,8 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
             JSON.stringify(body.required_columns),
             JSON.stringify(body.field_labels),
             body.include_sample_row,
+            body.student_id_prefix.toUpperCase(),
+            body.staff_id_prefix.toUpperCase(),
             u.id
           ]
         );
@@ -194,11 +207,12 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
     }
   );
 
-  // List admitted students with filters (name / SRN / roll_no / grade / division) + auto-assigned Class Teacher
+  // List admitted students/staff with filters + auto-generated unique SRN suffixes & Student Roll No
   app.get('/api/v1/admissions/students', { preHandler: [authenticate] }, async (req) => {
     const q = z
       .object({
         institutionId: z.string().uuid(),
+        personType: z.enum(['STUDENT', 'STAFF', 'ALL']).optional().default('STUDENT'),
         search: z.string().optional(),
         className: z.string().optional(),
         section: z.string().optional()
@@ -207,7 +221,11 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
     const u = req.authUser!;
     return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
       const params: unknown[] = [u.tenantId, q.institutionId];
-      const conds = [`p.tenant_id = $1`, `p.institution_id = $2`, `p.person_type = 'STUDENT'`, `p.is_active = TRUE`];
+      const conds = [`p.tenant_id = $1`, `p.institution_id = $2`, `p.is_active = TRUE`];
+      if (q.personType !== 'ALL') {
+        params.push(q.personType);
+        conds.push(`p.person_type = $${params.length}`);
+      }
       if (q.search?.trim()) {
         params.push(`%${q.search.trim().toLowerCase()}%`);
         conds.push(`(lower(p.full_name) LIKE $${params.length} OR lower(p.unique_id) LIKE $${params.length} OR lower(COALESCE(p.roll_no, '')) LIKE $${params.length})`);
@@ -220,40 +238,82 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
         params.push(q.section.trim().toLowerCase());
         conds.push(`lower(COALESCE(p.section, '')) = $${params.length}`);
       }
-      const res = await client.query(
-        `SELECT p.*,
-                u.full_name AS assigned_teacher_name
-         FROM people p
-         LEFT JOIN users u ON u.id = p.assigned_teacher_id
-         WHERE ${conds.join(' AND ')}
-         ORDER BY p.class_name ASC NULLS LAST, p.section ASC NULLS LAST, p.roll_no ASC NULLS LAST, p.full_name ASC
-         LIMIT 500`,
-        params
-      );
-      const classesRes = await client.query<{ class_name: string; section: string }>(
-        `SELECT DISTINCT COALESCE(class_name, '') AS class_name, COALESCE(section, '') AS section
-         FROM people WHERE tenant_id = $1 AND institution_id = $2 AND person_type = 'STUDENT' AND is_active = TRUE
-         ORDER BY class_name, section`,
-        [u.tenantId, q.institutionId]
-      );
+      const [res, classesRes, cfgRes, allIdsRes] = await Promise.all([
+        client.query(
+          `SELECT p.*,
+                  u.full_name AS assigned_teacher_name
+           FROM people p
+           LEFT JOIN users u ON u.id = p.assigned_teacher_id
+           WHERE ${conds.join(' AND ')}
+           ORDER BY p.class_name ASC NULLS LAST, p.section ASC NULLS LAST, p.roll_no ASC NULLS LAST, p.full_name ASC
+           LIMIT 500`,
+          params
+        ),
+        client.query<{ class_name: string; section: string }>(
+          `SELECT DISTINCT COALESCE(class_name, '') AS class_name, COALESCE(section, '') AS section
+           FROM people WHERE tenant_id = $1 AND institution_id = $2 AND person_type = 'STUDENT' AND is_active = TRUE
+           ORDER BY class_name, section`,
+          [u.tenantId, q.institutionId]
+        ),
+        client.query<{ student_id_prefix: string; staff_id_prefix: string }>(
+          `SELECT COALESCE(student_id_prefix, 'SRN2026') AS student_id_prefix,
+                  COALESCE(staff_id_prefix, 'EMP2026') AS staff_id_prefix
+           FROM admission_form_configs WHERE tenant_id = $1 AND institution_id = $2 LIMIT 1`,
+          [u.tenantId, q.institutionId]
+        ),
+        client.query<{ person_type: string; unique_id: string }>(
+          `SELECT person_type, unique_id FROM people WHERE tenant_id = $1 AND institution_id = $2`,
+          [u.tenantId, q.institutionId]
+        )
+      ]);
+
+      const studentPrefix = (cfgRes.rows[0]?.student_id_prefix || 'SRN2026').toUpperCase();
+      const staffPrefix = (cfgRes.rows[0]?.staff_id_prefix || 'EMP2026').toUpperCase();
+
+      const nextSuffixFor = (prefix: string, rows: string[], startNum: number) => {
+        let maxN = startNum - 1;
+        const used = new Set(rows.map((r) => r.toUpperCase()));
+        for (const id of used) {
+          if (id.startsWith(prefix)) {
+            const tail = id.slice(prefix.length);
+            if (/^\d+$/.test(tail)) {
+              const n = Number(tail);
+              if (n > maxN && n < 900000) maxN = n;
+            }
+          }
+        }
+        let candidate = maxN + 1;
+        while (used.has(`${prefix}${String(candidate).padStart(3, '0')}`)) candidate++;
+        return String(candidate).padStart(3, '0');
+      };
+
+      const studentIds = allIdsRes.rows.filter((r) => r.person_type === 'STUDENT').map((r) => r.unique_id);
+      const staffIds = allIdsRes.rows.filter((r) => r.person_type === 'STAFF').map((r) => r.unique_id);
+
       return {
         items: res.rows,
         grades: Array.from(new Set(classesRes.rows.map((r) => r.class_name).filter(Boolean))),
         divisions: Array.from(new Set(classesRes.rows.map((r) => r.section).filter(Boolean))),
-        nextRollNo: String(res.rows.length + 1).padStart(2, '0')
+        nextRollNo: String(res.rows.filter((r) => r.person_type === 'STUDENT').length + 1).padStart(2, '0'),
+        studentPrefix,
+        staffPrefix,
+        nextStudentSuffix: nextSuffixFor(studentPrefix, studentIds, 101),
+        nextStaffSuffix: nextSuffixFor(staffPrefix, staffIds, 101)
       };
     });
   });
 
-  // Manual student admission -> auto-assigns existing Class Teacher for grade + division
+  // Manual Student OR Staff admission -> strict unique ID/SRN (no overwrite!), prefix enforcement, & auto-locked Student Roll No (none for Staff!)
   app.post('/api/v1/admissions/students', { preHandler: [authenticate] }, async (req, reply) => {
     const body = z
       .object({
         institution_id: z.string().uuid(),
-        unique_id: z.string().trim().min(2).max(60),
+        person_type: z.enum(['STUDENT', 'STAFF']).optional().default('STUDENT'),
+        id_suffix: z.string().trim().max(40).optional().nullable(),
+        unique_id: z.string().trim().min(2).max(60).optional().nullable(),
         roll_no: z.string().trim().max(30).optional().nullable(),
         full_name: z.string().trim().min(2).max(120),
-        class_name: z.string().trim().min(1).max(40),
+        class_name: z.string().trim().max(40).optional().default(''),
         section: z.string().trim().max(20).optional().default(''),
         date_of_birth: z.string().optional().nullable(),
         gender: z.enum(['MALE', 'FEMALE', 'OTHER']).optional().nullable(),
@@ -278,36 +338,81 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
       return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing admission permission.' });
     }
 
+    const isStaff = body.person_type === 'STAFF';
+    if (!isStaff && !body.class_name?.trim()) {
+      return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Grade / Class is required for student admission.' });
+    }
+
     const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
-      const teacher = await findClassTeacherFor(client, u.tenantId!, body.institution_id, body.class_name, body.section || null);
+      const cfgRes = await client.query<{ student_id_prefix: string; staff_id_prefix: string }>(
+        `SELECT COALESCE(student_id_prefix, 'SRN2026') AS student_id_prefix,
+                COALESCE(staff_id_prefix, 'EMP2026') AS staff_id_prefix
+         FROM admission_form_configs WHERE tenant_id = $1 AND institution_id = $2 LIMIT 1`,
+        [u.tenantId, body.institution_id]
+      );
+      const activePrefix = isStaff
+        ? (cfgRes.rows[0]?.staff_id_prefix || 'EMP2026').toUpperCase()
+        : (cfgRes.rows[0]?.student_id_prefix || 'SRN2026').toUpperCase();
+
+      let fullUniqueId = '';
+      if (body.id_suffix && body.id_suffix.trim()) {
+        const cleanSuffix = body.id_suffix.trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+        if (!cleanSuffix) {
+          throw Object.assign(new Error(`Enter the remaining ID number after prefix "${activePrefix}".`), { statusCode: 400 });
+        }
+        fullUniqueId = cleanSuffix.startsWith(activePrefix) ? cleanSuffix : `${activePrefix}${cleanSuffix}`;
+      } else if (body.unique_id && body.unique_id.trim()) {
+        fullUniqueId = body.unique_id.trim().toUpperCase();
+      } else {
+        throw Object.assign(
+          new Error(`Enter the remaining ${isStaff ? 'Staff ID' : 'SRN'} number after "${activePrefix}".`),
+          { statusCode: 400 }
+        );
+      }
+
+      // Strict global uniqueness check on SRN / Staff ID within institution (never overwrite!)
+      const dupId = await client.query<{ full_name: string; person_type: string }>(
+        `SELECT full_name, person_type FROM people
+         WHERE tenant_id = $1 AND institution_id = $2 AND lower(unique_id) = lower($3) LIMIT 1`,
+        [u.tenantId, body.institution_id, fullUniqueId]
+      );
+      if (dupId.rowCount) {
+        throw Object.assign(
+          new Error(`${isStaff ? 'Staff ID' : 'SRN'} "${fullUniqueId}" is already assigned to ${dupId.rows[0].full_name}. IDs cannot repeat.`),
+          { statusCode: 409 }
+        );
+      }
+
+      const teacher = !isStaff
+        ? await findClassTeacherFor(client, u.tenantId!, body.institution_id, body.class_name, body.section || null)
+        : null;
       const dob = body.date_of_birth && /^\d{4}-\d{2}-\d{2}$/.test(body.date_of_birth) ? body.date_of_birth : null;
 
-      // Roll number uniqueness check (or auto-generate next unique Roll No per org/class)
-      let rollNo = (body.roll_no ?? '').trim();
-      if (rollNo) {
-        const dupRoll = await client.query(
-          `SELECT unique_id, full_name FROM people
-           WHERE tenant_id = $1 AND institution_id = $2 AND person_type = 'STUDENT' AND is_active = TRUE
-             AND lower(COALESCE(class_name,'')) = lower($3)
-             AND lower(COALESCE(section,'')) = lower($4)
-             AND lower(COALESCE(roll_no,'')) = lower($5)
-             AND upper(unique_id) <> upper($6) LIMIT 1`,
-          [u.tenantId, body.institution_id, body.class_name, body.section || '', rollNo, body.unique_id]
-        );
-        if (dupRoll.rowCount) {
-          throw Object.assign(
-            new Error(`Roll No "${rollNo}" is already used by ${dupRoll.rows[0].full_name} (${dupRoll.rows[0].unique_id}) in ${body.class_name}${body.section ? `-${body.section}` : ''}.`),
-            { statusCode: 409 }
-          );
-        }
-      } else {
+      // Staff NEVER receive a Roll No; Students ALWAYS get a strict server-generated unique sequential Roll No!
+      let rollNo: string | null = null;
+      if (!isStaff) {
         const cntRes = await client.query<{ next_num: number }>(
           `SELECT COALESCE(MAX(NULLIF(regexp_replace(roll_no, '\\D', '', 'g'), '')::int), 0) + 1 AS next_num
-           FROM people WHERE tenant_id = $1 AND institution_id = $2 AND person_type = 'STUDENT'
+           FROM people WHERE tenant_id = $1 AND institution_id = $2 AND person_type = 'STUDENT' AND is_active = TRUE
              AND lower(COALESCE(class_name,'')) = lower($3) AND lower(COALESCE(section,'')) = lower($4)`,
           [u.tenantId, body.institution_id, body.class_name, body.section || '']
         );
-        rollNo = String(cntRes.rows[0].next_num).padStart(2, '0');
+        let nextN = Number(cntRes.rows[0].next_num || 1);
+        // Loop until strictly unused in class+section
+        while (true) {
+          const candidate = String(nextN).padStart(2, '0');
+          const chk = await client.query(
+            `SELECT 1 FROM people WHERE tenant_id = $1 AND institution_id = $2 AND person_type = 'STUDENT' AND is_active = TRUE
+               AND lower(COALESCE(class_name,'')) = lower($3) AND lower(COALESCE(section,'')) = lower($4)
+               AND lower(COALESCE(roll_no,'')) = lower($5) LIMIT 1`,
+            [u.tenantId, body.institution_id, body.class_name, body.section || '', candidate]
+          );
+          if (!chk.rowCount) {
+            rollNo = candidate;
+            break;
+          }
+          nextN++;
+        }
       }
 
       const pRes = await client.query(
@@ -316,35 +421,23 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
            class_name, section, gender, date_of_birth, blood_group, phone,
            guardian_name, guardian_phone, photo_url, custom_data,
            assigned_teacher_id, admission_date, admission_status, created_by
-         ) VALUES ($1,$2,$3,$4,'STUDENT',$5,$6,$7,$8,$9::date,$10,$11,$12,$13,$14,$15::jsonb,$16,CURRENT_DATE,'ACTIVE',$17)
-         ON CONFLICT (tenant_id, institution_id, unique_id)
-         DO UPDATE SET
-           roll_no=EXCLUDED.roll_no, full_name=EXCLUDED.full_name, class_name=EXCLUDED.class_name,
-           section=EXCLUDED.section, gender=COALESCE(EXCLUDED.gender, people.gender),
-           date_of_birth=COALESCE(EXCLUDED.date_of_birth, people.date_of_birth),
-           blood_group=COALESCE(EXCLUDED.blood_group, people.blood_group),
-           phone=COALESCE(EXCLUDED.phone, people.phone),
-           guardian_name=COALESCE(EXCLUDED.guardian_name, people.guardian_name),
-           guardian_phone=COALESCE(EXCLUDED.guardian_phone, people.guardian_phone),
-           photo_url=COALESCE(EXCLUDED.photo_url, people.photo_url),
-           custom_data=people.custom_data || EXCLUDED.custom_data,
-           assigned_teacher_id=COALESCE(EXCLUDED.assigned_teacher_id, people.assigned_teacher_id),
-           is_active=TRUE, updated_at=now()
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::date,$11,$12,$13,$14,$15,$16::jsonb,$17,CURRENT_DATE,'ACTIVE',$18)
          RETURNING *`,
         [
           u.tenantId,
           body.institution_id,
-          body.unique_id.toUpperCase(),
-          rollNo || null,
+          fullUniqueId,
+          rollNo,
+          body.person_type,
           body.full_name,
-          body.class_name,
+          body.class_name || null,
           body.section || null,
           body.gender ?? null,
           dob,
           body.blood_group ?? null,
           body.phone ?? null,
-          body.guardian_name ?? null,
-          body.guardian_phone ?? null,
+          isStaff ? null : (body.guardian_name ?? null),
+          isStaff ? null : (body.guardian_phone ?? null),
           body.photo_url ?? null,
           JSON.stringify(body.custom_data ?? {}),
           teacher?.id ?? null,
@@ -352,11 +445,11 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
         ]
       );
       const student = pRes.rows[0];
-      // Ensure wallet row + permanent QR card exist for newly admitted student
+      // Ensure wallet row + permanent QR card exist for newly admitted person
       await client.query(
         `INSERT INTO wallets (tenant_id, institution_id, person_id, holder_type, status)
-         VALUES ($1,$2,$3,'STUDENT','active') ON CONFLICT (tenant_id, person_id) DO NOTHING`,
-        [u.tenantId, body.institution_id, student.id]
+         VALUES ($1,$2,$3,$4,'active') ON CONFLICT (tenant_id, person_id) DO NOTHING`,
+        [u.tenantId, body.institution_id, student.id, isStaff ? 'STAFF' : 'STUDENT']
       );
       const cardExists = await client.query(
         `SELECT id FROM id_cards WHERE tenant_id = $1 AND person_id = $2 AND card_kind = 'PERMANENT' AND status = 'ACTIVE' LIMIT 1`,
@@ -393,10 +486,10 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
         actorType: 'USER',
         actorId: u.id,
         actorLabel: u.name,
-        action: 'STUDENT_ADMITTED',
+        action: isStaff ? 'STAFF_ADMITTED' : 'STUDENT_ADMITTED',
         entityType: 'people',
         entityId: student.id,
-        newValue: { unique_id: student.unique_id, class: student.class_name, section: student.section, assigned_teacher: teacher?.full_name ?? null },
+        newValue: { person_type: body.person_type, unique_id: student.unique_id, roll_no: rollNo, class: student.class_name, section: student.section, assigned_teacher: teacher?.full_name ?? null },
         ipAddress: req.ip
       });
       return { student: { ...student, assigned_teacher_name: teacher?.full_name ?? null } };

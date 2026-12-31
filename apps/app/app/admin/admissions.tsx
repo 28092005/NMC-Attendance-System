@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { normalizeClassKey } from '@campus/shared';
 import { API_BASE_URL, apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
@@ -41,11 +41,16 @@ export default function StudentAdmissionsScreen() {
   const [extraClasses, setExtraClasses] = useState<string[]>([]);
   const [newClassInput, setNewClassInput] = useState('');
 
-  // Config state
+  // Config state (including Admin-configurable Student & Staff ID Prefix formats!)
   const [columns, setColumns] = useState<string[]>(['unique_id', 'roll_no', 'full_name', 'class_name', 'section', 'date_of_birth', 'gender', 'blood_group', 'guardian_name', 'guardian_phone', 'phone', 'photo_url']);
   const [requiredCols, setRequiredCols] = useState<string[]>(['unique_id', 'full_name', 'class_name', 'section']);
   const [includeSampleRow, setIncludeSampleRow] = useState(true);
+  const [studentPrefix, setStudentPrefix] = useState('SRN2026');
+  const [staffPrefix, setStaffPrefix] = useState('EMP2026');
   const [savingCfg, setSavingCfg] = useState(false);
+  const [personType, setPersonType] = useState<'STUDENT' | 'STAFF'>('STUDENT');
+  const [nextStudentSuffix, setNextStudentSuffix] = useState('101');
+  const [nextStaffSuffix, setNextStaffSuffix] = useState('101');
 
   // Inline + Add Field Builder state
   const [showAddField, setShowAddField] = useState(false);
@@ -63,6 +68,7 @@ export default function StudentAdmissionsScreen() {
   const [admDate, setAdmDate] = useState(getTodayISO);
   const [admTime, setAdmTime] = useState(getCurrentHHMM);
   const [form, setForm] = useState<Record<string, string>>({
+    id_suffix: '101',
     unique_id: '',
     roll_no: '01',
     full_name: '',
@@ -78,84 +84,143 @@ export default function StudentAdmissionsScreen() {
   });
   const [savingStudent, setSavingStudent] = useState(false);
 
-  // Camera capture state
+  // Separate in-page Camera Capture Modal (desktop webcam & phone front/back camera)
   const [camOpen, setCamOpen] = useState(false);
+  const [camSourceMode, setCamSourceMode] = useState<'desktop' | 'phone'>('desktop');
   const [camFacing, setCamFacing] = useState<'user' | 'environment'>('user');
+  const [camDeviceId, setCamDeviceId] = useState<string | null>(null);
+  const [camDevices, setCamDevices] = useState<Array<{ deviceId: string; label: string }>>([]);
+  const [camCapturedUrl, setCamCapturedUrl] = useState<string | null>(null);
   const [camStreamVer, setCamStreamVer] = useState(0);
   const [camNotice, setCamNotice] = useState<string | null>(null);
   const videoRef = useRef<any>(null);
   const canvasRef = useRef<any>(null);
   const streamRef = useRef<any>(null);
   const photoUploadRef = useRef<any>(null);
-  const camCaptureInputRef = useRef<any>(null);
 
   const isInsecureHttp =
     Platform.OS === 'web' &&
     typeof window !== 'undefined' &&
     window.isSecureContext === false;
 
-  const stopCam = useCallback(() => {
+  const stopCamTracks = useCallback(() => {
     if (streamRef.current) {
       for (const t of streamRef.current.getTracks?.() ?? []) t.stop();
       streamRef.current = null;
     }
-    setCamOpen(false);
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
   }, []);
 
-  useEffect(() => () => stopCam(), [stopCam]);
+  const closeCamModal = useCallback(() => {
+    stopCamTracks();
+    setCamCapturedUrl(null);
+    setCamOpen(false);
+  }, [stopCamTracks]);
 
-  // Attach active MediaStream reliably once <video> mounts (fixes black/blank preview!)
+  useEffect(() => () => stopCamTracks(), [stopCamTracks]);
+
+  // Attach active MediaStream reliably once <video> mounts inside modal
   useEffect(() => {
-    if (!camOpen || Platform.OS !== 'web' || !streamRef.current) return;
+    if (!camOpen || camCapturedUrl || Platform.OS !== 'web' || !streamRef.current) return;
     const v = videoRef.current;
     if (!v) return;
     v.srcObject = streamRef.current;
     void v.play?.().catch(() => {});
-  }, [camOpen, camStreamVer]);
+  }, [camOpen, camStreamVer, camCapturedUrl]);
 
-  const startPhotoCam = async (overrideFacing?: 'user' | 'environment') => {
+  const startPhotoCam = async (desiredFacing: 'user' | 'environment', sourceMode: 'desktop' | 'phone' = camSourceMode, explicitDeviceId?: string) => {
     setErr(null);
     setCamNotice(null);
-    const desired = overrideFacing ?? camFacing;
+    setCamCapturedUrl(null);
+    setCamSourceMode(sourceMode);
+    setCamFacing(desiredFacing);
+    setCamOpen(true);
+
     if (Platform.OS !== 'web' || typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      if (!isInsecureHttp) {
-        setCamNotice('Live camera is unavailable in this browser. Tap "Snap Photo (Phone Cam)" or "Upload Image".');
-      }
+      stopCamTracks();
+      setCamNotice(
+        isInsecureHttp
+          ? 'Camera stream requires HTTPS or http://localhost on browsers. Open on localhost / HTTPS to stream live camera, or tap "Upload Image" below.'
+          : 'Live camera API is unavailable in this browser. Tap "Upload Image" below.'
+      );
       return;
     }
+
+    stopCamTracks();
+
     try {
+      const videoConstraint: MediaTrackConstraints | boolean = explicitDeviceId
+        ? { deviceId: { exact: explicitDeviceId } }
+        : { facingMode: { ideal: desiredFacing } };
+
       let s: MediaStream;
       try {
-        s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: desired } }, audio: false });
+        s = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: false });
       } catch {
-        // Fallback for desktop/laptop webcams that reject facingMode constraints
-        s = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        // Fallback when facingMode exact/ideal is rejected on multi-cam or desktop webcams
+        try {
+          const allDevs = await navigator.mediaDevices.enumerateDevices?.();
+          const videoDevs = (allDevs ?? []).filter((d) => d.kind === 'videoinput');
+          if (videoDevs.length > 0) {
+            const pick =
+              desiredFacing === 'environment'
+                ? videoDevs.find((d) => /back|rear|environment/i.test(d.label)) ?? videoDevs[videoDevs.length - 1]
+                : videoDevs.find((d) => /front|user|integrated|webcam/i.test(d.label)) ?? videoDevs[0];
+            s = await navigator.mediaDevices.getUserMedia({ video: { deviceId: { exact: pick.deviceId } }, audio: false });
+          } else {
+            s = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+          }
+        } catch {
+          s = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        }
       }
-      if (streamRef.current) {
-        for (const t of streamRef.current.getTracks?.() ?? []) t.stop();
-      }
+
       streamRef.current = s;
-      setCamFacing(desired);
-      setCamOpen(true);
+      // Enumerate available cameras AFTER permission grant (for multi-camera Flip fallback)
+      if (navigator.mediaDevices.enumerateDevices) {
+        const list = await navigator.mediaDevices.enumerateDevices();
+        const vids = list
+          .filter((d) => d.kind === 'videoinput')
+          .map((d, i) => ({ deviceId: d.deviceId, label: d.label || `Camera ${i + 1}` }));
+        setCamDevices(vids);
+        const activeTrack = s.getVideoTracks?.()[0];
+        const devId = activeTrack?.getSettings?.()?.deviceId ?? null;
+        setCamDeviceId(devId);
+      }
       setCamStreamVer((n) => n + 1);
     } catch (e: any) {
+      stopCamTracks();
       setCamNotice(
         e?.name === 'NotAllowedError'
-          ? 'Camera permission blocked in browser. Click the camera/lock icon in the address bar → Allow Camera, OR tap "Snap Photo (Phone Cam)".'
+          ? 'Camera permission blocked. Click the lock/camera icon in your browser bar → Allow Camera, OR use "Upload Image" below.'
           : e?.name === 'NotFoundError'
-            ? 'No webcam detected on this device. Tap "Snap Photo (Phone Cam)" or "Upload Image".'
-            : `Could not start live camera (${e?.message || 'error'}). Tap "Snap Photo (Phone Cam)" or "Upload Image".`
+            ? 'No camera device detected. Please connect a camera or tap "Upload Image" below.'
+            : isInsecureHttp
+              ? 'Phone/browser camera requires HTTPS or http://localhost. Over HTTP Wi-Fi, tap "Upload Image" below or open via HTTPS/localhost.'
+              : `Could not start camera (${e?.message || 'error'}). Tap "Upload Image" below.`
       );
     }
   };
 
   const flipPhotoCam = () => {
-    const next: 'user' | 'environment' = camFacing === 'user' ? 'environment' : 'user';
-    setCamFacing(next);
-    if (camOpen) void startPhotoCam(next);
+    const nextFacing: 'user' | 'environment' = camFacing === 'user' ? 'environment' : 'user';
+    if (camDevices.length > 1 && camDeviceId) {
+      // Try finding labeled device for target facing, otherwise cycle to next videoinput device!
+      const labeledTarget = camDevices.find((d) =>
+        nextFacing === 'environment' ? /back|rear|environment/i.test(d.label) : /front|user|face/i.test(d.label)
+      );
+      const curIdx = camDevices.findIndex((d) => d.deviceId === camDeviceId);
+      const fallbackNext = camDevices[(curIdx + 1) % camDevices.length];
+      const chosen = labeledTarget && labeledTarget.deviceId !== camDeviceId ? labeledTarget : fallbackNext;
+      void startPhotoCam(nextFacing, camSourceMode, chosen?.deviceId);
+    } else {
+      void startPhotoCam(nextFacing, camSourceMode);
+    }
   };
 
-  const compressToDataUrl = (source: any, srcW: number, srcH: number): string => {
+  const compressToDataUrl = (source: any, srcW: number, srcH: number, mirrorHoriz = false): string => {
     const maxW = 360;
     const maxH = 420;
     const scale = Math.min(1, maxW / Math.max(1, srcW), maxH / Math.max(1, srcH));
@@ -168,7 +233,15 @@ export default function StudentAdmissionsScreen() {
     if (ctx) {
       ctx.fillStyle = '#FFFFFF';
       ctx.fillRect(0, 0, w, h);
-      ctx.drawImage(source, 0, 0, w, h);
+      if (mirrorHoriz) {
+        ctx.save();
+        ctx.translate(w, 0);
+        ctx.scale(-1, 1);
+        ctx.drawImage(source, 0, 0, w, h);
+        ctx.restore();
+      } else {
+        ctx.drawImage(source, 0, 0, w, h);
+      }
     }
     return out.toDataURL('image/jpeg', 0.82);
   };
@@ -177,14 +250,26 @@ export default function StudentAdmissionsScreen() {
     const v = videoRef.current;
     if (!v || Platform.OS !== 'web') return;
     if (!v.videoWidth || !v.videoHeight || (typeof v.readyState === 'number' && v.readyState < 2)) {
-      setCamNotice('Camera is still warming up — wait 1 second until you see yourself, then tap Capture Photo.');
+      setCamNotice('Camera is still warming up — wait 1 second until live video appears, then tap Capture.');
       return;
     }
-    const dataUrl = compressToDataUrl(v, v.videoWidth, v.videoHeight);
-    setForm((cur) => ({ ...cur, photo_url: dataUrl }));
+    // Mirror captured canvas ONLY when front camera ("user") is active; keep back camera unmirrored!
+    const dataUrl = compressToDataUrl(v, v.videoWidth, v.videoHeight, camFacing === 'user');
+    stopCamTracks();
+    setCamCapturedUrl(dataUrl);
     setCamNotice(null);
-    setToast('Student photo captured — live ID preview updated!');
-    stopCam();
+  };
+
+  const useCapturedPhoto = () => {
+    if (!camCapturedUrl) return;
+    setForm((cur) => ({ ...cur, photo_url: camCapturedUrl }));
+    setToast('Photo attached — Live ID Card Preview updated!');
+    closeCamModal();
+  };
+
+  const retakeCapturedPhoto = () => {
+    setCamCapturedUrl(null);
+    void startPhotoCam(camFacing, camSourceMode, camDeviceId ?? undefined);
   };
 
   const handlePhotoFile = (e: any) => {
@@ -234,7 +319,7 @@ export default function StudentAdmissionsScreen() {
     setLoading(true);
     setErr(null);
     try {
-      const qs = new URLSearchParams({ institutionId: activeInstitution.id });
+      const qs = new URLSearchParams({ institutionId: activeInstitution.id, personType: 'ALL' });
       if (searchQ.trim()) qs.set('search', searchQ.trim());
       if (gradeFilter !== 'ALL') qs.set('className', gradeFilter);
       if (divFilter !== 'ALL') qs.set('section', divFilter);
@@ -246,15 +331,21 @@ export default function StudentAdmissionsScreen() {
         if (Array.isArray(cfgRes.config.columns)) setColumns(cfgRes.config.columns);
         if (Array.isArray(cfgRes.config.required_columns)) setRequiredCols(cfgRes.config.required_columns);
         setIncludeSampleRow(cfgRes.config.include_sample_row !== false);
+        if (cfgRes.config.student_id_prefix) setStudentPrefix(cfgRes.config.student_id_prefix);
+        if (cfgRes.config.staff_id_prefix) setStaffPrefix(cfgRes.config.staff_id_prefix);
       }
       setCustomFields(cfgRes.customFields ?? []);
       setClassTeachers(cfgRes.classTeachers ?? []);
       setStudents(stRes.items ?? []);
       setGrades(stRes.grades ?? []);
       setDivisions(stRes.divisions ?? []);
-      if (stRes.nextRollNo && !form.roll_no) {
-        setForm((cur) => ({ ...cur, roll_no: stRes.nextRollNo }));
-      }
+      if (stRes.nextStudentSuffix) setNextStudentSuffix(stRes.nextStudentSuffix);
+      if (stRes.nextStaffSuffix) setNextStaffSuffix(stRes.nextStaffSuffix);
+      setForm((cur) => ({
+        ...cur,
+        id_suffix: cur.id_suffix || (personType === 'STAFF' ? stRes.nextStaffSuffix : stRes.nextStudentSuffix) || '101',
+        roll_no: stRes.nextRollNo || cur.roll_no || '01'
+      }));
     } catch (e: any) {
       setErr(e.message);
     } finally {
@@ -266,22 +357,44 @@ export default function StudentAdmissionsScreen() {
     void loadAll();
   }, [loadAll]);
 
-  // Auto-generate next unique Roll No whenever class/section changes
+  // Auto-generate next unique Roll No (locked / non-editable for Students) whenever Grade or Section changes
+  const computeAutoRoll = useCallback(
+    (gradeVal: string, secVal: string) => {
+      const classStudents = students.filter(
+        (s) =>
+          s.person_type === 'STUDENT' &&
+          String(s.class_name ?? '').toLowerCase() === gradeVal.trim().toLowerCase() &&
+          String(s.section ?? '').toLowerCase() === secVal.trim().toLowerCase()
+      );
+      const maxNum = classStudents.reduce((acc, s) => {
+        const n = Number(String(s.roll_no ?? '').replace(/\D/g, ''));
+        return Number.isFinite(n) && n > acc ? n : acc;
+      }, classStudents.length);
+      return String(maxNum + 1).padStart(2, '0');
+    },
+    [students]
+  );
+
+  const activePrefix = (personType === 'STAFF' ? staffPrefix : studentPrefix).toUpperCase();
+  const cleanIdSuffix = (form.id_suffix ?? '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
+  const composedUniqueId = cleanIdSuffix
+    ? cleanIdSuffix.startsWith(activePrefix)
+      ? cleanIdSuffix
+      : `${activePrefix}${cleanIdSuffix}`
+    : '';
+
+  const srnDuplicate = useMemo(() => {
+    if (!composedUniqueId) return null;
+    return students.find((s) => String(s.unique_id ?? '').toUpperCase() === composedUniqueId) ?? null;
+  }, [composedUniqueId, students]);
+
   const gradeOptions = useMemo(
     () => Array.from(new Set([...grades, ...extraClasses, 'VIII', 'IX', 'X', 'XI', 'XII'])).filter(Boolean).sort(),
     [grades, extraClasses]
   );
 
   const selectGradeAndAutoRoll = (nextGrade: string) => {
-    const classStudents = students.filter(
-      (s) => String(s.class_name ?? '').toLowerCase() === nextGrade.toLowerCase() &&
-        (!form.section || String(s.section ?? '').toLowerCase() === form.section.toLowerCase())
-    );
-    const maxNum = classStudents.reduce((acc, s) => {
-      const n = Number(String(s.roll_no ?? '').replace(/\D/g, ''));
-      return Number.isFinite(n) && n > acc ? n : acc;
-    }, classStudents.length);
-    const autoRoll = String(maxNum + 1).padStart(2, '0');
+    const autoRoll = computeAutoRoll(nextGrade, form.section ?? '');
     setForm((cur) => ({ ...cur, class_name: nextGrade, roll_no: autoRoll }));
   };
 
@@ -364,6 +477,10 @@ export default function StudentAdmissionsScreen() {
 
   const saveConfig = async () => {
     if (!activeInstitution) return;
+    if (!studentPrefix.trim() || !staffPrefix.trim()) {
+      setErr('Student ID Prefix and Staff ID Prefix cannot be empty.');
+      return;
+    }
     setSavingCfg(true);
     setErr(null);
     try {
@@ -372,10 +489,12 @@ export default function StudentAdmissionsScreen() {
         body: JSON.stringify({
           columns,
           required_columns: requiredCols,
-          include_sample_row: includeSampleRow
+          include_sample_row: includeSampleRow,
+          student_id_prefix: studentPrefix.trim().toUpperCase(),
+          staff_id_prefix: staffPrefix.trim().toUpperCase()
         })
       });
-      setToast('Admission form & Excel format saved!');
+      setToast('Admission form, ID prefixes & Excel format saved!');
     } catch (e: any) {
       setErr(e.message);
     } finally {
@@ -386,19 +505,28 @@ export default function StudentAdmissionsScreen() {
   const addStudent = async () => {
     if (!activeInstitution) return;
     setErr(null);
-    if (!form.unique_id?.trim() || !form.full_name?.trim() || !form.class_name?.trim()) {
-      setErr('Required (*): Enter SRN / ID, Student Name, and select a Grade / Class.');
+    const isStaff = personType === 'STAFF';
+    if (!cleanIdSuffix || !form.full_name?.trim()) {
+      setErr(`Required (*): Enter the remaining ${isStaff ? 'Staff ID' : 'SRN'} number after "${activePrefix}" and Full Name.`);
       return;
     }
-    if (form.guardian_phone?.trim() && form.guardian_phone.replace(/\D/g, '').length !== 10) {
+    if (!isStaff && !form.class_name?.trim()) {
+      setErr('Required (*): Select a Grade / Class for student admission.');
+      return;
+    }
+    if (srnDuplicate) {
+      setErr(`${isStaff ? 'Staff ID' : 'SRN'} "${composedUniqueId}" is already assigned to ${srnDuplicate.full_name}. IDs cannot repeat.`);
+      return;
+    }
+    if (!isStaff && form.guardian_phone?.trim() && form.guardian_phone.replace(/\D/g, '').length !== 10) {
       setErr('Parent / Guardian Phone must be exactly 10 digits (excluding +91).');
       return;
     }
     if (form.phone?.trim() && form.phone.replace(/\D/g, '').length !== 10) {
-      setErr('Student Phone must be exactly 10 digits (excluding +91).');
+      setErr(`${isStaff ? 'Staff' : 'Student'} Phone must be exactly 10 digits (excluding +91).`);
       return;
     }
-    if (rollDuplicate) {
+    if (!isStaff && rollDuplicate) {
       setErr(`Roll No "${form.roll_no}" is already assigned to ${rollDuplicate.full_name} in ${form.class_name}.`);
       return;
     }
@@ -412,29 +540,44 @@ export default function StudentAdmissionsScreen() {
         method: 'POST',
         body: JSON.stringify({
           institution_id: activeInstitution.id,
-          unique_id: form.unique_id.trim(),
-          roll_no: form.roll_no?.trim() || null,
+          person_type: personType,
+          id_suffix: cleanIdSuffix,
+          unique_id: composedUniqueId,
+          roll_no: isStaff ? null : (form.roll_no?.trim() || null),
           full_name: form.full_name.trim(),
-          class_name: form.class_name.trim(),
-          section: form.section?.trim() || '',
+          class_name: isStaff ? '' : form.class_name.trim(),
+          section: isStaff ? '' : (form.section?.trim() || ''),
           date_of_birth: form.date_of_birth?.trim() || null,
           gender: ['MALE', 'FEMALE', 'OTHER'].includes((form.gender || '').toUpperCase()) ? form.gender.toUpperCase() : null,
           blood_group: form.blood_group?.trim() || null,
-          guardian_name: form.guardian_name?.trim() || null,
-          guardian_phone: form.guardian_phone?.trim() || null,
+          guardian_name: isStaff ? null : (form.guardian_name?.trim() || null),
+          guardian_phone: isStaff ? null : (form.guardian_phone?.trim() || null),
           phone: form.phone?.trim() || null,
           photo_url: form.photo_url || null,
           custom_data: { ...customData, admission_date: admDate, admission_time: admTime }
         })
       });
       setForm({
-        unique_id: '', roll_no: String(students.length + 2).padStart(2, '0'), full_name: '', class_name: form.class_name,
-        section: form.section, date_of_birth: getTodayISO(), gender: '', blood_group: '', guardian_name: '', guardian_phone: '', phone: '', photo_url: ''
+        id_suffix: '',
+        unique_id: '',
+        roll_no: isStaff ? '' : String(students.length + 2).padStart(2, '0'),
+        full_name: '',
+        class_name: isStaff ? '' : form.class_name,
+        section: isStaff ? '' : form.section,
+        date_of_birth: getTodayISO(),
+        gender: '',
+        blood_group: '',
+        guardian_name: '',
+        guardian_phone: '',
+        phone: '',
+        photo_url: ''
       });
       setToast(
-        res.student.assigned_teacher_name
-          ? `Admitted ${res.student.full_name} → Auto-assigned to Class Teacher ${res.student.assigned_teacher_name}!`
-          : `Admitted ${res.student.full_name} successfully!`
+        isStaff
+          ? `Added Staff/Faculty ${res.student.full_name} (${res.student.unique_id})!`
+          : res.student.assigned_teacher_name
+            ? `Admitted ${res.student.full_name} (${res.student.unique_id}, Roll #${res.student.roll_no}) → Auto-assigned to Class Teacher ${res.student.assigned_teacher_name}!`
+            : `Admitted ${res.student.full_name} (${res.student.unique_id}, Roll #${res.student.roll_no}) successfully!`
       );
       await loadAll();
     } catch (e: any) {
@@ -525,7 +668,29 @@ export default function StudentAdmissionsScreen() {
         <View style={{ gap: 14 }}>
           <Card>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-              <Text style={[styles.secTitle, { marginBottom: 0 }]}>+ Admit Student Manually</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
+                <Text style={[styles.secTitle, { marginBottom: 0 }]}>
+                  {personType === 'STAFF' ? '+ Admit Staff / Faculty' : '+ Admit Student Manually'}
+                </Text>
+                <Pressable
+                  onPress={() => {
+                    setPersonType('STUDENT');
+                    setForm((c) => ({ ...c, id_suffix: nextStudentSuffix || '101' }));
+                  }}
+                  style={[styles.chip, personType === 'STUDENT' && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: personType === 'STUDENT' ? '#FFFFFF' : '#334155' }}>🎓 Student</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => {
+                    setPersonType('STAFF');
+                    setForm((c) => ({ ...c, id_suffix: nextStaffSuffix || '101', roll_no: '' }));
+                  }}
+                  style={[styles.chip, personType === 'STAFF' && { backgroundColor: '#0D9488', borderColor: '#0D9488' }]}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '800', color: personType === 'STAFF' ? '#FFFFFF' : '#334155' }}>👩‍🏫 Staff / Faculty</Text>
+                </Pressable>
+              </View>
               <Button label={showAddField ? 'Close Field Builder' : '+ Add Custom Field'} variant="outline" onPress={() => setShowAddField((v) => !v)} />
             </View>
 
@@ -559,69 +724,123 @@ export default function StudentAdmissionsScreen() {
               </View>
             </View>
 
-            {/* Grade / Class Dropdown + inline Add Class */}
-            <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#0F172A', marginBottom: 5 }}>
-              Grade / Class <Text style={{ color: '#DC2626' }}>*</Text>
-            </Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8, alignItems: 'center' }}>
-              {gradeOptions.map((g) => (
-                <Pressable key={g} onPress={() => selectGradeAndAutoRoll(g)} style={[styles.chip, form.class_name === g && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}>
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: form.class_name === g ? '#FFFFFF' : '#334155' }}>{g}</Text>
-                </Pressable>
-              ))}
-              <TextInput
-                value={newClassInput}
-                onChangeText={setNewClassInput}
-                placeholder="+ New class"
-                placeholderTextColor="#94A3B8"
-                onSubmitEditing={() => {
-                  const c = newClassInput.trim();
-                  if (c) { setExtraClasses((prev) => Array.from(new Set([...prev, c]))); selectGradeAndAutoRoll(c); setNewClassInput(''); }
-                }}
-                style={{ width: 110, borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5, fontSize: 12, color: '#0F172A', backgroundColor: '#FFFFFF' }}
-              />
+            {/* Grade / Class Dropdown (Students ONLY) */}
+            {personType === 'STUDENT' ? (
+              <>
+                <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#0F172A', marginBottom: 5 }}>
+                  Grade / Class <Text style={{ color: '#DC2626' }}>*</Text>
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8, alignItems: 'center' }}>
+                  {gradeOptions.map((g) => (
+                    <Pressable key={g} onPress={() => selectGradeAndAutoRoll(g)} style={[styles.chip, form.class_name === g && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}>
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: form.class_name === g ? '#FFFFFF' : '#334155' }}>{g}</Text>
+                    </Pressable>
+                  ))}
+                  <TextInput
+                    value={newClassInput}
+                    onChangeText={setNewClassInput}
+                    placeholder="+ New class"
+                    placeholderTextColor="#94A3B8"
+                    onSubmitEditing={() => {
+                      const c = newClassInput.trim();
+                      if (c) { setExtraClasses((prev) => Array.from(new Set([...prev, c]))); selectGradeAndAutoRoll(c); setNewClassInput(''); }
+                    }}
+                    style={{ width: 110, borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5, fontSize: 12, color: '#0F172A', backgroundColor: '#FFFFFF' }}
+                  />
+                </View>
+              </>
+            ) : null}
+
+            {/* Prefix + Remaining ID Suffix (Strictly unique!) */}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 8, alignItems: 'flex-start' }}>
+              <View style={{ flex: 1.4, minWidth: 250 }}>
+                <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#0F172A', marginBottom: 4 }}>
+                  {personType === 'STAFF' ? 'Staff / Faculty ID *' : 'SRN / Student ID *'}{' '}
+                  <Text style={{ fontSize: 11, color: '#64748B', fontWeight: '600' }}>(Prefix set by Admin — enter remaining digits)</Text>
+                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', borderWidth: 1, borderColor: srnDuplicate ? '#DC2626' : '#CBD5E1', borderRadius: 8, overflow: 'hidden', backgroundColor: '#FFFFFF' }}>
+                  <View style={{ backgroundColor: '#0F2747', paddingHorizontal: 11, paddingVertical: 10 }}>
+                    <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 13 }}>{activePrefix}</Text>
+                  </View>
+                  <TextInput
+                    value={form.id_suffix ?? ''}
+                    onChangeText={(v) => setForm((cur) => ({ ...cur, id_suffix: v.toUpperCase().replace(/[^A-Z0-9-]/g, '') }))}
+                    placeholder="Remaining no. (e.g. 101)"
+                    placeholderTextColor="#94A3B8"
+                    style={{ flex: 1, paddingHorizontal: 10, paddingVertical: 8, fontSize: 14, fontWeight: '700', color: '#0F172A', minWidth: 100 }}
+                  />
+                </View>
+                <Text style={{ fontSize: 11, marginTop: 3, fontWeight: '700', color: srnDuplicate ? '#DC2626' : '#0D9488' }}>
+                  {srnDuplicate
+                    ? `Duplicate! "${composedUniqueId}" is already used by ${srnDuplicate.full_name}.`
+                    : composedUniqueId
+                      ? `Full ID Preview: ${composedUniqueId} (Unique)`
+                      : `Enter remaining number after "${activePrefix}"`}
+                </Text>
+              </View>
+
+              {/* Locked Auto-Generated Roll No for Students ONLY (NO Roll No for Staff!) */}
+              {personType === 'STUDENT' ? (
+                <View style={{ flex: 0.9, minWidth: 185 }}>
+                  <FormField
+                    label="Roll No (Auto-generated · Locked)"
+                    editable={false}
+                    value={form.roll_no ?? '01'}
+                    onChangeText={() => {}}
+                    helper="System auto-assigned per Grade & Division (non-editable)"
+                  />
+                </View>
+              ) : null}
             </View>
 
-            {/* Dynamic fields grid (excluding class_name which uses dropdown above & photo_url which uses camera block below) */}
+            {/* Dynamic fields grid (excluding unique_id, roll_no, class_name, photo_url handled cleanly above/below; Staff hides guardian/section) */}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
-              {columns.filter((c) => c !== 'class_name' && c !== 'photo_url').map((colKey) => (
-                <View key={colKey} style={{ flex: 1, minWidth: 185 }}>
-                  {colKey === 'phone' || colKey === 'guardian_phone' ? (
-                    <PhoneField
-                      label={labelFor(colKey)}
-                      required={requiredCols.includes(colKey)}
-                      value={form[colKey] ?? ''}
-                      onChangeDigits={(d) => setForm((cur) => ({ ...cur, [colKey]: d }))}
-                    />
-                  ) : (
-                    <FormField
-                      label={labelFor(colKey)}
-                      required={requiredCols.includes(colKey)}
-                      error={colKey === 'roll_no' && rollDuplicate ? `Duplicate! Used by ${rollDuplicate.full_name}` : undefined}
-                      value={form[colKey] ?? ''}
-                      onChangeText={(v) => setForm((cur) => ({ ...cur, [colKey]: v }))}
-                      placeholder={colKey === 'section' ? 'e.g. A, B' : colKey === 'unique_id' ? 'e.g. SRN2026101' : colKey === 'roll_no' ? 'Auto-generated (editable)' : ''}
-                    />
-                  )}
-                </View>
-              ))}
+              {columns
+                .filter((c) => {
+                  if (c === 'class_name' || c === 'photo_url' || c === 'unique_id' || c === 'roll_no') return false;
+                  if (personType === 'STAFF' && (c === 'section' || c === 'guardian_name' || c === 'guardian_phone')) return false;
+                  return true;
+                })
+                .map((colKey) => (
+                  <View key={colKey} style={{ flex: 1, minWidth: 185 }}>
+                    {colKey === 'phone' || colKey === 'guardian_phone' ? (
+                      <PhoneField
+                        label={personType === 'STAFF' && colKey === 'phone' ? 'Staff Phone' : labelFor(colKey)}
+                        required={requiredCols.includes(colKey)}
+                        value={form[colKey] ?? ''}
+                        onChangeDigits={(d) => setForm((cur) => ({ ...cur, [colKey]: d }))}
+                      />
+                    ) : (
+                      <FormField
+                        label={personType === 'STAFF' && colKey === 'full_name' ? 'Staff / Faculty Full Name' : labelFor(colKey)}
+                        required={requiredCols.includes(colKey)}
+                        value={form[colKey] ?? ''}
+                        onChangeText={(v) => {
+                          if (colKey === 'section' && personType === 'STUDENT' && form.class_name) {
+                            setForm((cur) => ({ ...cur, section: v, roll_no: computeAutoRoll(cur.class_name, v) }));
+                          } else {
+                            setForm((cur) => ({ ...cur, [colKey]: v }));
+                          }
+                        }}
+                        placeholder={colKey === 'section' ? 'e.g. A, B' : ''}
+                      />
+                    )}
+                  </View>
+                ))}
             </View>
 
             {/* Camera Capture + Live ID Card Photo Preview */}
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 14, alignItems: 'center', marginVertical: 10, padding: 12, borderRadius: 12, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#CBD5E1' }}>
               <View style={{ flex: 1, minWidth: 200, gap: 8 }}>
-                <Text style={{ fontWeight: '800', color: '#0F2747', fontSize: 13.5 }}>📸 Student Photo (Camera Capture / Upload)</Text>
+                <Text style={{ fontWeight: '800', color: '#0F2747', fontSize: 13.5 }}>
+                  📸 {personType === 'STAFF' ? 'Staff' : 'Student'} Photo (Camera Capture / Upload)
+                </Text>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                  {!isInsecureHttp ? (
-                    <Button label={camOpen ? '📸 Capture Photo' : '📷 Live Camera'} variant="accent" onPress={camOpen ? snapPhoto : () => void startPhotoCam()} />
-                  ) : null}
-                  {camOpen ? <Button label={`↺ Flip (${camFacing === 'user' ? 'Front' : 'Back'})`} variant="outline" onPress={flipPhotoCam} /> : null}
-                  {camOpen ? <Button label="Cancel" variant="outline" onPress={stopCam} /> : null}
+                  <Button label="📷 Live Camera" variant="accent" onPress={() => void startPhotoCam('user', 'desktop')} />
+                  <Button label="📱 Snap Photo (Phone Cam)" variant="primary" onPress={() => void startPhotoCam('environment', 'phone')} />
                   {Platform.OS === 'web' ? (
                     <>
-                      <input ref={camCaptureInputRef} type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={handlePhotoFile} />
                       <input ref={photoUploadRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhotoFile} />
-                      <Button label="📱 Snap Photo (Phone Cam)" variant="primary" onPress={() => camCaptureInputRef.current?.click?.()} />
                       <Button label="Upload Image" variant="outline" onPress={() => photoUploadRef.current?.click?.()} />
                       {form.photo_url ? (
                         <Button label="Clear Photo" variant="danger" onPress={() => setForm((cur) => ({ ...cur, photo_url: '' }))} />
@@ -629,7 +848,7 @@ export default function StudentAdmissionsScreen() {
                       {isInsecureHttp ? (
                         <Button
                           label="Open on localhost (Live Camera)"
-                          variant="accent"
+                          variant="outline"
                           onPress={() => {
                             if (typeof window !== 'undefined') {
                               const nextUrl = `${window.location.protocol}//localhost${window.location.port ? `:${window.location.port}` : ''}${window.location.pathname}${window.location.search}`;
@@ -641,23 +860,9 @@ export default function StudentAdmissionsScreen() {
                     </>
                   ) : null}
                 </View>
-                {isInsecureHttp ? (
-                  <View style={{ padding: 9, borderRadius: 8, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FCD34D' }}>
-                    <Text style={{ fontSize: 11.5, color: '#92400E', fontWeight: '700', lineHeight: 17 }}>
-                      Browsers block live webcam on plain HTTP IPs ({typeof window !== 'undefined' ? window.location.host : 'LAN IP'}).
-                      On this laptop, click &quot;Open on localhost (Live Camera)&quot; to use the webcam immediately.
-                      On a phone, tap &quot;Snap Photo (Phone Cam)&quot; — it works directly over Wi-Fi!
-                    </Text>
-                  </View>
-                ) : camNotice ? (
+                {camNotice && !camOpen ? (
                   <View style={{ padding: 9, borderRadius: 8, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5' }}>
                     <Text style={{ fontSize: 11.5, color: '#991B1B', fontWeight: '700' }}>{camNotice}</Text>
-                  </View>
-                ) : null}
-                {camOpen && Platform.OS === 'web' ? (
-                  <View style={{ borderRadius: 8, overflow: 'hidden', maxWidth: 260, backgroundColor: '#000000', borderWidth: 2, borderColor: '#0D9488' }}>
-                    {React.createElement('video', { ref: videoRef, autoPlay: true, playsInline: true, muted: true, style: { width: '100%', minHeight: 160, objectFit: 'cover', display: 'block' } })}
-                    {React.createElement('canvas', { ref: canvasRef, style: { display: 'none' } })}
                   </View>
                 ) : null}
               </View>
@@ -673,7 +878,7 @@ export default function StudentAdmissionsScreen() {
                     Platform.OS === 'web' ? (
                       React.createElement('img', {
                         src: form.photo_url,
-                        alt: form.full_name || 'Student photo',
+                        alt: form.full_name || 'Photo',
                         style: { width: 52, height: 60, borderRadius: 6, objectFit: 'cover', display: 'block', backgroundColor: '#E2E8F0', flexShrink: 0 }
                       })
                     ) : (
@@ -685,15 +890,19 @@ export default function StudentAdmissionsScreen() {
                     </View>
                   )}
                   <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={{ fontWeight: '900', fontSize: 12, color: '#0F2747' }} numberOfLines={1}>{form.full_name || 'Student Name'}</Text>
-                    <Text style={{ fontSize: 10, color: '#475569' }} numberOfLines={1}>SRN: {form.unique_id || '—'}</Text>
-                    <Text style={{ fontSize: 10, color: '#475569' }} numberOfLines={1}>Roll: {form.roll_no || '—'} · {form.class_name || '—'}{form.section ? `-${form.section}` : ''}</Text>
+                    <Text style={{ fontWeight: '900', fontSize: 12, color: '#0F2747' }} numberOfLines={1}>{form.full_name || (personType === 'STAFF' ? 'Staff Name' : 'Student Name')}</Text>
+                    <Text style={{ fontSize: 10, color: '#475569' }} numberOfLines={1}>{personType === 'STAFF' ? 'ID' : 'SRN'}: {composedUniqueId || '—'}</Text>
+                    <Text style={{ fontSize: 10, color: '#475569' }} numberOfLines={1}>
+                      {personType === 'STAFF'
+                        ? 'STAFF / FACULTY'
+                        : `Roll: ${form.roll_no || '01'} · ${form.class_name || '—'}${form.section ? `-${form.section}` : ''}`}
+                    </Text>
                   </View>
                 </View>
               </View>
             </View>
 
-            {form.class_name?.trim() ? (
+            {personType === 'STUDENT' && form.class_name?.trim() ? (
               <View style={{ padding: 10, borderRadius: 8, marginBottom: 10, backgroundColor: matchedTeacher ? '#F0FDFA' : '#FEF3C7', borderWidth: 1, borderColor: matchedTeacher ? '#0D9488' : '#F59E0B' }}>
                 <Text style={{ fontSize: 12.5, fontWeight: '800', color: matchedTeacher ? '#0F766E' : '#92400E' }}>
                   {matchedTeacher
@@ -702,7 +911,7 @@ export default function StudentAdmissionsScreen() {
                 </Text>
               </View>
             ) : null}
-            <Button label="Admit Student & Auto-Assign Teacher" variant="accent" loading={savingStudent} onPress={addStudent} />
+            <Button label={personType === 'STAFF' ? 'Admit Staff / Faculty' : 'Admit Student & Auto-Assign Teacher'} variant="accent" loading={savingStudent} onPress={addStudent} />
           </Card>
 
           <Card>
@@ -804,6 +1013,27 @@ export default function StudentAdmissionsScreen() {
               </View>
             ) : null}
 
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 14, padding: 12, borderRadius: 10, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#CBD5E1' }}>
+              <View style={{ flex: 1, minWidth: 200 }}>
+                <FormField
+                  label="Student SRN Prefix Format *"
+                  value={studentPrefix}
+                  onChangeText={(v) => setStudentPrefix(v.toUpperCase().replace(/[^A-Z0-9-]/g, ''))}
+                  placeholder="e.g. SRN2026"
+                  helper="Students enter only remaining numbers after this prefix."
+                />
+              </View>
+              <View style={{ flex: 1, minWidth: 200 }}>
+                <FormField
+                  label="Staff / Faculty ID Prefix Format *"
+                  value={staffPrefix}
+                  onChangeText={(v) => setStaffPrefix(v.toUpperCase().replace(/[^A-Z0-9-]/g, ''))}
+                  placeholder="e.g. EMP2026"
+                  helper="Faculty/Staff get IDs only (no Roll No)."
+                />
+              </View>
+            </View>
+
             {allAvailableFields.map((f) => {
               const inc = columns.includes(f.key);
               const req = requiredCols.includes(f.key);
@@ -855,6 +1085,99 @@ export default function StudentAdmissionsScreen() {
           </Card>
         </View>
       ) : null}
+
+      {/* Mobile-First In-Page Camera Capture Modal (Front & Back Camera) */}
+      <Modal visible={camOpen} transparent animationType="fade" onRequestClose={closeCamModal}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.78)', justifyContent: 'center', alignItems: 'center', padding: 14 }}>
+          <View style={{ width: '100%', maxWidth: 460, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 16, gap: 12, borderWidth: 1.5, borderColor: '#0D9488' }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 16, fontWeight: '900', color: '#0F2747' }}>
+                  {camSourceMode === 'phone' ? '📱 Phone Camera Capture' : '📷 Live Camera Capture'}
+                </Text>
+                <Text style={{ fontSize: 11.5, color: '#64748B' }}>
+                  Active Lens: {camFacing === 'environment' ? 'Back / Rear (unmirrored)' : 'Front / Selfie (mirrored)'}
+                </Text>
+              </View>
+              <Button label="Cancel" variant="outline" onPress={closeCamModal} />
+            </View>
+
+            {camNotice ? (
+              <View style={{ padding: 12, borderRadius: 10, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5', gap: 8 }}>
+                <Text style={{ fontSize: 12.5, color: '#991B1B', fontWeight: '700', lineHeight: 18 }}>{camNotice}</Text>
+                {Platform.OS === 'web' ? (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                    <Button
+                      label="Upload Image Fallback"
+                      variant="primary"
+                      onPress={() => {
+                        closeCamModal();
+                        photoUploadRef.current?.click?.();
+                      }}
+                    />
+                    {isInsecureHttp ? (
+                      <Button
+                        label="Open on localhost"
+                        variant="accent"
+                        onPress={() => {
+                          if (typeof window !== 'undefined') {
+                            const nextUrl = `${window.location.protocol}//localhost${window.location.port ? `:${window.location.port}` : ''}${window.location.pathname}${window.location.search}`;
+                            window.location.href = nextUrl;
+                          }
+                        }}
+                      />
+                    ) : null}
+                  </View>
+                ) : null}
+              </View>
+            ) : camCapturedUrl ? (
+              <>
+                <View style={{ borderRadius: 12, overflow: 'hidden', borderWidth: 2, borderColor: '#16A34A', backgroundColor: '#0F172A', alignItems: 'center' }}>
+                  {Platform.OS === 'web'
+                    ? React.createElement('img', {
+                        src: camCapturedUrl,
+                        alt: 'Captured photo preview',
+                        style: { width: '100%', maxHeight: 340, objectFit: 'contain', display: 'block' }
+                      })
+                    : null}
+                </View>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 8 }}>
+                  <Button label="↺ Retake" variant="outline" onPress={retakeCapturedPhoto} />
+                  <Button label="✓ Use Photo" variant="accent" onPress={useCapturedPhoto} />
+                </View>
+              </>
+            ) : Platform.OS === 'web' ? (
+              <>
+                <View style={{ borderRadius: 12, overflow: 'hidden', backgroundColor: '#000000', borderWidth: 2, borderColor: '#0F2747' }}>
+                  {React.createElement('video', {
+                    ref: videoRef,
+                    autoPlay: true,
+                    playsInline: true,
+                    muted: true,
+                    style: {
+                      width: '100%',
+                      maxHeight: 340,
+                      minHeight: 220,
+                      objectFit: 'cover',
+                      display: 'block',
+                      transform: camFacing === 'user' ? 'scaleX(-1)' : 'none'
+                    }
+                  })}
+                  {React.createElement('canvas', { ref: canvasRef, style: { display: 'none' } })}
+                </View>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 8 }}>
+                  <Button
+                    label={`↺ Flip (${camFacing === 'environment' ? 'Use Front' : 'Use Back'})`}
+                    variant="outline"
+                    onPress={flipPhotoCam}
+                  />
+                  <Button label="📸 Capture" variant="accent" onPress={snapPhoto} />
+                </View>
+              </>
+            ) : null}
+          </View>
+        </View>
+      </Modal>
 
       <Toast message={toast} onDismiss={() => setToast(null)} />
     </AppShell>
