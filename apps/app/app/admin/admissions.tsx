@@ -117,9 +117,9 @@ export default function StudentAdmissionsScreen() {
     setCamNotice(null);
     const desired = overrideFacing ?? camFacing;
     if (Platform.OS !== 'web' || typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      setCamNotice(
-        'Live camera preview needs HTTPS or http://localhost. On a Wi-Fi IP (HTTP), tap "Snap Photo (Phone Cam)" — it opens your camera directly and works everywhere!'
-      );
+      if (!isInsecureHttp) {
+        setCamNotice('Live camera is unavailable in this browser. Tap "Snap Photo (Phone Cam)" or "Upload Image".');
+      }
       return;
     }
     try {
@@ -556,7 +556,9 @@ export default function StudentAdmissionsScreen() {
               <View style={{ flex: 1, minWidth: 200, gap: 8 }}>
                 <Text style={{ fontWeight: '800', color: '#0F2747', fontSize: 13.5 }}>📸 Student Photo (Camera Capture / Upload)</Text>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                  <Button label={camOpen ? '📸 Capture Photo' : '📷 Live Camera'} variant="accent" onPress={camOpen ? snapPhoto : () => void startPhotoCam()} />
+                  {!isInsecureHttp ? (
+                    <Button label={camOpen ? '📸 Capture Photo' : '📷 Live Camera'} variant="accent" onPress={camOpen ? snapPhoto : () => void startPhotoCam()} />
+                  ) : null}
                   {camOpen ? <Button label={`↺ Flip (${camFacing === 'user' ? 'Front' : 'Back'})`} variant="outline" onPress={flipPhotoCam} /> : null}
                   {camOpen ? <Button label="Cancel" variant="outline" onPress={stopCam} /> : null}
                   {Platform.OS === 'web' ? (
@@ -565,18 +567,31 @@ export default function StudentAdmissionsScreen() {
                       <input ref={photoUploadRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhotoFile} />
                       <Button label="📱 Snap Photo (Phone Cam)" variant="primary" onPress={() => camCaptureInputRef.current?.click?.()} />
                       <Button label="Upload Image" variant="outline" onPress={() => photoUploadRef.current?.click?.()} />
+                      {isInsecureHttp ? (
+                        <Button
+                          label="Open on localhost (Live Camera)"
+                          variant="accent"
+                          onPress={() => {
+                            if (typeof window !== 'undefined') {
+                              const nextUrl = `${window.location.protocol}//localhost${window.location.port ? `:${window.location.port}` : ''}${window.location.pathname}${window.location.search}`;
+                              window.location.href = nextUrl;
+                            }
+                          }}
+                        />
+                      ) : null}
                     </>
                   ) : null}
                 </View>
                 {isInsecureHttp ? (
-                  <View style={{ padding: 8, borderRadius: 8, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FCD34D' }}>
-                    <Text style={{ fontSize: 11.5, color: '#92400E', fontWeight: '700' }}>
-                      Live browser camera requires HTTPS or http://localhost. Over Wi-Fi HTTP, tap &quot;Snap Photo (Phone Cam)&quot; — it works directly on every phone!
+                  <View style={{ padding: 9, borderRadius: 8, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FCD34D' }}>
+                    <Text style={{ fontSize: 11.5, color: '#92400E', fontWeight: '700', lineHeight: 17 }}>
+                      Browsers block live webcam on plain HTTP IPs ({typeof window !== 'undefined' ? window.location.host : 'LAN IP'}).
+                      On this laptop, click &quot;Open on localhost (Live Camera)&quot; to use the webcam immediately.
+                      On a phone, tap &quot;Snap Photo (Phone Cam)&quot; — it works directly over Wi-Fi!
                     </Text>
                   </View>
-                ) : null}
-                {camNotice ? (
-                  <View style={{ padding: 8, borderRadius: 8, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5' }}>
+                ) : camNotice ? (
+                  <View style={{ padding: 9, borderRadius: 8, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5' }}>
                     <Text style={{ fontSize: 11.5, color: '#991B1B', fontWeight: '700' }}>{camNotice}</Text>
                   </View>
                 ) : null}
