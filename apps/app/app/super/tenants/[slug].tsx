@@ -1,0 +1,515 @@
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import React, { useEffect, useState } from 'react';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { DEFAULT_ADDON_PACKS, DEFAULT_REMINDER_DAYS, resolveLockedModules, validateWorkspaceSlug, type ProductSku } from '@campus/shared';
+import { API_BASE_URL, apiRequest } from '@/api/client';
+import { AppShell } from '@/components/AppShell';
+import { BrandingPreviewEditor, type BrandingState } from '@/components/BrandingPreviewEditor';
+import {
+  addDaysToDate,
+  makeDefaultSubscriptionSkuValue,
+  SubscriptionSkuModulesSection,
+  type SubscriptionSkuModulesValue
+} from '@/components/SubscriptionSkuModulesSection';
+import { Badge, Banner, Button, Card, FormField, LoadingView, Toast, ToggleRow } from '@/components/ui';
+import { useAuth } from '@/state/AuthContext';
+import { useTheme } from '@/theme/ThemeContext';
+
+const STATUSES = ['ACTIVE', 'TRIAL', 'GRACE', 'EXPIRED', 'SUSPENDED', 'HOLD', 'OVERDUE'] as const;
+
+const INITIAL_BRANDING: BrandingState = {
+  primary_color: '#0F2747',
+  accent_color: '#0D9488',
+  surface_color: '#F8FAFC',
+  text_color: '#0F172A',
+  layout_mode: 'CARD',
+  show_logo_in_header: true,
+  show_name_in_header: true,
+  logo_object_key: null,
+  favicon_object_key: null
+};
+
+export default function SuperTenantDetailScreen() {
+  const { slug } = useLocalSearchParams<{ slug: string }>();
+  const router = useRouter();
+  const { accessToken } = useAuth();
+  const { theme } = useTheme();
+
+  const [tenant, setTenant] = useState<any | null>(null);
+  const [plans, setPlans] = useState<any[]>([]);
+  const [fieldRulesList, setFieldRulesList] = useState<{ field_key: string; label: string; is_required: boolean; is_visible: boolean }[]>([]);
+  const [customFields, setCustomFields] = useState<Record<string, string>>({});
+  const [subConfig, setSubConfig] = useState<SubscriptionSkuModulesValue>(makeDefaultSubscriptionSkuValue());
+  const [unlockSlugEdit, setUnlockSlugEdit] = useState(false);
+  const [draftSlug, setDraftSlug] = useState('');
+
+  const [branding, setBranding] = useState<BrandingState>(INITIAL_BRANDING);
+  const [docCount, setDocCount] = useState(0);
+  const [uploading, setUploading] = useState<string | null>(null);
+  const [savingBrand, setSavingBrand] = useState(false);
+  const [savingSub, setSavingSub] = useState(false);
+
+  const [loading, setLoading] = useState(true);
+  const [notFound, setNotFound] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  const load = async () => {
+    if (!slug) return;
+    setLoading(true);
+    setNotFound(false);
+    setErr(null);
+    try {
+      const [tRes, pRes, frRes] = await Promise.all([
+        apiRequest<{ tenant: any; redirectToSlug: string | null }>(
+          `/api/v1/super/tenants/${encodeURIComponent(String(slug))}`
+        ),
+        apiRequest<{ items: any[] }>('/api/v1/super/plans'),
+        apiRequest<{ items: any[] }>('/api/v1/super/field-rules').catch(() => ({ items: [] }))
+      ]);
+      if (tRes.redirectToSlug && tRes.redirectToSlug !== slug) {
+        router.replace(`/super/tenants/${tRes.redirectToSlug}` as any);
+        return;
+      }
+      const t = tRes.tenant;
+      setTenant(t);
+      setFieldRulesList(frRes.items ?? []);
+      setCustomFields(
+        t.custom_fields && typeof t.custom_fields === 'object' ? { ...t.custom_fields } : {}
+      );
+      setDraftSlug(t.slug);
+      setPlans(pRes.items);
+
+      const sub = t.active_subscription;
+      const sku: ProductSku =
+        t.product_sku === 'ATTENDANCE_ONLY' || t.product_sku === 'HOSTEL_MESS_ONLY' || t.product_sku === 'FULL_CAMPUS'
+          ? t.product_sku
+          : 'FULL_CAMPUS';
+      const today = new Date().toISOString().slice(0, 10);
+      const startStr = sub?.starts_at ? String(sub.starts_at).slice(0, 10) : today;
+      const endStr = sub?.expires_at ? String(sub.expires_at).slice(0, 10) : addDaysToDate(startStr, 365);
+      const locked = resolveLockedModules(sku);
+      const existingPages: string[] = Array.isArray(t.enabled_modules?.pages)
+        ? t.enabled_modules.pages
+        : locked;
+
+      setSubConfig({
+        plan_id: sub?.plan_id ?? pRes.items[0]?.id ?? '',
+        status: (['TRIAL', 'ACTIVE', 'GRACE', 'EXPIRED', 'CANCELLED'].includes(sub?.status)
+          ? sub.status
+          : t.status === 'TRIAL'
+            ? 'TRIAL'
+            : 'ACTIVE') as SubscriptionSkuModulesValue['status'],
+        billing_cycle: (sub?.billing_cycle || 'MONTHLY') as SubscriptionSkuModulesValue['billing_cycle'],
+        coupon_code: sub?.coupon_code ?? '',
+        start_date: startStr,
+        end_date: endStr,
+        reminder_days: Array.isArray(sub?.reminder_days) ? sub.reminder_days : [...DEFAULT_REMINDER_DAYS],
+        reminder_daily_from_13: sub?.reminder_daily_from_13 !== false,
+        product_sku: sku,
+        addon_packs: { ...DEFAULT_ADDON_PACKS, ...(t.addon_packs ?? {}) },
+        web_app: t.enabled_modules?.web_app !== false,
+        phone_app: t.enabled_modules?.phone_app !== false,
+        pages: Array.from(new Set([...locked, ...existingPages]))
+      });
+
+      const bRes = await apiRequest<{ branding: any }>(
+        `/api/v1/super/organizations/${t.id}/branding`
+      ).catch(() => ({ branding: null }));
+      if (bRes.branding) {
+        setBranding({
+          primary_color: bRes.branding.primary_color || '#0F2747',
+          accent_color: bRes.branding.accent_color || '#0D9488',
+          surface_color: bRes.branding.surface_color || '#F8FAFC',
+          text_color: bRes.branding.text_color || '#0F172A',
+          layout_mode: bRes.branding.layout_mode === 'COMPACT' ? 'COMPACT' : 'CARD',
+          show_logo_in_header: bRes.branding.show_logo_in_header !== false,
+          show_name_in_header: bRes.branding.show_name_in_header !== false,
+          logo_object_key: bRes.branding.logo_object_key ?? null,
+          favicon_object_key: bRes.branding.favicon_object_key ?? null
+        });
+      }
+    } catch (e: any) {
+      if (e.status === 404) setNotFound(true);
+      else setErr(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, [slug]);
+
+  const uploadBrandAsset = async (kind: 'logo' | 'favicon' | 'document', file: any) => {
+    if (!tenant || !file) return;
+    setErr(null);
+    setUploading(kind);
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const endpoint =
+        kind === 'document'
+          ? `/api/v1/super/organizations/${tenant.id}/documents`
+          : `/api/v1/super/organizations/${tenant.id}/branding/${kind}`;
+      const res = await fetch(`${API_BASE_URL}${endpoint}`, {
+        method: 'POST',
+        headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined,
+        body: form
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json?.message ?? 'Upload failed');
+      if (kind === 'logo') {
+        setBranding((cur) => ({ ...cur, logo_object_key: json.logo_object_key }));
+        setToast(`Logo updated for ${tenant.display_name}!`);
+      } else if (kind === 'favicon') {
+        setBranding((cur) => ({ ...cur, favicon_object_key: json.favicon_object_key }));
+        setToast(`Favicon updated for ${tenant.display_name}!`);
+      } else {
+        setDocCount((c) => c + 1);
+        setToast(`PDF document "${json.title}" stored for ${tenant.display_name}!`);
+      }
+    } catch (e: any) {
+      setErr(e.message ?? 'Upload failed');
+    } finally {
+      setUploading(null);
+    }
+  };
+
+  const saveBranding = async () => {
+    if (!tenant) return;
+    setErr(null);
+    setSavingBrand(true);
+    try {
+      await apiRequest(`/api/v1/super/organizations/${tenant.id}/branding`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          primary_color: branding.primary_color,
+          accent_color: branding.accent_color,
+          surface_color: branding.surface_color,
+          text_color: branding.text_color,
+          layout_mode: branding.layout_mode,
+          show_logo_in_header: branding.show_logo_in_header,
+          show_name_in_header: branding.show_name_in_header
+        })
+      });
+      setToast(`Branding saved & live for ${tenant.display_name}!`);
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setSavingBrand(false);
+    }
+  };
+
+  const saveDetails = async () => {
+    if (!tenant) return;
+    setErr(null);
+    const BUILTIN_KEYS = new Set([
+      'slug', 'display_name', 'short_name', 'legal_name', 'tagline',
+      'primary_contact_email', 'primary_contact_phone', 'institution_name',
+      'institution_code', 'institution_unit_type', 'admin_full_name',
+      'admin_email', 'admin_username', 'admin_password'
+    ]);
+    for (const r of fieldRulesList) {
+      if (!r.is_visible || BUILTIN_KEYS.has(r.field_key)) continue;
+      if (r.is_required && !(customFields[r.field_key] ?? '').trim()) {
+        setErr(`Required (*): "${r.label}" cannot be left blank.`);
+        return;
+      }
+    }
+
+    const body: Record<string, unknown> = {
+      display_name: tenant.display_name,
+      legal_name: tenant.legal_name,
+      short_name: tenant.short_name || null,
+      tagline: tenant.tagline || null,
+      primary_contact_email: tenant.primary_contact_email,
+      primary_contact_phone: tenant.primary_contact_phone,
+      status: tenant.status,
+      auth_delivery_mode: tenant.auth_delivery_mode || 'INHERIT_PLATFORM',
+      require_first_login_pw_change: tenant.require_first_login_pw_change !== false,
+      custom_fields: customFields
+    };
+
+    if (unlockSlugEdit && draftSlug !== tenant.slug) {
+      const check = validateWorkspaceSlug(draftSlug);
+      if (!check.valid) {
+        setErr(check.message ?? 'Invalid slug.');
+        return;
+      }
+      body.slug = draftSlug;
+      body.confirmSlugChange = true;
+    }
+
+    try {
+      const updated = await apiRequest<any>(`/api/v1/super/tenants/${tenant.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify(body)
+      });
+      setToast(`Updated organization "${updated.display_name}"`);
+      setUnlockSlugEdit(false);
+      if (updated.slug !== slug) {
+        router.replace(`/super/tenants/${updated.slug}` as any);
+      } else {
+        await load();
+      }
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  };
+
+  const saveSubscriptionSkuModules = async () => {
+    if (!tenant || !subConfig.plan_id) return;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(subConfig.end_date)) {
+      setErr('Valid subscription End date is required (YYYY-MM-DD).');
+      return;
+    }
+    setErr(null);
+    setSavingSub(true);
+    try {
+      await apiRequest(`/api/v1/super/tenants/${tenant.id}/subscription`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          plan_id: subConfig.plan_id,
+          status: subConfig.status,
+          billing_cycle: subConfig.billing_cycle,
+          coupon_code: subConfig.coupon_code.trim() || null,
+          start_date: subConfig.start_date,
+          end_date: subConfig.end_date,
+          reminder_days: subConfig.reminder_days,
+          reminder_daily_from_13: subConfig.reminder_daily_from_13,
+          product_sku: subConfig.product_sku,
+          addon_packs: subConfig.addon_packs,
+          enabled_modules: {
+            web_app: subConfig.web_app,
+            phone_app: subConfig.phone_app,
+            dashboards: ['dash_admin', 'dash_attendance', 'dash_reports'],
+            pages: subConfig.pages
+          }
+        })
+      });
+      setToast(`Saved Subscription, Product SKU & Modules for "${tenant.display_name}"`);
+      await load();
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setSavingSub(false);
+    }
+  };
+
+  return (
+    <AppShell
+      title={tenant ? tenant.display_name : `Organization: ${slug}`}
+      subtitle={tenant ? `Identity, Branding, Subscription, Product SKU & Modules · /${tenant.slug}/portal` : 'Organization details'}
+      headerRight={
+        tenant ? (
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <Button label="← Back" variant="outline" onPress={() => router.push('/super/tenants' as any)} />
+            <Button
+              label="Open Live Portal ↗"
+              variant="accent"
+              onPress={() => {
+                if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                  window.open(`/${tenant.slug}/portal`, '_blank');
+                }
+              }}
+            />
+          </View>
+        ) : undefined
+      }
+    >
+      {err ? <Banner message={err} tone="error" /> : null}
+      {loading ? (
+        <LoadingView />
+      ) : notFound ? (
+        <Card>
+          <Text style={{ fontSize: 24, fontWeight: '800', color: theme.primary }}>404 — Organization Not Found</Text>
+          <Text style={{ color: theme.mutedText, marginTop: 6 }}>No organization exists with slug "{slug}".</Text>
+        </Card>
+      ) : tenant ? (
+        <>
+          {/* 1. Organization Identity & Portal URL */}
+          <Card>
+            <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10, marginBottom: 12 }}>
+              <View>
+                <Text style={styles.secHeading}>1. Organization Identity</Text>
+                <Text style={{ color: theme.mutedText, fontSize: 13 }}>
+                  Name, tagline, contact details, status and portal URL slug.
+                </Text>
+              </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Badge
+                  label={tenant.status}
+                  color={tenant.status === 'ACTIVE' ? '#16A34A' : tenant.status === 'SUSPENDED' || tenant.status === 'HOLD' ? '#DC2626' : '#EA580C'}
+                />
+                <Button label="Save Identity" variant="primary" onPress={saveDetails} />
+              </View>
+            </View>
+
+            <View style={styles.grid}>
+              <FormField label="Display Name" required value={tenant.display_name} onChangeText={(v) => setTenant({ ...tenant, display_name: v })} />
+              <FormField label="Short Name" value={tenant.short_name ?? ''} onChangeText={(v) => setTenant({ ...tenant, short_name: v })} placeholder="e.g. NMC" />
+              <FormField label="Legal Name" required value={tenant.legal_name} onChangeText={(v) => setTenant({ ...tenant, legal_name: v })} />
+              <FormField label="Portal Tagline" value={tenant.tagline ?? ''} onChangeText={(v) => setTenant({ ...tenant, tagline: v })} placeholder="Excellence in Campus Safety" />
+              <FormField label="Contact Email" required value={tenant.primary_contact_email} onChangeText={(v) => setTenant({ ...tenant, primary_contact_email: v })} />
+              <FormField label="Contact Phone" autoComplete="off" value={tenant.primary_contact_phone} onChangeText={(v) => setTenant({ ...tenant, primary_contact_phone: v })} />
+            </View>
+
+            {(() => {
+              const BUILTIN_KEYS = new Set([
+                'slug', 'display_name', 'short_name', 'legal_name', 'tagline',
+                'primary_contact_email', 'primary_contact_phone', 'institution_name',
+                'institution_code', 'institution_unit_type', 'admin_full_name',
+                'admin_email', 'admin_username', 'admin_password'
+              ]);
+              const customRules = fieldRulesList.filter((r) => r.is_visible && !BUILTIN_KEYS.has(r.field_key));
+              if (customRules.length === 0) return null;
+              return (
+                <View style={{ marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderColor: '#E2E8F0' }}>
+                  <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#0F2747', marginBottom: 8 }}>
+                    Custom Fields (from Required Fields *)
+                  </Text>
+                  <View style={styles.grid}>
+                    {customRules.map((r) => (
+                      <FormField
+                        key={r.field_key}
+                        label={r.label}
+                        required={r.is_required}
+                        autoComplete="off"
+                        value={customFields[r.field_key] ?? ''}
+                        onChangeText={(v) => setCustomFields((cur) => ({ ...cur, [r.field_key]: v }))}
+                      />
+                    ))}
+                  </View>
+                </View>
+              );
+            })()}
+
+            <View style={{ borderTopWidth: 1, borderColor: '#E2E8F0', marginVertical: 12, paddingTop: 12 }}>
+              <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#0F2747', marginBottom: 6 }}>
+                Verification / Password Reset Delivery Mode
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+                {(['INHERIT_PLATFORM', 'SMTP', 'WHATSAPP', 'SMS', 'ADMIN_ASSISTED'] as const).map((m) => {
+                  const active = (tenant.auth_delivery_mode || 'INHERIT_PLATFORM') === m;
+                  return (
+                    <Pressable
+                      key={m}
+                      onPress={() => setTenant({ ...tenant, auth_delivery_mode: m })}
+                      style={{
+                        paddingHorizontal: 12,
+                        paddingVertical: 8,
+                        borderRadius: 8,
+                        borderWidth: 1,
+                        borderColor: active ? '#0F2747' : '#CBD5E1',
+                        backgroundColor: active ? '#0F2747' : '#FFFFFF'
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#FFFFFF' : '#334155' }}>
+                        {m.replace(/_/g, ' ')}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              <ToggleRow
+                label="Require First-Login Password Change"
+                description="Forces newly created staff/admins to set a personal password on first login."
+                value={tenant.require_first_login_pw_change !== false}
+                onChange={(v) => setTenant({ ...tenant, require_first_login_pw_change: v })}
+              />
+            </View>
+
+            <View style={{ borderTopWidth: 1, borderColor: '#E2E8F0', marginVertical: 12, paddingTop: 12 }}>
+              <ToggleRow
+                label="Unlock Workspace Slug Rename (Immutable by Default)"
+                description="Old slug redirects automatically via alias table so bookmarks never 404."
+                value={unlockSlugEdit}
+                onChange={(v) => {
+                  setUnlockSlugEdit(v);
+                  if (!v) setDraftSlug(tenant.slug);
+                }}
+              />
+              <FormField
+                label="Portal URL Slug"
+                editable={unlockSlugEdit}
+                autoCapitalize="none"
+                value={draftSlug}
+                onChangeText={(v) => setDraftSlug(v.toLowerCase().replace(/[^a-z0-9-]/g, '-'))}
+                helper={`Live portal: /${draftSlug || tenant.slug}/portal`}
+              />
+            </View>
+
+            <Text style={{ fontSize: 13, fontWeight: '600', color: theme.text, marginBottom: 6 }}>Account Status</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
+              {STATUSES.map((st) => (
+                <Pressable
+                  key={st}
+                  onPress={() => setTenant({ ...tenant, status: st })}
+                  style={[styles.pill, tenant.status === st && { backgroundColor: theme.primary, borderColor: theme.primary }]}
+                >
+                  <Text style={{ color: tenant.status === st ? '#FFFFFF' : theme.text, fontWeight: '700', fontSize: 12 }}>{st}</Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <Button label="Save Identity Details" variant="primary" size="lg" onPress={saveDetails} />
+          </Card>
+
+          {/* 2. Identical Branding & Live Preview (shared component with Admin!) */}
+          <Card>
+            <Text style={[styles.secHeading, { marginBottom: 2 }]}>2. Branding & Live Preview (Same as Org Admin View)</Text>
+            <Text style={{ color: theme.mutedText, fontSize: 13, marginBottom: 14 }}>
+              Identical controls & live preview as the Organization Admin sees — applies live to /{tenant.slug}/portal.
+            </Text>
+            <BrandingPreviewEditor
+              orgName={tenant.display_name}
+              orgShortName={tenant.short_name}
+              orgTagline={tenant.tagline}
+              portalSlug={tenant.slug}
+              value={branding}
+              onChange={setBranding}
+              onUpload={uploadBrandAsset}
+              uploading={uploading}
+              docCount={docCount}
+              onSave={saveBranding}
+              saving={savingBrand}
+              saveLabel="Save & Apply Branding"
+            />
+          </Card>
+
+          {/* 3. Subscription + Package/Plan + 4. Product SKU + 5. Modules & Pages */}
+          <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginBottom: 8 }}>
+            <Button
+              label="Save Subscription, Product SKU & Modules"
+              variant="accent"
+              loading={savingSub}
+              onPress={saveSubscriptionSkuModules}
+            />
+          </View>
+          <SubscriptionSkuModulesSection
+            plans={plans}
+            value={subConfig}
+            onChange={setSubConfig}
+            footer={
+              <Button
+                label="Save Subscription, Product SKU & Modules"
+                variant="accent"
+                size="lg"
+                loading={savingSub}
+                onPress={saveSubscriptionSkuModules}
+              />
+            }
+          />
+        </>
+      ) : null}
+      <Toast message={toast} onDismiss={() => setToast(null)} />
+    </AppShell>
+  );
+}
+
+const styles = StyleSheet.create({
+  secHeading: { fontSize: 17, fontWeight: '900', color: '#0F2747' },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+  pill: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFFFFF' }
+});

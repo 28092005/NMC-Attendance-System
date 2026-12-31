@@ -1,0 +1,273 @@
+import React, { useEffect, useState } from 'react';
+import { Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
+import { ADDON_PACK_OPTIONS, PRODUCT_SKU_OPTIONS } from '@campus/shared';
+import { apiRequest } from '@/api/client';
+import { AppShell } from '@/components/AppShell';
+import { Badge, Banner, Button, Card, LoadingView, Toast } from '@/components/ui';
+import { useTheme } from '@/theme/ThemeContext';
+import { formatBillingCycle, formatDate, formatNumber, formatStatusLabel, plural } from '@/utils/format';
+
+export default function PlansScreen() {
+  const { theme } = useTheme();
+  const { width } = useWindowDimensions();
+  const isPhone = width < 640;
+  const [current, setCurrent] = useState<any>(null);
+  const [plans, setPlans] = useState<any[]>([]);
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [toast, setToast] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    Promise.all([apiRequest<any>('/api/v1/billing/current'), apiRequest<any>('/api/v1/billing/plans')])
+      .then(([c, p]) => {
+        setCurrent(c);
+        setPlans(p.items ?? []);
+        setExpandedId(c?.subscription?.plan_id ?? p.items?.[0]?.id ?? null);
+      })
+      .catch((e) => setErr(e.message))
+      .finally(() => setLoading(false));
+  }, []);
+
+  const upgrade = async (planId: string, name: string) => {
+    setErr(null);
+    try {
+      const res = await apiRequest<any>('/api/v1/billing/checkout', {
+        method: 'POST',
+        body: JSON.stringify({ planId })
+      });
+      setToast(`Razorpay Test Order created for ${name}: ${res.order.providerOrderId}`);
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  };
+
+  const sub = current?.subscription;
+  const limits = sub?.limits_snapshot ?? {};
+  const usage = current?.usage ?? {};
+  const skuInfo = PRODUCT_SKU_OPTIONS.find((s) => s.key === current?.tenant?.product_sku);
+  const addons = current?.tenant?.addon_packs ?? {};
+  const currentFeatures: any[] = sub?.features ?? [];
+  const daysLeft = Number(current?.daysRemaining ?? 0);
+  const cycleLabel = formatBillingCycle(sub?.billing_cycle, sub?.starts_at, sub?.expires_at, daysLeft);
+  const statusColor =
+    sub?.status === 'ACTIVE' ? '#16A34A' : sub?.status === 'PENDING' ? '#D97706' : sub?.status === 'OVERDUE' ? '#DC2626' : '#475569';
+
+  const usageMetrics = [
+    { label: 'Students', used: usage.students ?? 0, max: limits.max_students },
+    { label: 'Staff', used: usage.staff ?? 0, max: limits.max_staff },
+    { label: 'Devices', used: usage.devices ?? 0, max: limits.max_devices },
+    { label: 'Units', used: usage.institutions ?? 0, max: limits.max_institutions }
+  ];
+
+  return (
+    <AppShell
+      title="Plans & Billing"
+      subtitle="Synced directly from Super Admin — active package, SKU, add-ons & feature limits"
+    >
+      {err ? <Banner message={err} tone="error" /> : null}
+      {loading ? (
+        <LoadingView />
+      ) : (
+        <>
+          <Banner tone="info" message={current?.dataRetentionNote ?? 'Your data is never lost on plan expiry.'} />
+
+          {/* ACTIVE PACKAGE CARD — Zero overflow at 360px, 412px, 768px & 1280px */}
+          <Card style={[styles.activeCard, { borderColor: theme.accent }]}>
+            <View style={styles.activeHeader}>
+              <View style={{ flex: 1, minWidth: 0, width: isPhone ? '100%' : undefined }}>
+                <Text style={styles.eyebrow}>ACTIVE ORGANIZATION PACKAGE</Text>
+                <Text style={[styles.activePlanTitle, { color: theme.primary }, isPhone && { fontSize: 19 }]}>
+                  {sub?.plan_name ?? 'No Active Plan'}
+                </Text>
+              </View>
+              <View style={[styles.headerBadges, isPhone && { width: '100%' }]}>
+                {sub?.plan_code ? <Badge label={sub.plan_code} color={theme.accent} /> : null}
+                {skuInfo ? <Badge label={skuInfo.label} color={theme.primary} /> : null}
+              </View>
+            </View>
+
+            {/* Clean Wrapping Metadata Pills (never clips past border!) */}
+            <View style={styles.metaPillRow}>
+              <View style={[styles.metaPill, { backgroundColor: `${statusColor}14`, borderColor: `${statusColor}55` }]}>
+                <Text style={[styles.metaPillLbl, { color: '#475569' }]}>Status:</Text>
+                <Text style={[styles.metaPillVal, { color: statusColor }]}>{formatStatusLabel(sub?.status)}</Text>
+              </View>
+              <View style={styles.metaPill}>
+                <Text style={styles.metaPillLbl}>Cycle:</Text>
+                <Text style={styles.metaPillVal}>{cycleLabel}</Text>
+              </View>
+              <View style={styles.metaPill}>
+                <Text style={styles.metaPillLbl}>Expires:</Text>
+                <Text style={styles.metaPillVal}>{formatDate(sub?.expires_at)}</Text>
+              </View>
+              <View style={[styles.metaPill, { backgroundColor: daysLeft <= 14 ? '#FEF2F2' : '#F0FDF4', borderColor: daysLeft <= 14 ? '#FCA5A5' : '#86EFAC' }]}>
+                <Text style={[styles.metaPillVal, { color: daysLeft <= 14 ? '#B91C1C' : '#166534' }]}>
+                  {sub ? `${plural(daysLeft, 'day')} left` : '—'}
+                </Text>
+              </View>
+            </View>
+
+            {/* Usage vs Plan Limits Grid */}
+            <Text style={styles.sectionLbl}>Usage vs Plan Limits</Text>
+            <View style={styles.usageGrid}>
+              {usageMetrics.map((m) => {
+                const maxNum = Number(m.max ?? 0);
+                const pct = maxNum > 0 ? Math.min(100, Math.round((Number(m.used) / maxNum) * 100)) : 0;
+                return (
+                  <View key={m.label} style={[styles.usageBox, isPhone && { flexBasis: '47%', minWidth: 130 }]}>
+                    <Text style={styles.usageLabel}>{m.label}</Text>
+                    <Text style={styles.usageValue}>
+                      {formatNumber(m.used)}
+                      <Text style={styles.usageMax}> / {m.max != null ? formatNumber(m.max) : '—'}</Text>
+                    </Text>
+                    <View style={styles.usageTrack}>
+                      <View style={[styles.usageFill, { width: `${pct}%`, backgroundColor: pct >= 90 ? '#DC2626' : '#0D9488' }]} />
+                    </View>
+                  </View>
+                );
+              })}
+            </View>
+
+            {/* Enabled Add-on Packs — accessible WCAG AA contrast */}
+            <Text style={styles.sectionLbl}>Add-on Packs</Text>
+            <View style={styles.featGrid}>
+              {ADDON_PACK_OPTIONS.map((a) => {
+                const on = Boolean(addons[a.key]);
+                return (
+                  <View key={a.key} style={[styles.featPill, on ? styles.featPillOn : styles.featPillOff]}>
+                    <Text style={[styles.featIcon, on ? styles.featTextOn : styles.featTextOff]}>{on ? '✓' : '✕'}</Text>
+                    <Text style={[styles.featText, on ? styles.featTextOn : styles.featTextOff]}>{a.label}</Text>
+                  </View>
+                );
+              })}
+            </View>
+
+            {/* Included & Excluded Features */}
+            {currentFeatures.length > 0 ? (
+              <>
+                <Text style={styles.sectionLbl}>Included &amp; Excluded Features</Text>
+                <View style={styles.featGrid}>
+                  {currentFeatures.map((f: any) => {
+                    const on = Boolean(f.is_included);
+                    return (
+                      <View key={f.key} style={[styles.featPill, on ? styles.featPillOn : styles.featPillOff]}>
+                        <Text style={[styles.featIcon, on ? styles.featTextOn : styles.featTextOff]}>{on ? '✓' : '✕'}</Text>
+                        <Text style={[styles.featText, on ? styles.featTextOn : styles.featTextOff]}>{f.name}</Text>
+                      </View>
+                    );
+                  })}
+                </View>
+              </>
+            ) : null}
+          </Card>
+
+          {/* AVAILABLE PLANS */}
+          <Text style={styles.plansHeading}>Available Plans (Tap to View Features)</Text>
+          <View style={styles.plansGrid}>
+            {plans.map((p) => {
+              const isOpen = expandedId === p.id;
+              const isCurrent = sub?.plan_id === p.id;
+              const priceInr = formatNumber(Number(p.price_paise) / 100);
+              const validityTxt = Number(p.validity_days) >= 360 ? 'year' : Number(p.validity_days) === 30 ? 'month' : plural(p.validity_days, 'day');
+
+              return (
+                <Card key={p.id} style={[styles.planCard, isCurrent && { borderColor: theme.accent, borderWidth: 1.5 }]}>
+                  <Pressable onPress={() => setExpandedId(isOpen ? null : p.id)}>
+                    <View style={styles.planCardTop}>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center', flex: 1, minWidth: 0 }}>
+                        <Badge label={p.code} color={theme.accent} />
+                        {isCurrent ? <Badge label="Current Plan" color="#16A34A" /> : null}
+                      </View>
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: theme.primary, flexShrink: 0 }}>
+                        {isOpen ? 'Hide ▲' : 'Features ▼'}
+                      </Text>
+                    </View>
+
+                    <Text style={[styles.planName, { color: theme.text }]}>{p.name}</Text>
+                    <Text style={[styles.planPrice, { color: theme.primary }]}>
+                      ₹{priceInr} <Text style={styles.planCycle}>/ {validityTxt}</Text>
+                    </Text>
+
+                    <View style={styles.limitSummaryRow}>
+                      <Text style={styles.limitText}>Up to {plural(p.max_students, 'student')}</Text>
+                      <Text style={styles.limitDot}>·</Text>
+                      <Text style={styles.limitText}>{plural(p.max_staff, 'staff', 'staff')}</Text>
+                      <Text style={styles.limitDot}>·</Text>
+                      <Text style={styles.limitText}>{plural(p.max_devices, 'device')}</Text>
+                      <Text style={styles.limitDot}>·</Text>
+                      <Text style={styles.limitText}>{plural(p.max_institutions, 'unit')}</Text>
+                    </View>
+                  </Pressable>
+
+                  {isOpen && (p.features ?? []).length > 0 ? (
+                    <View style={styles.planFeatList}>
+                      {(p.features ?? []).map((f: any) => {
+                        const on = Boolean(f.is_included);
+                        return (
+                          <View key={f.key} style={styles.planFeatRow}>
+                            <Text style={[styles.featIcon, on ? styles.featTextOn : styles.featTextOff]}>{on ? '✓' : '✕'}</Text>
+                            <Text style={[styles.featText, on ? styles.featTextOn : styles.featTextOff, { flex: 1, minWidth: 0 }]}>
+                              {f.name}
+                            </Text>
+                          </View>
+                        );
+                      })}
+                    </View>
+                  ) : null}
+
+                  <Button
+                    label={isCurrent ? 'Renew / Test Checkout' : 'Buy / Upgrade (Test Mode)'}
+                    variant={isCurrent ? 'primary' : 'accent'}
+                    onPress={() => upgrade(p.id, p.name)}
+                  />
+                </Card>
+              );
+            })}
+          </View>
+        </>
+      )}
+      <Toast message={toast} onDismiss={() => setToast(null)} />
+    </AppShell>
+  );
+}
+
+const styles = StyleSheet.create({
+  activeCard: { borderWidth: 2, padding: 16 },
+  activeHeader: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 },
+  eyebrow: { fontSize: 10.5, fontWeight: '800', color: '#0D9488', letterSpacing: 0.9 },
+  activePlanTitle: { fontSize: 22, fontWeight: '900', marginTop: 3, lineHeight: 28, flexShrink: 1 },
+  headerBadges: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center', maxWidth: '100%', flexShrink: 1 },
+  metaPillRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 },
+  metaPill: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#F8FAFC', maxWidth: '100%' },
+  metaPillLbl: { fontSize: 11.5, fontWeight: '600', color: '#64748B' },
+  metaPillVal: { fontSize: 12, fontWeight: '800', color: '#0F2747' },
+  sectionLbl: { fontSize: 13, fontWeight: '800', color: '#0F2747', marginTop: 16, marginBottom: 8 },
+  usageGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  usageBox: { flex: 1, minWidth: 125, backgroundColor: '#F8FAFC', borderRadius: 10, borderWidth: 1, borderColor: '#E2E8F0', paddingHorizontal: 12, paddingVertical: 10 },
+  usageLabel: { fontSize: 11, fontWeight: '700', color: '#64748B', textTransform: 'uppercase', letterSpacing: 0.4 },
+  usageValue: { fontSize: 18, fontWeight: '900', color: '#0F2747', marginTop: 2 },
+  usageMax: { fontSize: 12.5, fontWeight: '600', color: '#64748B' },
+  usageTrack: { height: 5, borderRadius: 999, backgroundColor: '#E2E8F0', marginTop: 7, overflow: 'hidden' },
+  usageFill: { height: '100%', borderRadius: 999 },
+  featGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  featPill: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1, maxWidth: '100%' },
+  featPillOn: { borderColor: '#86EFAC', backgroundColor: '#F0FDF4' },
+  featPillOff: { borderColor: '#CBD5E1', backgroundColor: '#F1F5F9' },
+  featIcon: { fontSize: 12, fontWeight: '900', lineHeight: 16 },
+  featText: { fontSize: 12, fontWeight: '700', lineHeight: 16, flexShrink: 1 },
+  featTextOn: { color: '#166534' },
+  featTextOff: { color: '#475569' },
+  plansHeading: { fontSize: 17, fontWeight: '900', color: '#0F2747', marginBottom: 10 },
+  plansGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 14 },
+  planCard: { flex: 1, minWidth: 240, maxWidth: '100%' },
+  planCardTop: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 },
+  planName: { fontSize: 18, fontWeight: '800', marginTop: 10 },
+  planPrice: { fontSize: 23, fontWeight: '900', marginVertical: 6 },
+  planCycle: { fontSize: 13.5, fontWeight: '600', color: '#64748B' },
+  limitSummaryRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 5, marginBottom: 12 },
+  limitText: { fontSize: 12.5, color: '#475569', fontWeight: '600' },
+  limitDot: { fontSize: 12.5, color: '#94A3B8', fontWeight: '900' },
+  planFeatList: { borderTopWidth: 1, borderColor: '#E2E8F0', paddingTop: 10, marginBottom: 12, gap: 6 },
+  planFeatRow: { flexDirection: 'row', alignItems: 'center', gap: 7 }
+});

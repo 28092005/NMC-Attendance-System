@@ -1,0 +1,342 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { apiRequest } from '@/api/client';
+import { AppShell } from '@/components/AppShell';
+import { TypeaheadSearch, type TypeaheadItem } from '@/components/TypeaheadSearch';
+import { Badge, Banner, Button, Card, FormField, LoadingView, Toast } from '@/components/ui';
+import { useAuth } from '@/state/AuthContext';
+import { useTheme } from '@/theme/ThemeContext';
+import { formatStatusLabel } from '@/utils/format';
+
+const PASS_TYPES = ['EARLY_EXIT', 'HALF_DAY', 'MEDICAL', 'EMERGENCY', 'OFFICIAL', 'OTHER'] as const;
+const FILTER_STATUSES = [
+  { key: 'ALL', label: 'All' },
+  { key: 'PENDING_FINAL', label: 'Pending Principal' },
+  { key: 'APPROVED', label: 'Approved' },
+  { key: 'CHECKED_OUT', label: 'Checked Out' },
+  { key: 'REJECTED', label: 'Rejected' },
+  { key: 'CANCELLED', label: 'Cancelled' }
+];
+
+export default function GatePassesScreen() {
+  const { activeInstitution, user, hasPermission, lastWsEvent } = useAuth();
+  const { theme } = useTheme();
+  const isClassTeacherScoped =
+    !user?.isSuperAdmin &&
+    !user?.isTenantAdmin &&
+    !hasPermission('passes.approve_final') &&
+    user?.teacherScope === 'CLASS_TEACHER';
+
+  const [items, setItems] = useState<any[]>([]);
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // Request form with instant auto-suggest!
+  const [searchQ, setSearchQ] = useState('');
+  const [selectedPerson, setSelectedPerson] = useState<any>(null);
+  const [passType, setPassType] = useState<(typeof PASS_TYPES)[number]>('EARLY_EXIT');
+  const [otherPassType, setOtherPassType] = useState('');
+  const [reason, setReason] = useState('');
+  const [exitTime, setExitTime] = useState('13:30');
+  const [submitting, setSubmitting] = useState(false);
+  const [approveTarget, setApproveTarget] = useState<any | null>(null);
+  const [schedDate, setSchedDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [schedTime, setSchedTime] = useState('14:00');
+
+  const loadPasses = useCallback(async () => {
+    if (!activeInstitution) return;
+    setLoading(true);
+    try {
+      const qs = new URLSearchParams({ institutionId: activeInstitution.id, status: statusFilter });
+      const res = await apiRequest<any>(`/api/v1/gate-passes?${qs.toString()}`);
+      setItems(res.items ?? []);
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setLoading(false);
+    }
+  }, [activeInstitution?.id, statusFilter]);
+
+  useEffect(() => {
+    void loadPasses();
+  }, [loadPasses]);
+
+  useEffect(() => {
+    if (lastWsEvent?.type === 'alert.created') {
+      void loadPasses();
+    }
+  }, [lastWsEvent?.timestamp]);
+
+  const fetchPeopleSuggestions = useCallback(
+    async (query: string): Promise<TypeaheadItem[]> => {
+      if (!activeInstitution) return [];
+      const qs = new URLSearchParams({ institutionId: activeInstitution.id, search: query });
+      const res = await apiRequest<any>(`/api/v1/people-lookup?${qs.toString()}`);
+      return (res.items ?? []).map((p: any) => ({
+        id: p.id,
+        title: p.full_name,
+        subtitle: `${p.unique_id}${p.class_name ? ` · ${p.class_name}${p.section ? `-${p.section}` : ''}` : ''}`,
+        badge: p.person_type,
+        raw: p
+      }));
+    },
+    [activeInstitution?.id]
+  );
+
+  const submitPass = async () => {
+    if (!activeInstitution) return;
+    if (!selectedPerson && !user?.linkedPersonId) {
+      setErr('Type and select a student or staff member first.');
+      return;
+    }
+    if (reason.trim().length < 3) {
+      setErr('Please enter a reason (min 3 characters).');
+      return;
+    }
+    if (passType === 'OTHER' && !otherPassType.trim()) {
+      setErr('Please specify the custom gate pass type for "Others".');
+      return;
+    }
+    setSubmitting(true);
+    setErr(null);
+    try {
+      const today = new Date().toISOString().slice(0, 10);
+      await apiRequest('/api/v1/gate-passes', {
+        method: 'POST',
+        body: JSON.stringify({
+          institution_id: activeInstitution.id,
+          person_id: selectedPerson?.id ?? user?.linkedPersonId,
+          pass_type: passType,
+          other_reason: passType === 'OTHER' ? otherPassType.trim() : null,
+          reason: reason.trim(),
+          requested_exit_at: new Date(`${today}T${exitTime}:00`).toISOString()
+        })
+      });
+      setReason('');
+      setOtherPassType('');
+      setSelectedPerson(null);
+      setSearchQ('');
+      setToast('Gate pass sent directly for Principal approval');
+      await loadPasses();
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const act = async (id: string, action: 'APPROVE_FINAL' | 'REJECT' | 'CHECK_OUT' | 'CANCEL', scheduledExitAt?: string) => {
+    try {
+      await apiRequest(`/api/v1/gate-passes/${id}/action`, {
+        method: 'POST',
+        body: JSON.stringify({ action, ...(scheduledExitAt ? { scheduled_exit_at: scheduledExitAt } : {}) })
+      });
+      setApproveTarget(null);
+      setToast(`Gate pass updated: ${formatStatusLabel(action)}`);
+      await loadPasses();
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  };
+
+  return (
+    <AppShell
+      title="Gate Pass Requests & Approvals"
+      subtitle="Direct Principal flow: Request → Principal Approval → Gate Check-Out"
+      headerRight={<Button label="Refresh" variant="outline" onPress={loadPasses} />}
+    >
+      {err ? <Banner message={err} tone="error" /> : null}
+      {isClassTeacherScoped ? (
+        <Banner
+          tone="info"
+          message={`Class Teacher scope active: showing gate passes for your assigned class(es): ${(user?.assignedClasses ?? []).join(', ') || 'None'}. Final approvals go to Principal.`}
+        />
+      ) : null}
+      <View style={{ gap: 14 }}>
+        {/* New Gate Pass Form */}
+        {(hasPermission('passes.request') || hasPermission('passes.approve_final')) ? (
+          <Card style={{ overflow: 'visible' as any, zIndex: 30 }}>
+            <Text style={styles.secTitle}>Request New Gate Pass</Text>
+            {!user?.linkedPersonId ? (
+              <View style={{ gap: 8, marginBottom: 10, zIndex: 40 }}>
+                <TypeaheadSearch
+                  label="Search Student / Staff (auto-suggest as you type)"
+                  value={searchQ}
+                  onChangeText={(t) => {
+                    setSearchQ(t);
+                    if (!t.trim()) setSelectedPerson(null);
+                  }}
+                  onFetch={fetchPeopleSuggestions}
+                  onSelect={(item) => {
+                    setSelectedPerson(item.raw);
+                    setSearchQ(`${item.title} (${item.raw.unique_id})`);
+                  }}
+                  placeholder="Type first letter, name, or SRN..."
+                />
+                {selectedPerson ? (
+                  <Badge label={`Selected: ${selectedPerson.full_name} (${selectedPerson.unique_id})`} color="#0D9488" />
+                ) : null}
+              </View>
+            ) : null}
+
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+              {PASS_TYPES.map((t) => (
+                <Pressable
+                  key={t}
+                  onPress={() => setPassType(t)}
+                  style={[styles.chip, passType === t && { backgroundColor: theme.primary, borderColor: theme.primary }]}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: passType === t ? '#FFFFFF' : '#334155' }}>
+                    {t === 'OTHER' ? 'Others' : formatStatusLabel(t)}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            {passType === 'OTHER' ? (
+              <FormField
+                label="Specify Other Gate Pass Type"
+                required
+                value={otherPassType}
+                onChangeText={setOtherPassType}
+                placeholder="e.g. Sports Event, Document Pickup, Family Visit"
+              />
+            ) : null}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+              <View style={{ flex: 2, minWidth: 200 }}>
+                <FormField label="Reason" required value={reason} onChangeText={setReason} placeholder="e.g. Doctor appointment" />
+              </View>
+              <View style={{ flex: 1, minWidth: 140 }}>
+                <FormField label="Exit Time (HH:MM 24h)" value={exitTime} onChangeText={setExitTime} placeholder="13:30" />
+              </View>
+            </View>
+            <Button label="Submit to Principal" variant="accent" loading={submitting} onPress={submitPass} />
+          </Card>
+        ) : null}
+
+        {/* Approval Queue */}
+        {approveTarget ? (
+          <Card style={{ borderColor: '#0D9488', borderWidth: 2, backgroundColor: '#F0FDFA' }}>
+            <Text style={styles.secTitle}>Schedule Pickup Date &amp; Time — {approveTarget.person_name}</Text>
+            <Text style={{ fontSize: 12.5, color: '#334155', marginBottom: 10 }}>
+              Set the exact date &amp; time the parent can pick up the student. Exit will be blocked before this scheduled time, and the Parent will be notified via Bell.
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+              <View style={{ flex: 1, minWidth: 160 }}>
+                <FormField label="Scheduled Date (YYYY-MM-DD)" required value={schedDate} onChangeText={setSchedDate} placeholder="2026-12-31" />
+              </View>
+              <View style={{ flex: 1, minWidth: 140 }}>
+                <FormField label="Scheduled Time (HH:MM 24h)" required value={schedTime} onChangeText={setSchedTime} placeholder="14:00" />
+              </View>
+            </View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              <Button
+                label="Confirm Approval & Send Time to Parent"
+                variant="accent"
+                onPress={() => {
+                  const iso = new Date(`${schedDate}T${schedTime}:00`).toISOString();
+                  void act(approveTarget.id, 'APPROVE_FINAL', iso);
+                }}
+              />
+              <Button label="Cancel" variant="outline" onPress={() => setApproveTarget(null)} />
+            </View>
+          </Card>
+        ) : null}
+
+        <Card>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: statusFilter === 'APPROVED' ? 6 : 12 }}>
+            {FILTER_STATUSES.map((s) => (
+              <Pressable
+                key={s.key}
+                onPress={() => setStatusFilter(s.key)}
+                style={[styles.chip, statusFilter === s.key && { backgroundColor: theme.accent, borderColor: theme.accent }]}
+              >
+                <Text style={{ fontSize: 11.5, fontWeight: '700', color: statusFilter === s.key ? '#FFFFFF' : '#334155' }}>
+                  {s.label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          {statusFilter === 'APPROVED' ? (
+            <Text style={{ fontSize: 11.5, color: '#64748B', marginBottom: 10 }}>
+              Showing Principal-approved passes waiting for Gate Exit scan (they move to Checked Out only after scanning in Gate Exit mode).
+            </Text>
+          ) : null}
+
+          {loading ? (
+            <LoadingView />
+          ) : items.length === 0 ? (
+            <Text style={{ color: '#64748B', fontSize: 13 }}>No gate pass requests found for this filter.</Text>
+          ) : (
+            items.map((p) => {
+              const color =
+                p.status === 'APPROVED' || p.status === 'CHECKED_OUT'
+                  ? '#166534'
+                  : p.status === 'REJECTED' || p.status === 'CANCELLED'
+                    ? '#B91C1C'
+                    : '#C2410C';
+              const displayStatus =
+                p.status === 'PENDING_FINAL' || p.status === 'PENDING_CLASS'
+                  ? 'Pending Principal'
+                  : formatStatusLabel(p.status);
+              return (
+                <View key={p.id} style={styles.rowItem}>
+                  <View style={{ flex: 1, minWidth: 200 }}>
+                    <Text style={{ fontWeight: '800', color: '#0F172A' }}>
+                      {p.person_name} ({p.unique_id}) · {p.pass_type === 'OTHER' && p.other_reason ? `Other (${p.other_reason})` : formatStatusLabel(p.pass_type)}
+                    </Text>
+                    <Text style={{ fontSize: 12.5, color: '#475569' }}>{p.reason}</Text>
+                    <Text style={{ fontSize: 11.5, color: '#64748B' }}>
+                      By {p.requested_by_name}
+                      {p.final_approved_by_name ? ` · Principal: ${p.final_approved_by_name}` : ''}
+                      {p.scheduled_exit_at ? ` · Pickup: ${new Date(p.scheduled_exit_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true })}` : ''}
+                      {p.checked_out_by_name ? ` · Out: ${p.checked_out_by_name}` : ''}
+                    </Text>
+                  </View>
+                  <Badge label={displayStatus} color={color} />
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    {(p.status === 'PENDING_CLASS' || p.status === 'PENDING_FINAL') && hasPermission('passes.approve_final') ? (
+                      <Button
+                        label="Principal Approve"
+                        variant="accent"
+                        onPress={() => {
+                          setApproveTarget(p);
+                          const d = p.requested_exit_at ? new Date(p.requested_exit_at) : new Date();
+                          setSchedDate(d.toISOString().slice(0, 10));
+                          setSchedTime(`${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`);
+                        }}
+                      />
+                    ) : null}
+                    {p.status === 'APPROVED' && (hasPermission('scanner.gate_exit') || hasPermission('passes.approve_final')) ? (
+                      <Button label="Mark Checked Out" variant="primary" onPress={() => act(p.id, 'CHECK_OUT')} />
+                    ) : null}
+                    {(p.status === 'PENDING_CLASS' || p.status === 'PENDING_FINAL') && hasPermission('passes.approve_final') ? (
+                      <Button label="Reject" variant="danger" onPress={() => act(p.id, 'REJECT')} />
+                    ) : null}
+                  </View>
+                </View>
+              );
+            })
+          )}
+        </Card>
+      </View>
+      <Toast message={toast} onDismiss={() => setToast(null)} />
+    </AppShell>
+  );
+}
+
+const styles = StyleSheet.create({
+  secTitle: { fontSize: 16, fontWeight: '800', color: '#0F2747', marginBottom: 8 },
+  chip: { paddingHorizontal: 11, paddingVertical: 7, borderRadius: 999, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFFFFF' },
+  rowItem: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingVertical: 10,
+    borderTopWidth: 1,
+    borderColor: '#E2E8F0'
+  }
+});

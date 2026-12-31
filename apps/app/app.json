@@ -1,0 +1,21 @@
+{
+  "expo": {
+    "name": "Campus Smart Attendance",
+    "slug": "campus-smart-attendance",
+    "scheme": "campus-attendance",
+    "version": "0.1.0",
+    "orientation": "default",
+    "userInterfaceStyle": "light",
+    "web": {
+      "bundler": "metro",
+      "output": "single",
+      "name": "Campus Smart Attendance"
+    },
+    "plugins": [
+      "expo-router"
+    ],
+    "experiments": {
+      "typedRoutes": false
+    }
+  }
+}

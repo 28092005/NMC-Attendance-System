@@ -1,0 +1,579 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import {
+  ALL_SCREENS,
+  alertRouteItemSchema,
+  approvalRouteItemSchema,
+  createRoleSchema,
+  createUserSchema,
+  formatIndianPhone,
+  updateUserSchema
+} from '@campus/shared';
+import { withDbContext } from '../../db/pool.js';
+import { requirePermission } from '../../plugins/auth.js';
+import { writeAuditLog } from '../../utils/audit.js';
+import { hashSecret } from '../../utils/crypto.js';
+import { validatePasswordStrength } from '../../utils/passwordPolicy.js';
+
+export function registerRbacRoutes(app: FastifyInstance): void {
+  // Permission catalog + screens list for the Role Builder UI
+  app.get('/api/v1/permissions', { preHandler: [requirePermission('roles', 'read')] }, async () => {
+    return withDbContext({ isSuperAdmin: true }, async (client) => {
+      const res = await client.query('SELECT * FROM permissions ORDER BY module, action');
+      return { items: res.rows, screens: ALL_SCREENS };
+    });
+  });
+
+  app.get('/api/v1/roles', { preHandler: [requirePermission('roles', 'read')] }, async (req) => {
+    const { institutionId } = req.query as { institutionId?: string };
+    const u = req.authUser!;
+    return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const params: unknown[] = [u.tenantId];
+      let instFilter = '';
+      if (institutionId) {
+        params.push(institutionId);
+        instFilter = 'AND r.institution_id = $2';
+      }
+      const res = await client.query(
+        `SELECT r.*,
+           COALESCE(
+             (SELECT json_agg(p.module || '.' || p.action ORDER BY p.module, p.action)
+              FROM role_permissions rp
+              JOIN permissions p ON p.id = rp.permission_id
+              WHERE rp.role_id = r.id AND rp.tenant_id = r.tenant_id),
+             '[]'::json
+           ) AS permission_keys,
+           (SELECT count(*)::int FROM user_roles ur WHERE ur.role_id = r.id AND ur.tenant_id = r.tenant_id) AS member_count
+         FROM roles r
+         WHERE r.tenant_id = $1 ${instFilter}
+         ORDER BY r.is_template_seed DESC, r.name ASC`,
+        params
+      );
+      return { items: res.rows };
+    });
+  });
+
+  app.post('/api/v1/roles', { preHandler: [requirePermission('roles', 'manage')] }, async (req, reply) => {
+    const body = createRoleSchema.parse(req.body);
+    const u = req.authUser!;
+    const created = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const rRes = await client.query(
+        `INSERT INTO roles (tenant_id, institution_id, code, name, description, default_screen, is_active, is_template_seed, allowed_platforms, allowed_screens, allowed_menus)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,FALSE,$8::text[],$9::jsonb,$10::jsonb)
+         RETURNING *`,
+        [
+          u.tenantId,
+          body.institution_id ?? null,
+          body.code,
+          body.name,
+          body.description ?? '',
+          body.default_screen ?? null,
+          body.is_active ?? true,
+          body.allowed_platforms,
+          JSON.stringify(body.allowed_screens),
+          JSON.stringify(body.allowed_menus)
+        ]
+      );
+      const role = rRes.rows[0];
+
+      if (body.permission_keys.length) {
+        const pRes = await client.query<{ id: string }>(
+          `SELECT id FROM permissions WHERE (module || '.' || action) = ANY($1::text[])`,
+          [body.permission_keys]
+        );
+        for (const p of pRes.rows) {
+          await client.query(
+            `INSERT INTO role_permissions (tenant_id, role_id, permission_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`,
+            [u.tenantId, role.id, p.id]
+          );
+        }
+      }
+
+      await writeAuditLog(client, {
+        tenantId: u.tenantId,
+        actorType: 'USER',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: 'ROLE_CREATED',
+        entityType: 'roles',
+        entityId: role.id,
+        newValue: body,
+        ipAddress: req.ip
+      });
+      return { ...role, permission_keys: body.permission_keys };
+    });
+    return reply.code(201).send(created);
+  });
+
+  app.put('/api/v1/roles/:id', { preHandler: [requirePermission('roles', 'manage')] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = createRoleSchema.partial().parse(req.body);
+    const u = req.authUser!;
+    const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const oldRes = await client.query('SELECT * FROM roles WHERE id = $1 AND tenant_id = $2', [id, u.tenantId]);
+      if (!oldRes.rowCount) return null;
+      const oldRow = oldRes.rows[0];
+
+      const res = await client.query(
+        `UPDATE roles
+         SET name=$1, description=$2, default_screen=$3, is_active=$4, allowed_platforms=$5::text[], allowed_screens=$6::jsonb, allowed_menus=$7::jsonb
+         WHERE id=$8 AND tenant_id=$9 RETURNING *`,
+        [
+          body.name ?? oldRow.name,
+          body.description ?? oldRow.description,
+          body.default_screen !== undefined ? body.default_screen : oldRow.default_screen,
+          body.is_active !== undefined ? body.is_active : oldRow.is_active,
+          body.allowed_platforms ?? oldRow.allowed_platforms,
+          JSON.stringify(body.allowed_screens ?? oldRow.allowed_screens),
+          JSON.stringify(body.allowed_menus ?? oldRow.allowed_menus),
+          id,
+          u.tenantId
+        ]
+      );
+
+      if (body.permission_keys) {
+        await client.query('DELETE FROM role_permissions WHERE role_id = $1 AND tenant_id = $2', [id, u.tenantId]);
+        if (body.permission_keys.length) {
+          const pRes = await client.query<{ id: string }>(
+            `SELECT id FROM permissions WHERE (module || '.' || action) = ANY($1::text[])`,
+            [body.permission_keys]
+          );
+          for (const p of pRes.rows) {
+            await client.query(
+              `INSERT INTO role_permissions (tenant_id, role_id, permission_id) VALUES ($1,$2,$3)`,
+              [u.tenantId, id, p.id]
+            );
+          }
+        }
+      }
+
+      await writeAuditLog(client, {
+        tenantId: u.tenantId,
+        actorType: 'USER',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: 'ROLE_UPDATED',
+        entityType: 'roles',
+        entityId: id,
+        oldValue: oldRow,
+        newValue: body,
+        ipAddress: req.ip
+      });
+      return res.rows[0];
+    });
+    if (!out) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Role not found' });
+    return reply.send(out);
+  });
+
+  app.delete('/api/v1/roles/:id', { preHandler: [requirePermission('roles', 'manage')] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const u = req.authUser!;
+    const ok = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const oldRes = await client.query('SELECT * FROM roles WHERE id = $1 AND tenant_id = $2', [id, u.tenantId]);
+      if (!oldRes.rowCount) return false;
+      await client.query('DELETE FROM roles WHERE id = $1 AND tenant_id = $2', [id, u.tenantId]);
+      await writeAuditLog(client, {
+        tenantId: u.tenantId,
+        actorType: 'USER',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: 'ROLE_DELETED',
+        entityType: 'roles',
+        entityId: id,
+        oldValue: oldRes.rows[0],
+        ipAddress: req.ip
+      });
+      return true;
+    });
+    if (!ok) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Role not found' });
+    return reply.send({ ok: true });
+  });
+
+  // Users CRUD & Role Assignment (scoped to active institution when institutionId query param is provided)
+  app.get('/api/v1/users', { preHandler: [requirePermission('users', 'read')] }, async (req) => {
+    const { institutionId } = req.query as { institutionId?: string };
+    const u = req.authUser!;
+    return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const params: unknown[] = [u.tenantId];
+      let instFilter = '';
+      if (institutionId) {
+        params.push(institutionId);
+        // Show users assigned to this specific unit, plus tenant-wide root admins
+        instFilter = 'AND (u.institution_id = $2 OR u.is_tenant_admin = TRUE)';
+      }
+      const res = await client.query(
+        `SELECT u.id, u.institution_id, u.username, u.email, u.phone, u.full_name, u.user_category,
+                u.is_tenant_admin, u.is_active, u.must_change_password, u.linked_person_id,
+                u.teacher_scope, u.assigned_classes, u.view_classes,
+                u.is_unavailable, u.last_login_at, u.created_at,
+                (SELECT json_build_object('id', p.id, 'full_name', p.full_name, 'unique_id', p.unique_id, 'class_name', p.class_name, 'section', p.section)
+                 FROM people p WHERE p.id = u.linked_person_id AND p.tenant_id = u.tenant_id) AS linked_person,
+                COALESCE(
+                  (SELECT json_agg(json_build_object('id', r.id, 'name', r.name, 'code', r.code, 'allowed_platforms', r.allowed_platforms))
+                   FROM user_roles ur JOIN roles r ON r.id = ur.role_id
+                   WHERE ur.user_id = u.id AND ur.tenant_id = u.tenant_id),
+                  '[]'::json
+                ) AS roles
+         FROM users u
+         WHERE u.tenant_id = $1 ${instFilter}
+         ORDER BY u.created_at DESC`,
+        params
+      );
+      return { items: res.rows };
+    });
+  });
+
+  app.post('/api/v1/users', { preHandler: [requirePermission('users', 'manage')] }, async (req, reply) => {
+    const body = createUserSchema.parse(req.body);
+    const pwCheck = validatePasswordStrength(body.password);
+    if (!pwCheck.ok) {
+      return reply.code(400).send({ error: 'WEAK_PASSWORD', message: pwCheck.message });
+    }
+    const u = req.authUser!;
+    const cleanPhone = body.phone?.trim() ? formatIndianPhone(body.phone) : null;
+    const cleanClasses = Array.from(new Set(body.assigned_classes.map((c) => c.trim()).filter(Boolean)));
+    const cleanViewClasses = Array.from(new Set((body.view_classes ?? []).map((c) => c.trim()).filter(Boolean)));
+    if (!body.is_tenant_admin && body.teacher_scope === 'CLASS_TEACHER' && cleanClasses.length === 0) {
+      return reply.code(400).send({
+        error: 'CLASS_REQUIRED',
+        message: 'Class Teacher account requires at least one assigned class/section (or choose Non-Class Teacher — View All).'
+      });
+    }
+    const pwHash = await hashSecret(body.password);
+    const created = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const tRes = await client.query<{ require_first_login_pw_change: boolean }>(
+        'SELECT require_first_login_pw_change FROM tenants WHERE id = $1 LIMIT 1',
+        [u.tenantId]
+      );
+      const mustChange = tRes.rows[0]?.require_first_login_pw_change ?? true;
+      const res = await client.query(
+        `INSERT INTO users (tenant_id, institution_id, email, phone, username, password_hash, full_name, is_tenant_admin, user_category, linked_person_id, teacher_scope, assigned_classes, view_classes, must_change_password)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::text[],$13::text[],$14)
+         RETURNING id, institution_id, username, email, phone, full_name, is_tenant_admin, is_active, linked_person_id, teacher_scope, assigned_classes, view_classes, must_change_password, created_at`,
+        [
+          u.tenantId,
+          body.is_tenant_admin ? null : (body.institution_id ?? null),
+          body.email ?? null,
+          cleanPhone,
+          body.username,
+          pwHash,
+          body.full_name,
+          body.is_tenant_admin,
+          body.is_tenant_admin ? 'ADMIN' : 'STAFF',
+          body.linked_person_id ?? null,
+          body.is_tenant_admin ? 'ALL_CLASSES' : body.teacher_scope,
+          body.is_tenant_admin ? [] : cleanClasses,
+          body.is_tenant_admin ? [] : cleanViewClasses,
+          mustChange
+        ]
+      );
+      const user = res.rows[0];
+      for (const roleId of body.role_ids) {
+        await client.query(
+          `INSERT INTO user_roles (tenant_id, user_id, role_id, institution_id, granted_by)
+           VALUES ($1,$2,$3,$4,$5)`,
+          [u.tenantId, user.id, roleId, body.institution_id ?? null, u.id]
+        );
+      }
+      await writeAuditLog(client, {
+        tenantId: u.tenantId,
+        actorType: 'USER',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: 'USER_CREATED',
+        entityType: 'users',
+        entityId: user.id,
+        newValue: { username: user.username, role_ids: body.role_ids, teacher_scope: user.teacher_scope, assigned_classes: user.assigned_classes },
+        ipAddress: req.ip
+      });
+      return user;
+    });
+    return reply.code(201).send(created);
+  });
+
+  app.put('/api/v1/users/:id', { preHandler: [requirePermission('users', 'manage')] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = updateUserSchema.parse(req.body);
+    const u = req.authUser!;
+    const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const oldRes = await client.query('SELECT * FROM users WHERE id = $1 AND tenant_id = $2', [id, u.tenantId]);
+      if (!oldRes.rowCount) return { code: 404 as const, message: 'User not found' };
+      const cur = oldRes.rows[0];
+
+      const nextScope = cur.is_tenant_admin ? 'ALL_CLASSES' : (body.teacher_scope ?? cur.teacher_scope ?? 'ALL_CLASSES');
+      const nextClasses = cur.is_tenant_admin
+        ? []
+        : Array.from(new Set((body.assigned_classes ?? cur.assigned_classes ?? []).map((c: string) => c.trim()).filter(Boolean)));
+      const nextViewClasses = cur.is_tenant_admin
+        ? []
+        : Array.from(new Set((body.view_classes ?? cur.view_classes ?? []).map((c: string) => c.trim()).filter(Boolean)));
+
+      if (!cur.is_tenant_admin && nextScope === 'CLASS_TEACHER' && nextClasses.length === 0) {
+        return {
+          code: 400 as const,
+          message: 'Class Teacher account requires at least one assigned class/section (or choose Non-Class Teacher — View All).'
+        };
+      }
+
+      const nextPhone =
+        body.phone !== undefined ? (body.phone?.trim() ? formatIndianPhone(body.phone) : null) : cur.phone;
+
+      const upd = await client.query(
+        `UPDATE users
+         SET full_name = $1,
+             email = $2,
+             phone = $3,
+             is_active = $4,
+             linked_person_id = $5,
+             teacher_scope = $6,
+             assigned_classes = $7::text[],
+             view_classes = $8::text[]
+         WHERE id = $9 AND tenant_id = $10
+         RETURNING id, institution_id, username, email, phone, full_name, is_tenant_admin, is_active, linked_person_id, teacher_scope, assigned_classes, view_classes`,
+        [
+          body.full_name ?? cur.full_name,
+          body.email !== undefined ? body.email : cur.email,
+          nextPhone,
+          body.is_active !== undefined ? body.is_active : cur.is_active,
+          body.linked_person_id !== undefined ? body.linked_person_id : cur.linked_person_id,
+          nextScope,
+          nextClasses,
+          nextViewClasses,
+          id,
+          u.tenantId
+        ]
+      );
+
+      if (body.role_ids) {
+        await client.query('DELETE FROM user_roles WHERE tenant_id = $1 AND user_id = $2', [u.tenantId, id]);
+        for (const rid of body.role_ids) {
+          await client.query(
+            'INSERT INTO user_roles (tenant_id, user_id, role_id, institution_id, granted_by) VALUES ($1,$2,$3,$4,$5)',
+            [u.tenantId, id, rid, body.institution_id ?? cur.institution_id ?? null, u.id]
+          );
+        }
+      }
+
+      await writeAuditLog(client, {
+        tenantId: u.tenantId,
+        actorType: 'USER',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: 'USER_UPDATED',
+        entityType: 'users',
+        entityId: id,
+        newValue: body,
+        ipAddress: req.ip
+      });
+      return { code: 200 as const, user: upd.rows[0] };
+    });
+    if (out.code !== 200) return reply.code(out.code).send({ error: out.code === 404 ? 'NOT_FOUND' : 'VALIDATION_ERROR', message: out.message });
+    return reply.send(out.user);
+  });
+
+  app.put('/api/v1/users/:id/roles', { preHandler: [requirePermission('users', 'manage')] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const { role_ids, institution_id } = z
+      .object({ role_ids: z.array(z.string().uuid()), institution_id: z.string().uuid().nullable().optional() })
+      .parse(req.body);
+    const u = req.authUser!;
+    await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      await client.query('DELETE FROM user_roles WHERE tenant_id = $1 AND user_id = $2', [u.tenantId, id]);
+      for (const rid of role_ids) {
+        await client.query(
+          'INSERT INTO user_roles (tenant_id, user_id, role_id, institution_id, granted_by) VALUES ($1,$2,$3,$4,$5)',
+          [u.tenantId, id, rid, institution_id ?? null, u.id]
+        );
+      }
+      await writeAuditLog(client, {
+        tenantId: u.tenantId,
+        actorType: 'USER',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: 'USER_ROLES_UPDATED',
+        entityType: 'users',
+        entityId: id,
+        newValue: { role_ids },
+        ipAddress: req.ip
+      });
+    });
+    return reply.send({ ok: true });
+  });
+
+  app.put('/api/v1/users/:id/link-person', { preHandler: [requirePermission('users', 'manage')] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const { linked_person_id } = z
+      .object({ linked_person_id: z.string().uuid().nullable() })
+      .parse(req.body);
+    const u = req.authUser!;
+    const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const res = await client.query(
+        'UPDATE users SET linked_person_id = $1 WHERE id = $2 AND tenant_id = $3 RETURNING id, linked_person_id',
+        [linked_person_id, id, u.tenantId]
+      );
+      return res.rows[0] ?? null;
+    });
+    if (!out) return reply.code(404).send({ error: 'NOT_FOUND', message: 'User not found' });
+    return reply.send(out);
+  });
+
+  app.delete('/api/v1/users/:id', { preHandler: [requirePermission('users', 'manage')] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const u = req.authUser!;
+    if (id === u.id) {
+      return reply.code(400).send({ error: 'SELF_DELETE', message: 'You cannot delete your own active account.' });
+    }
+    const ok = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const oldRes = await client.query(
+        'SELECT id, username, email, full_name, is_tenant_admin FROM users WHERE id = $1 AND tenant_id = $2',
+        [id, u.tenantId]
+      );
+      if (!oldRes.rowCount) return false;
+      await client.query('DELETE FROM users WHERE id = $1 AND tenant_id = $2', [id, u.tenantId]);
+      await writeAuditLog(client, {
+        tenantId: u.tenantId,
+        actorType: 'USER',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: 'USER_DELETED',
+        entityType: 'users',
+        entityId: id,
+        oldValue: oldRes.rows[0],
+        ipAddress: req.ip
+      });
+      return true;
+    });
+    if (!ok) return reply.code(404).send({ error: 'NOT_FOUND', message: 'User not found' });
+    return reply.send({ ok: true });
+  });
+
+  // Approval & Alert Routing Matrices
+  app.get(
+    '/api/v1/institutions/:id/approval-routes',
+    { preHandler: [requirePermission('routing', 'read')] },
+    async (req) => {
+      const { id } = req.params as { id: string };
+      const u = req.authUser!;
+      return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+        const res = await client.query(
+          'SELECT * FROM approval_routes WHERE tenant_id = $1 AND institution_id = $2 ORDER BY workflow_type, step_order',
+          [u.tenantId, id]
+        );
+        return { items: res.rows };
+      });
+    }
+  );
+
+  app.put(
+    '/api/v1/institutions/:id/approval-routes',
+    { preHandler: [requirePermission('routing', 'manage')] },
+    async (req) => {
+      const { id } = req.params as { id: string };
+      const { items } = z.object({ items: z.array(approvalRouteItemSchema) }).parse(req.body);
+      const u = req.authUser!;
+      return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+        await client.query('DELETE FROM approval_routes WHERE tenant_id = $1 AND institution_id = $2', [
+          u.tenantId,
+          id
+        ]);
+        const inserted = [];
+        for (const item of items) {
+          const r = await client.query(
+            `INSERT INTO approval_routes (tenant_id, institution_id, workflow_type, step_order, approver_mode,
+               approver_user_id, approver_role_id, backup_user_id, backup_role_id, is_active)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+            [
+              u.tenantId,
+              id,
+              item.workflow_type,
+              item.step_order,
+              item.approver_mode,
+              item.approver_user_id ?? null,
+              item.approver_role_id ?? null,
+              item.backup_user_id ?? null,
+              item.backup_role_id ?? null,
+              item.is_active
+            ]
+          );
+          inserted.push(r.rows[0]);
+        }
+        await writeAuditLog(client, {
+          tenantId: u.tenantId,
+          institutionId: id,
+          actorType: 'USER',
+          actorId: u.id,
+          actorLabel: u.name,
+          action: 'APPROVAL_ROUTES_UPDATED',
+          entityType: 'approval_routes',
+          entityId: id,
+          newValue: items,
+          ipAddress: req.ip
+        });
+        return { items: inserted };
+      });
+    }
+  );
+
+  app.get(
+    '/api/v1/institutions/:id/alert-routes',
+    { preHandler: [requirePermission('routing', 'read')] },
+    async (req) => {
+      const { id } = req.params as { id: string };
+      const u = req.authUser!;
+      return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+        const res = await client.query(
+          'SELECT * FROM alert_routes WHERE tenant_id = $1 AND institution_id = $2 ORDER BY alert_type',
+          [u.tenantId, id]
+        );
+        return { items: res.rows };
+      });
+    }
+  );
+
+  app.put(
+    '/api/v1/institutions/:id/alert-routes',
+    { preHandler: [requirePermission('routing', 'manage')] },
+    async (req) => {
+      const { id } = req.params as { id: string };
+      const { items } = z.object({ items: z.array(alertRouteItemSchema) }).parse(req.body);
+      const u = req.authUser!;
+      return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+        await client.query('DELETE FROM alert_routes WHERE tenant_id = $1 AND institution_id = $2', [
+          u.tenantId,
+          id
+        ]);
+        const inserted = [];
+        for (const item of items) {
+          const r = await client.query(
+            `INSERT INTO alert_routes (tenant_id, institution_id, alert_type, recipient_user_id, recipient_role_id, backup_user_id, channels, is_active)
+             VALUES ($1,$2,$3,$4,$5,$6,$7::text[],$8) RETURNING *`,
+            [
+              u.tenantId,
+              id,
+              item.alert_type,
+              item.recipient_user_id ?? null,
+              item.recipient_role_id ?? null,
+              item.backup_user_id ?? null,
+              item.channels,
+              item.is_active
+            ]
+          );
+          inserted.push(r.rows[0]);
+        }
+        await writeAuditLog(client, {
+          tenantId: u.tenantId,
+          institutionId: id,
+          actorType: 'USER',
+          actorId: u.id,
+          actorLabel: u.name,
+          action: 'ALERT_ROUTES_UPDATED',
+          entityType: 'alert_routes',
+          entityId: id,
+          newValue: items,
+          ipAddress: req.ip
+        });
+        return { items: inserted };
+      });
+    }
+  );
+}

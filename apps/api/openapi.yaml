@@ -1,0 +1,88 @@
+openapi: 3.1.0
+info:
+  title: Smart QR Attendance SaaS API (Module 1)
+  version: 1.0.0
+  description: Multi-tenant QR attendance platform API. Organizations (tenants) are isolated via PostgreSQL RLS and created only by SUPER_ADMIN.
+servers:
+  - url: http://localhost:4000
+paths:
+  /health:
+    get:
+      summary: Service health check
+      responses:
+        '200': { description: OK }
+  /api/v1/public/site:
+    get:
+      summary: Public landing site configuration
+      responses:
+        '200': { description: Site settings }
+  /api/v1/public/plans:
+    get:
+      summary: Public plans with included & excluded features
+      responses:
+        '200': { description: Plans catalog }
+  /api/v1/public/enquiries:
+    post:
+      summary: Submit sales enquiry (rate-limited, honeypot & CAPTCHA guarded)
+      responses:
+        '201': { description: Enquiry saved }
+  /api/v1/public/demos:
+    post:
+      summary: Submit live demo request
+      responses:
+        '201': { description: Demo request saved }
+  /api/v1/auth/login:
+    post:
+      summary: Unified login (sets httpOnly cookie + returns JWT for mobile)
+      responses:
+        '200': { description: Authenticated }
+  /api/v1/auth/change-password:
+    post:
+      summary: Change own password (clears forced must_change_password gate)
+      responses:
+        '200': { description: Password updated }
+  /api/v1/super/kpis:
+    get:
+      summary: Super Admin dashboard KPIs
+      responses:
+        '200': { description: KPI counts }
+  /api/v1/super/organizations:
+    get:
+      summary: Paginated, searchable, filterable Organizations list
+      responses:
+        '200': { description: Organizations list }
+  /api/v1/super/organizations/{id}/hold:
+    post:
+      summary: Put organization on HOLD with audit reason
+      responses:
+        '200': { description: Organization held }
+  /api/v1/super/organizations/{id}/resume:
+    post:
+      summary: Resume held organization
+      responses:
+        '200': { description: Organization resumed }
+  /api/v1/super/organizations/{id}/charge:
+    post:
+      summary: Create invoice / payment request
+      responses:
+        '201': { description: Invoice issued }
+  /api/v1/super/organizations/{id}/mark-paid:
+    post:
+      summary: Record manual payment & reactivate organization
+      responses:
+        '201': { description: Payment recorded }
+  /api/v1/institutions/{id}/branding/logo:
+    post:
+      summary: Upload logo (PNG/JPG/WebP/SVG, max 2 MB, magic-byte & SVG sanitized)
+      responses:
+        '200': { description: Logo uploaded }
+  /api/v1/institutions/{id}/branding/favicon:
+    post:
+      summary: Upload favicon (PNG/ICO, max 256 KB, magic-byte checked)
+      responses:
+        '200': { description: Favicon uploaded }
+  /api/v1/documents:
+    post:
+      summary: Upload PDF document (agreements/invoices only)
+      responses:
+        '201': { description: Document stored }

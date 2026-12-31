@@ -1,0 +1,26 @@
+{
+  "name": "campus-smart-attendance",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "infra:up": "docker compose -f infra/docker-compose.yml up -d",
+    "infra:down": "docker compose -f infra/docker-compose.yml down",
+    "build:shared": "npm run build --workspace=@campus/shared",
+    "build:api": "npm run build --workspace=@campus/api",
+    "db:migrate": "npm run db:migrate --workspace=@campus/api",
+    "db:seed": "npm run db:seed --workspace=@campus/api",
+    "dev:api": "npm run dev --workspace=@campus/api",
+    "dev:web": "npm run web --workspace=@campus/app",
+    "dev:app": "npm run start --workspace=@campus/app",
+    "test:api": "npm run test --workspace=@campus/api",
+    "test:e2e": "npm run test:e2e --workspace=@campus/app",
+    "typecheck": "npm run typecheck --workspace=@campus/shared && npm run typecheck --workspace=@campus/api && npm run typecheck --workspace=@campus/app"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  }
+}
