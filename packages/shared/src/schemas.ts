@@ -515,6 +515,7 @@ export const brandingUpdateSchema = z.object({
   layout_mode: z.enum(['CARD', 'COMPACT']).optional().default('CARD'),
   show_logo_in_header: z.boolean().optional().default(true),
   show_name_in_header: z.boolean().optional().default(true),
+  background_opacity: z.number().min(0.05).max(1).optional(),
   card_header_style: z.record(z.any()).optional()
 });
 

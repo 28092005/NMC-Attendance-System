@@ -160,6 +160,15 @@ export default function LoginScreen() {
           />
         ) : null}
 
+        <Pressable
+          onPress={() => setShowAccessCodeField((v) => !v)}
+          style={{ alignSelf: 'flex-start', marginBottom: 10, paddingVertical: 4 }}
+        >
+          <Text style={{ color: '#0D9488', fontWeight: '800', fontSize: 13 }}>
+            {showAccessCodeField ? '▾ Hide Access Code Field' : '🔑 Free Trial? Enter Code'}
+          </Text>
+        </Pressable>
+
         {showAccessCodeField ? (
           <FormField
             label="Access Code (Issued by Platform Admin)"

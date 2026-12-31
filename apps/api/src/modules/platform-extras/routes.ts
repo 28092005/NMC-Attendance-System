@@ -7,6 +7,8 @@ import { authenticate, requireSuperAdmin } from '../../plugins/auth.js';
 import { writeAuditLog } from '../../utils/audit.js';
 import { encryptTempQrPayload, decryptTempQrPayload, sha256Hex } from '../../utils/crypto.js';
 import { generateCardQrToken, renderQrDataUrl } from '../../utils/qr.js';
+import { storageProvider } from '../../providers/storage.js';
+import { validateUploadByMagicBytes } from '../../utils/uploads.js';
 import { buildZipArchive, type ZipEntry } from '../../utils/zip.js';
 
 function isSafeExternalUrl(raw: string): boolean {
@@ -676,6 +678,19 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
 
       const counts = Object.fromEntries(Object.entries(sections).map(([k, v]) => [k, v.length]));
 
+      // Log who exported what in the immutable audit trail
+      await writeAuditLog(client, {
+        tenantId: u.tenantId,
+        actorType: u.isSuperAdmin ? 'SUPER_ADMIN' : 'USER',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: 'TAKEOUT_EXPORTED',
+        entityType: 'tenants',
+        entityId: u.tenantId,
+        newValue: { format: q.format, from: requestedFrom, to: toDate, sections: counts },
+        ipAddress: req.ip
+      });
+
       return {
         schemaVersion: '2.0',
         product: 'One Smart ID QR',
@@ -1302,5 +1317,94 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
 
     if (out.code !== 200) return reply.code(out.code).send({ error: 'LINK_FAILED', message: out.message });
     return reply.send(out);
+  });
+
+  // =========================================================
+  // 9. PLATFORM DEFAULT & TENANT OVERRIDE BACKGROUND IMAGES
+  // =========================================================
+  app.get('/api/v1/public/platform-background', async () => {
+    return withDbContext({ isSuperAdmin: true }, async (client) => {
+      const res = await client.query<{ platform_background_key: string | null }>(
+        'SELECT platform_background_key FROM site_settings WHERE id = 1 LIMIT 1'
+      );
+      return { platform_background_key: res.rows[0]?.platform_background_key ?? null };
+    });
+  });
+
+  app.post('/api/v1/super/platform-background', { preHandler: superOnly }, async (req, reply) => {
+    const file = await req.file();
+    if (!file) return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Background image file is required.' });
+    const rawBuffer = await file.toBuffer();
+    const validated = validateUploadByMagicBytes('logo', rawBuffer);
+    const saved = await storageProvider.saveObject(
+      'platform/background',
+      `bg${validated.extension}`,
+      validated.buffer,
+      validated.mimeType
+    );
+    await withDbContext({ isSuperAdmin: true }, async (client) => {
+      await client.query('UPDATE site_settings SET platform_background_key = $1 WHERE id = 1', [saved.objectKey]);
+    });
+    return reply.send({ ok: true, platform_background_key: saved.objectKey });
+  });
+
+  app.delete('/api/v1/super/platform-background', { preHandler: superOnly }, async () => {
+    await withDbContext({ isSuperAdmin: true }, async (client) => {
+      await client.query('UPDATE site_settings SET platform_background_key = NULL WHERE id = 1');
+    });
+    return { ok: true };
+  });
+
+  app.post('/api/v1/super/organizations/:id/branding/background', { preHandler: superOnly }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const u = req.authUser!;
+    const file = await req.file();
+    if (!file) return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Background image file is required.' });
+    const rawBuffer = await file.toBuffer();
+    const validated = validateUploadByMagicBytes('logo', rawBuffer);
+    const saved = await storageProvider.saveObject(
+      `backgrounds/${id}`,
+      `bg${validated.extension}`,
+      validated.buffer,
+      validated.mimeType
+    );
+    await withDbContext({ isSuperAdmin: true }, async (client) => {
+      await client.query(
+        'UPDATE branding_configs SET background_image_key = $1, updated_by = $2, updated_at = now() WHERE tenant_id = $3',
+        [saved.objectKey, u.id, id]
+      );
+      await writeAuditLog(client, {
+        tenantId: id,
+        actorType: 'SUPER_ADMIN',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: 'BRANDING_BACKGROUND_UPDATED',
+        entityType: 'branding_configs',
+        newValue: { background_image_key: saved.objectKey },
+        ipAddress: req.ip
+      });
+    });
+    return reply.send({ ok: true, background_image_key: saved.objectKey });
+  });
+
+  app.delete('/api/v1/super/organizations/:id/branding/background', { preHandler: superOnly }, async (req) => {
+    const { id } = req.params as { id: string };
+    const u = req.authUser!;
+    await withDbContext({ isSuperAdmin: true }, async (client) => {
+      await client.query(
+        'UPDATE branding_configs SET background_image_key = NULL, updated_by = $1, updated_at = now() WHERE tenant_id = $2',
+        [u.id, id]
+      );
+      await writeAuditLog(client, {
+        tenantId: id,
+        actorType: 'SUPER_ADMIN',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: 'BRANDING_BACKGROUND_REMOVED',
+        entityType: 'branding_configs',
+        ipAddress: req.ip
+      });
+    });
+    return { ok: true };
   });
 }

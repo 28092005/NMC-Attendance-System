@@ -165,7 +165,9 @@ export default function SuperTenantDetailScreen() {
           show_logo_in_header: bRes.branding.show_logo_in_header !== false,
           show_name_in_header: bRes.branding.show_name_in_header !== false,
           logo_object_key: bRes.branding.logo_object_key ?? null,
-          favicon_object_key: bRes.branding.favicon_object_key ?? null
+          favicon_object_key: bRes.branding.favicon_object_key ?? null,
+          background_image_key: bRes.branding.background_image_key ?? null,
+          background_opacity: bRes.branding.background_opacity !== undefined ? Number(bRes.branding.background_opacity) : 0.22
         });
       }
     } catch (e: any) {
@@ -180,7 +182,7 @@ export default function SuperTenantDetailScreen() {
     void load();
   }, [slug]);
 
-  const uploadBrandAsset = async (kind: 'logo' | 'favicon' | 'document', file: any) => {
+  const uploadBrandAsset = async (kind: 'logo' | 'favicon' | 'background' | 'document', file: any) => {
     if (!tenant || !file) return;
     setErr(null);
     setUploading(kind);
@@ -204,6 +206,9 @@ export default function SuperTenantDetailScreen() {
       } else if (kind === 'favicon') {
         setBranding((cur) => ({ ...cur, favicon_object_key: json.favicon_object_key }));
         setToast(`Favicon updated for ${tenant.display_name}!`);
+      } else if (kind === 'background') {
+        setBranding((cur) => ({ ...cur, background_image_key: json.background_image_key }));
+        setToast(`Background image updated for ${tenant.display_name}!`);
       } else {
         setDocCount((c) => c + 1);
         setToast(`PDF document "${json.title}" stored for ${tenant.display_name}!`);
@@ -212,6 +217,19 @@ export default function SuperTenantDetailScreen() {
       setErr(e.message ?? 'Upload failed');
     } finally {
       setUploading(null);
+    }
+  };
+
+  const removeBrandAsset = async (kind: 'logo' | 'favicon' | 'background' | 'document') => {
+    if (!tenant) return;
+    if (kind !== 'background') return;
+    setErr(null);
+    try {
+      await apiRequest(`/api/v1/super/organizations/${tenant.id}/branding/background`, { method: 'DELETE' });
+      setBranding((cur) => ({ ...cur, background_image_key: null }));
+      setToast(`Background image removed for ${tenant.display_name}.`);
+    } catch (e: any) {
+      setErr(e.message ?? 'Could not remove background image');
     }
   };
 
@@ -229,7 +247,8 @@ export default function SuperTenantDetailScreen() {
           text_color: branding.text_color,
           layout_mode: branding.layout_mode,
           show_logo_in_header: branding.show_logo_in_header,
-          show_name_in_header: branding.show_name_in_header
+          show_name_in_header: branding.show_name_in_header,
+          background_opacity: branding.background_opacity
         })
       });
       setToast(`Branding saved & live for ${tenant.display_name}!`);
@@ -558,6 +577,7 @@ export default function SuperTenantDetailScreen() {
               value={branding}
               onChange={setBranding}
               onUpload={uploadBrandAsset}
+              onRemove={removeBrandAsset}
               uploading={uploading}
               docCount={docCount}
               onSave={saveBranding}

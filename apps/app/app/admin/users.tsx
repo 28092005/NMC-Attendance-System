@@ -365,6 +365,9 @@ export default function UsersScreen() {
 
   const scopeBadge = (u: any) => {
     if (u.is_tenant_admin) return <Badge label="Full Admin (All)" color={theme.primary} />;
+    const roleNames = (u.roles ?? []).map((r: any) => String(r.code ?? r.name ?? '').toUpperCase());
+    const isParentOnly = roleNames.length > 0 && roleNames.every((rn: string) => rn.includes('PARENT') || rn.includes('STUDENT'));
+    if (isParentOnly) return <Badge label="Linked Child Only" color="#0F766E" />;
     if (u.teacher_scope === 'CLASS_TEACHER') {
       return <Badge label={`Class: ${(u.assigned_classes ?? []).join(', ') || 'Unassigned'}`} color="#0D9488" />;
     }
@@ -499,11 +502,15 @@ export default function UsersScreen() {
                           👁 View: {u.view_classes.join(', ')}
                         </Text>
                       ) : null}
-                      {u.linked_person ? (
-                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#0F766E' }} numberOfLines={1}>
-                          👶 {u.linked_person.full_name}
-                        </Text>
-                      ) : null}
+                      {(() => {
+                        const roleCodes = (u.roles ?? []).map((r: any) => String(r.code ?? r.name ?? '').toUpperCase());
+                        const canSeeLinkedChild = roleCodes.some((rc: string) => rc.includes('PARENT') || rc.includes('STUDENT'));
+                        return canSeeLinkedChild && u.linked_person ? (
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: '#0F766E' }} numberOfLines={1}>
+                            👶 {u.linked_person.full_name}
+                          </Text>
+                        ) : null;
+                      })()}
                     </View>
                     <View style={{ width: 70 }}>
                       <View style={[styles.activePill, { backgroundColor: u.is_active === false ? '#FEE2E2' : '#DCFCE7' }]}>

@@ -23,6 +23,7 @@ export default function BrandingScreen() {
   const { applyBranding } = useTheme();
 
   const [branding, setBranding] = useState<BrandingState>(INITIAL_BRANDING);
+  const [platformBgKey, setPlatformBgKey] = useState<string | null>(null);
   const [docs, setDocs] = useState<any[]>([]);
   const [uploading, setUploading] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -41,6 +42,9 @@ export default function BrandingScreen() {
   useEffect(() => {
     if (!activeInstitution) return;
     void loadDocs();
+    apiRequest<{ platform_background_key: string | null }>('/api/v1/public/platform-background', { skipAuth: true })
+      .then((r) => setPlatformBgKey(r.platform_background_key ?? null))
+      .catch(() => undefined);
     apiRequest<any>(`/api/v1/institutions/${activeInstitution.id}/branding`)
       .then((b) => {
         setBranding({
@@ -52,13 +56,15 @@ export default function BrandingScreen() {
           show_logo_in_header: b.show_logo_in_header !== false,
           show_name_in_header: b.show_name_in_header !== false,
           logo_object_key: b.logo_object_key ?? null,
-          favicon_object_key: b.favicon_object_key ?? null
+          favicon_object_key: b.favicon_object_key ?? null,
+          background_image_key: b.background_image_key ?? null,
+          background_opacity: b.background_opacity !== undefined ? Number(b.background_opacity) : 0.22
         });
       })
       .catch(() => undefined);
   }, [activeInstitution?.id]);
 
-  const handleFileUpload = async (kind: 'logo' | 'favicon' | 'document', file: any) => {
+  const handleFileUpload = async (kind: 'logo' | 'favicon' | 'background' | 'document', file: any) => {
     if (!activeInstitution || !file) return;
     setErr(null);
     setUploading(kind);
@@ -70,7 +76,9 @@ export default function BrandingScreen() {
           ? `/api/v1/institutions/${activeInstitution.id}/branding/logo`
           : kind === 'favicon'
             ? `/api/v1/institutions/${activeInstitution.id}/branding/favicon`
-            : `/api/v1/documents`;
+            : kind === 'background'
+              ? `/api/v1/institutions/${activeInstitution.id}/branding/background`
+              : `/api/v1/documents`;
 
       const res = await fetch(`${API_BASE_URL}${endpoint}`, {
         method: 'POST',
@@ -88,6 +96,10 @@ export default function BrandingScreen() {
         setBranding((cur) => ({ ...cur, favicon_object_key: json.favicon_object_key }));
         await refreshInstitutions();
         setToast('Favicon uploaded & applied to your browser tab!');
+      } else if (kind === 'background') {
+        setBranding((cur) => ({ ...cur, background_image_key: json.background_image_key }));
+        await refreshInstitutions();
+        setToast('Background image uploaded & live in preview!');
       } else {
         await loadDocs();
         setToast(`PDF document "${json.title}" stored securely!`);
@@ -99,7 +111,7 @@ export default function BrandingScreen() {
     }
   };
 
-  const handleRemoveAsset = async (kind: 'logo' | 'favicon' | 'document', docId?: string) => {
+  const handleRemoveAsset = async (kind: 'logo' | 'favicon' | 'background' | 'document', docId?: string) => {
     if (!activeInstitution) return;
     setErr(null);
     try {
@@ -113,6 +125,11 @@ export default function BrandingScreen() {
         setBranding((cur) => ({ ...cur, favicon_object_key: null }));
         await refreshInstitutions();
         setToast('Browser favicon removed.');
+      } else if (kind === 'background') {
+        await apiRequest(`/api/v1/institutions/${activeInstitution.id}/branding/background`, { method: 'DELETE' });
+        setBranding((cur) => ({ ...cur, background_image_key: null }));
+        await refreshInstitutions();
+        setToast('Background image removed — falling back to Use Platform Default / solid surface.');
       } else if (docId) {
         await apiRequest(`/api/v1/documents/${docId}`, { method: 'DELETE' });
         setDocs((cur) => cur.filter((d) => d.id !== docId));
@@ -137,7 +154,8 @@ export default function BrandingScreen() {
           text_color: branding.text_color,
           layout_mode: branding.layout_mode,
           show_logo_in_header: branding.show_logo_in_header,
-          show_name_in_header: branding.show_name_in_header
+          show_name_in_header: branding.show_name_in_header,
+          background_opacity: branding.background_opacity ?? 0.22
         })
       });
       applyBranding({
@@ -168,6 +186,7 @@ export default function BrandingScreen() {
           orgTagline={tenant?.tagline}
           portalSlug={tenant?.slug}
           value={branding}
+          platformBackgroundKey={platformBgKey}
           onChange={setBranding}
           onUpload={handleFileUpload}
           onRemove={handleRemoveAsset}

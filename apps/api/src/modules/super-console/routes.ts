@@ -1163,6 +1163,7 @@ export function registerSuperConsoleRoutes(app: FastifyInstance): void {
         layout_mode: z.enum(['CARD', 'COMPACT']).default('CARD'),
         show_logo_in_header: z.boolean().default(true),
         show_name_in_header: z.boolean().default(true),
+        background_opacity: z.number().min(0.05).max(1).optional(),
         card_header_style: z.record(z.any()).optional()
       })
       .parse(req.body);
@@ -1173,8 +1174,9 @@ export function registerSuperConsoleRoutes(app: FastifyInstance): void {
         `UPDATE branding_configs
          SET primary_color=$1, accent_color=$2, surface_color=$3, text_color=$4,
              layout_mode=$5, show_logo_in_header=$6, show_name_in_header=$7,
-             card_header_style=$8::jsonb, updated_at=now()
-         WHERE tenant_id=$9
+             background_opacity=COALESCE($8, background_opacity),
+             card_header_style=$9::jsonb, updated_at=now()
+         WHERE tenant_id=$10
          RETURNING *`,
         [
           body.primary_color,
@@ -1184,6 +1186,7 @@ export function registerSuperConsoleRoutes(app: FastifyInstance): void {
           body.layout_mode,
           body.show_logo_in_header,
           body.show_name_in_header,
+          body.background_opacity ?? null,
           JSON.stringify(body.card_header_style ?? {}),
           id
         ]

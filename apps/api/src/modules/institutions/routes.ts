@@ -262,8 +262,9 @@ export function registerInstitutionRoutes(app: FastifyInstance): void {
           `UPDATE branding_configs
            SET primary_color=$1, accent_color=$2, surface_color=$3, text_color=$4,
                layout_mode=$5, show_logo_in_header=$6, show_name_in_header=$7,
-               card_header_style=$8::jsonb, updated_by=$9, updated_at=now()
-           WHERE tenant_id=$10 AND institution_id=$11
+               background_opacity=COALESCE($8, background_opacity),
+               card_header_style=$9::jsonb, updated_by=$10, updated_at=now()
+           WHERE tenant_id=$11 AND institution_id=$12
            RETURNING *`,
           [
             body.primary_color,
@@ -273,6 +274,7 @@ export function registerInstitutionRoutes(app: FastifyInstance): void {
             body.layout_mode,
             body.show_logo_in_header,
             body.show_name_in_header,
+            body.background_opacity ?? null,
             JSON.stringify(body.card_header_style ?? {}),
             u.id,
             u.tenantId,
@@ -365,6 +367,80 @@ export function registerInstitutionRoutes(app: FastifyInstance): void {
           [saved.objectKey, u.id, u.tenantId, id]
         );
         if (!res.rowCount) return null;
+        return res.rows[0];
+      });
+      if (!updated) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Institution not found' });
+      return reply.send(updated);
+    }
+  );
+
+  // Background image upload & remove (PNG/JPG/WebP, magic-byte checked)
+  app.post(
+    '/api/v1/institutions/:id/branding/background',
+    { preHandler: [requirePermission('branding', 'update')] },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const u = req.authUser!;
+      const file = await req.file();
+      if (!file) return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Background image file is required' });
+      const rawBuffer = await file.toBuffer();
+      const validated = validateUploadByMagicBytes('logo', rawBuffer);
+      const saved = await storageProvider.saveObject(
+        `backgrounds/${u.tenantId}/${id}`,
+        `bg${validated.extension}`,
+        validated.buffer,
+        validated.mimeType
+      );
+      const updated = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+        const res = await client.query(
+          `UPDATE branding_configs SET background_image_key=$1, updated_by=$2, updated_at=now()
+           WHERE tenant_id=$3 AND institution_id=$4 RETURNING *`,
+          [saved.objectKey, u.id, u.tenantId, id]
+        );
+        if (!res.rowCount) return null;
+        await writeAuditLog(client, {
+          tenantId: u.tenantId,
+          institutionId: id,
+          actorType: 'USER',
+          actorId: u.id,
+          actorLabel: u.name,
+          action: 'BRANDING_BACKGROUND_UPLOADED',
+          entityType: 'branding_configs',
+          entityId: res.rows[0].id,
+          newValue: { background_image_key: saved.objectKey, mime: validated.mimeType, sizeBytes: validated.buffer.length },
+          ipAddress: req.ip
+        });
+        return res.rows[0];
+      });
+      if (!updated) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Institution not found' });
+      return reply.send(updated);
+    }
+  );
+
+  app.delete(
+    '/api/v1/institutions/:id/branding/background',
+    { preHandler: [requirePermission('branding', 'update')] },
+    async (req, reply) => {
+      const { id } = req.params as { id: string };
+      const u = req.authUser!;
+      const updated = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+        const res = await client.query(
+          `UPDATE branding_configs SET background_image_key=NULL, updated_by=$1, updated_at=now()
+           WHERE tenant_id=$2 AND institution_id=$3 RETURNING *`,
+          [u.id, u.tenantId, id]
+        );
+        if (!res.rowCount) return null;
+        await writeAuditLog(client, {
+          tenantId: u.tenantId,
+          institutionId: id,
+          actorType: 'USER',
+          actorId: u.id,
+          actorLabel: u.name,
+          action: 'BRANDING_BACKGROUND_REMOVED',
+          entityType: 'branding_configs',
+          entityId: res.rows[0].id,
+          ipAddress: req.ip
+        });
         return res.rows[0];
       });
       if (!updated) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Institution not found' });
@@ -513,7 +589,17 @@ export function registerInstitutionRoutes(app: FastifyInstance): void {
   // Serve uploaded branding image assets safely (logos & favicons only; rejects traversal)
   app.get('/api/v1/branding/asset', async (req, reply) => {
     const key = String((req.query as { key?: string }).key ?? '').trim();
-    if (!key || !(key.startsWith('logos/') || key.startsWith('favicons/') || key.startsWith('cards/')) || key.includes('..')) {
+    if (
+      !key ||
+      !(
+        key.startsWith('logos/') ||
+        key.startsWith('favicons/') ||
+        key.startsWith('cards/') ||
+        key.startsWith('backgrounds/') ||
+        key.startsWith('platform/background/')
+      ) ||
+      key.includes('..')
+    ) {
       return reply.code(400).send({ error: 'INVALID_ASSET_KEY', message: 'Invalid asset key' });
     }
     const { content, exists } = await storageProvider.readObject(key);

@@ -319,15 +319,18 @@ const toRoleCode = (raw: string): string =>
 
 function Checkbox({
   checked,
+  indeterminate = false,
   label,
   onPress,
   color = '#0D9488'
 }: {
   checked: boolean;
+  indeterminate?: boolean;
   label?: string;
   onPress: () => void;
   color?: string;
 }) {
+  const filled = checked || indeterminate;
   return (
     <Pressable onPress={onPress} style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingVertical: 3 }}>
       <View
@@ -336,15 +339,19 @@ function Checkbox({
           height: 17,
           borderRadius: 4,
           borderWidth: 1.5,
-          borderColor: checked ? color : '#94A3B8',
-          backgroundColor: checked ? color : '#FFFFFF',
+          borderColor: filled ? color : '#94A3B8',
+          backgroundColor: filled ? color : '#FFFFFF',
           alignItems: 'center',
           justifyContent: 'center'
         }}
       >
-        {checked ? <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '900', lineHeight: 13 }}>✓</Text> : null}
+        {checked ? (
+          <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '900', lineHeight: 13 }}>✓</Text>
+        ) : indeterminate ? (
+          <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '900', lineHeight: 13 }}>–</Text>
+        ) : null}
       </View>
-      {label ? <Text style={{ fontSize: 12.5, fontWeight: checked ? '700' : '500', color: '#0F172A' }}>{label}</Text> : null}
+      {label ? <Text style={{ fontSize: 12.5, fontWeight: filled ? '700' : '500', color: '#0F172A' }}>{label}</Text> : null}
     </Pressable>
   );
 }
@@ -479,11 +486,11 @@ export default function RolesScreen() {
   const toggleSubAction = (sub: SubModuleDef, action: PermAction) => {
     const key = `${sub.key}.${action}`;
     const next = new Set(selectedActions);
+    // Strictly independent: toggling one action never auto-checks or unchecks View/siblings
     if (next.has(key)) {
       next.delete(key);
     } else {
       next.add(key);
-      if (action !== 'view') next.add(`${sub.key}.view`);
     }
     setSelectedActions(next);
     setSelectedScreens(syncScreensForActions(next));
@@ -866,18 +873,28 @@ export default function RolesScreen() {
               {/* Hierarchical Module Permission Cards */}
               <View style={{ gap: 10 }}>
                 {MODULE_GROUPS.map((grp) => {
-                  const allGrpOn = grp.subs.every((sub) =>
-                    (['view', 'create', 'edit', 'delete'] as PermAction[]).every((a) => selectedActions.has(`${sub.key}.${a}`))
+                  const totalGrpActions = grp.subs.length * 4;
+                  const onGrpActions = grp.subs.reduce(
+                    (sum, sub) => sum + (['view', 'create', 'edit', 'delete'] as PermAction[]).filter((a) => selectedActions.has(`${sub.key}.${a}`)).length,
+                    0
                   );
+                  const allGrpOn = onGrpActions === totalGrpActions;
+                  const someGrpOn = onGrpActions > 0 && !allGrpOn;
                   return (
                     <View key={grp.key} style={styles.permGroupCard}>
                       <View style={styles.permGroupHead}>
                         <Checkbox
                           checked={allGrpOn}
+                          indeterminate={someGrpOn}
                           label={grp.label}
                           onPress={() => toggleGroupAll(grp)}
                         />
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                          {someGrpOn ? (
+                            <Text style={{ fontSize: 11, fontWeight: '700', color: '#0D9488' }}>
+                              {onGrpActions}/{totalGrpActions} partial
+                            </Text>
+                          ) : null}
                           {grp.badge ? (
                             <View style={{ backgroundColor: '#FEF3C7', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6 }}>
                               <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#92400E' }}>{grp.badge}</Text>
@@ -888,12 +905,19 @@ export default function RolesScreen() {
                       </View>
                       <View style={{ paddingLeft: 18, paddingTop: 6, gap: 8 }}>
                         {grp.subs.map((sub) => {
-                          const allSubOn = (['view', 'create', 'edit', 'delete'] as PermAction[]).every((a) =>
+                          const onSubActions = (['view', 'create', 'edit', 'delete'] as PermAction[]).filter((a) =>
                             selectedActions.has(`${sub.key}.${a}`)
-                          );
+                          ).length;
+                          const allSubOn = onSubActions === 4;
+                          const someSubOn = onSubActions > 0 && !allSubOn;
                           return (
                             <View key={sub.key} style={{ borderLeftWidth: 2, borderColor: '#E2E8F0', paddingLeft: 10 }}>
-                              <Checkbox checked={allSubOn} label={sub.label} onPress={() => toggleSubAll(sub)} />
+                              <Checkbox
+                                checked={allSubOn}
+                                indeterminate={someSubOn}
+                                label={`${sub.label}${someSubOn ? ` (${onSubActions}/4)` : ''}`}
+                                onPress={() => toggleSubAll(sub)}
+                              />
                               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 14, paddingLeft: 22, paddingTop: 2 }}>
                                 <Checkbox
                                   checked={selectedActions.has(`${sub.key}.view`)}

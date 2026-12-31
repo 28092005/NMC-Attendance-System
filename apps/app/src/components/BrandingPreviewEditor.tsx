@@ -14,6 +14,8 @@ export interface BrandingState {
   show_name_in_header: boolean;
   logo_object_key: string | null;
   favicon_object_key: string | null;
+  background_image_key?: string | null;
+  background_opacity?: number;
 }
 
 const ACCENT_PRESETS = [
@@ -87,6 +89,7 @@ export function BrandingPreviewEditor({
   onUpload,
   onRemove,
   documents = [],
+  platformBackgroundKey = null,
   uploading,
   docCount = 0,
   onSave,
@@ -99,9 +102,10 @@ export function BrandingPreviewEditor({
   portalSlug?: string | null;
   value: BrandingState;
   onChange: (next: BrandingState) => void;
-  onUpload: (kind: 'logo' | 'favicon' | 'document', file: any) => void;
-  onRemove?: (kind: 'logo' | 'favicon' | 'document', docId?: string) => void;
+  onUpload: (kind: 'logo' | 'favicon' | 'background' | 'document', file: any) => void;
+  onRemove?: (kind: 'logo' | 'favicon' | 'background' | 'document', docId?: string) => void;
   documents?: Array<{ id: string; title: string; size_bytes?: number }>;
+  platformBackgroundKey?: string | null;
   uploading: string | null;
   docCount?: number;
   onSave: () => void;
@@ -114,6 +118,11 @@ export function BrandingPreviewEditor({
   const faviconUrl = value.favicon_object_key
     ? `${API_BASE_URL}/api/v1/branding/asset?key=${encodeURIComponent(value.favicon_object_key)}`
     : null;
+  const activeBgKey = value.background_image_key || platformBackgroundKey || null;
+  const bgUrl = activeBgKey
+    ? `${API_BASE_URL}/api/v1/branding/asset?key=${encodeURIComponent(activeBgKey)}`
+    : null;
+  const bgOpacity = Math.max(0.05, Math.min(1, Number(value.background_opacity ?? 0.22)));
 
   const displayName = orgName || 'Campus Portal';
   const greetingName = orgShortName || displayName;
@@ -178,6 +187,61 @@ export function BrandingPreviewEditor({
               </View>
             ) : null}
           </View>
+        </View>
+
+        <View style={[styles.uploadBox, { marginTop: 10 }]}>
+          <Text style={styles.uploadLabel}>Portal Background Image (optional)</Text>
+          <Text style={styles.uploadHint}>PNG, JPG, or WebP · max 2 MB · 1600×900px landscape recommended. Falls back to Use Platform Default / solid surface if removed.</Text>
+          {Platform.OS === 'web' ? (
+            // @ts-ignore web-only native file input
+            <input
+              type="file"
+              accept=".png,.jpg,.jpeg,.webp,image/png,image/jpeg,image/webp"
+              disabled={uploading === 'background'}
+              onChange={(e: any) => onUpload('background', e.target.files?.[0])}
+              style={{ marginTop: 8 }}
+            />
+          ) : null}
+          {value.background_image_key ? (
+            <View style={{ marginTop: 8, gap: 8 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flex: 1 }}>
+                  {bgUrl ? (
+                    <Image source={{ uri: bgUrl }} style={{ width: 56, height: 34, borderRadius: 6, borderWidth: 1, borderColor: '#CBD5E1' }} resizeMode="cover" />
+                  ) : null}
+                  <Text style={styles.okText}>✓ Custom background active</Text>
+                </View>
+                {onRemove ? (
+                  <Pressable onPress={() => onRemove('background')} style={{ paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6, borderWidth: 1, borderColor: '#FCA5A5', backgroundColor: '#FEF2F2' }}>
+                    <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#DC2626' }}>Remove Background Image</Text>
+                  </Pressable>
+                ) : null}
+              </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#475569' }}>Opacity (readability):</Text>
+                {[0.12, 0.25, 0.45, 0.65, 0.85].map((op) => {
+                  const active = Math.abs(bgOpacity - op) < 0.06;
+                  return (
+                    <Pressable
+                      key={op}
+                      onPress={() => onChange({ ...value, background_opacity: op })}
+                      style={{ paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, borderWidth: 1, borderColor: active ? '#0F2747' : '#CBD5E1', backgroundColor: active ? '#0F2747' : '#FFFFFF' }}
+                    >
+                      <Text style={{ fontSize: 11, fontWeight: '700', color: active ? '#FFFFFF' : '#334155' }}>
+                        {Math.round(op * 100)}%
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </View>
+          ) : (
+            <Text style={{ fontSize: 11.5, color: '#64748B', marginTop: 6 }}>
+              {platformBackgroundKey
+                ? 'Using Platform Default background image.'
+                : 'No custom background image set — using solid Surface Background colour.'}
+            </Text>
+          )}
         </View>
 
         <View style={[styles.uploadBox, { marginTop: 10 }]}>
@@ -376,8 +440,24 @@ export function BrandingPreviewEditor({
             ) : null}
           </View>
 
-          <View style={{ padding: 22, alignItems: 'center' }}>
-            <View style={styles.previewCard}>
+          <View style={{ padding: 22, alignItems: 'center', position: 'relative', overflow: 'hidden' }}>
+            {bgUrl ? (
+              <Image
+                source={{ uri: bgUrl }}
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  width: '100%',
+                  height: '100%',
+                  opacity: bgOpacity
+                }}
+                resizeMode="cover"
+              />
+            ) : null}
+            <View style={[styles.previewCard, { position: 'relative', zIndex: 1 }]}>
               <Text style={{ fontSize: 16, fontWeight: '800', color: value.text_color }}>
                 Welcome to {greetingName}
               </Text>
