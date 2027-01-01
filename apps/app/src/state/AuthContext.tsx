@@ -11,10 +11,12 @@ export interface SessionUser {
   actorType: 'SUPER_ADMIN' | 'USER';
   isSuperAdmin: boolean;
   isTenantAdmin: boolean;
+  isUnitAdmin?: boolean;
   tenantId: string | null;
   mustChangePassword?: boolean;
   linkedPersonId?: string | null;
   institutionId?: string | null;
+  allowedInstitutionIds?: string[] | null;
   teacherScope?: 'ALL_CLASSES' | 'CLASS_TEACHER' | 'NON_CLASS_VIEW_ALL';
   assignedClasses?: string[];
   viewClasses?: string[];
@@ -53,7 +55,7 @@ export const SCREEN_KEY_TO_PATH: Record<string, string> = {
 export function resolveHomeRoute(user: SessionUser, slug?: string | null): string {
   if (user.isSuperAdmin) return '/super/tenants';
   const base = slug ? `/${slug}` : '/admin';
-  if (user.isTenantAdmin || user.allowedScreens.includes('*')) return `${base}/dashboard`;
+  if (user.isTenantAdmin || user.isUnitAdmin || user.allowedScreens.includes('*')) return `${base}/dashboard`;
   if (user.defaultScreen && SCREEN_KEY_TO_PATH[user.defaultScreen]) {
     return `${base}/${SCREEN_KEY_TO_PATH[user.defaultScreen]}`;
   }

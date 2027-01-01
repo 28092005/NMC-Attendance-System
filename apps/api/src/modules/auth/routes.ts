@@ -408,6 +408,18 @@ export function registerAuthRoutes(app: FastifyInstance): void {
         name: user.full_name
       });
 
+      const isUnitAdmin = !user.is_tenant_admin && roleCodes.some((c) => c.toUpperCase() === 'UNIT_ADMIN');
+      const unitIdsRaw = Array.isArray((user as any).unit_admin_institution_ids) ? (user as any).unit_admin_institution_ids : [];
+      const mergedUnitIds = Array.from(
+        new Set([...((user as any).institution_id ? [(user as any).institution_id] : []), ...unitIdsRaw].filter(Boolean))
+      );
+      const allowedInstitutionIds =
+        isUnitAdmin && mergedUnitIds.length > 0
+          ? mergedUnitIds
+          : isUnitAdmin
+            ? []
+            : null;
+
       return {
         code: 200 as const,
         data: {
@@ -422,10 +434,12 @@ export function registerAuthRoutes(app: FastifyInstance): void {
             actorType: 'USER',
             isSuperAdmin: false,
             isTenantAdmin: user.is_tenant_admin,
+            isUnitAdmin,
             tenantId: tenantLookup.id,
             mustChangePassword: user.must_change_password,
             linkedPersonId: (user as any).linked_person_id ?? null,
-            institutionId: (user as any).institution_id ?? null,
+            institutionId: (allowedInstitutionIds?.[0] ?? (user as any).institution_id) ?? null,
+            allowedInstitutionIds,
             teacherScope: (user as any).teacher_scope ?? 'ALL_CLASSES',
             assignedClasses: Array.isArray((user as any).assigned_classes) ? (user as any).assigned_classes : [],
             viewClasses: Array.isArray((user as any).view_classes) ? (user as any).view_classes : [],
@@ -593,8 +607,10 @@ export function registerAuthRoutes(app: FastifyInstance): void {
       actorType: u.actorType,
       tenantId: u.tenantId,
       institutionId: u.institutionId,
+      allowedInstitutionIds: u.allowedInstitutionIds,
       isSuperAdmin: u.isSuperAdmin,
       isTenantAdmin: u.isTenantAdmin,
+      isUnitAdmin: u.isUnitAdmin,
       platform: u.platform,
       fullName: u.name,
       linkedPersonId: u.linkedPersonId,

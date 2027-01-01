@@ -130,12 +130,16 @@ export function AppShell({
 
   const canSeeNav = (item: NavItemDef) => {
     if (user?.isSuperAdmin) return true;
+    // Unit Admins get full unit-level dashboard/edit navigation EXCEPT org-wide Unit creation & Plan billing
+    if (user?.isUnitAdmin && (item.moduleKey === 'institutions' || item.moduleKey === 'plans')) {
+      return item.moduleKey === 'institutions' ? hasScreen('admin.institutions') : hasScreen('admin.plans');
+    }
     // Always keep Dashboard, Plans & Billing, and Payment & Email Setup visible for Org Admin so they can manage upgrades/settings
     const isAdminCore = item.moduleKey === 'dashboard' || item.moduleKey === 'plans' || item.moduleKey === 'payment_settings';
     if (enabledTenantPages && item.moduleKey && !isAdminCore) {
       if (!enabledTenantPages.includes(item.moduleKey)) return false;
     }
-    if (user?.isTenantAdmin) return true;
+    if (user?.isTenantAdmin || user?.isUnitAdmin) return true;
     if (!item.screenKeys || item.screenKeys.length === 0) return true;
     return item.screenKeys.some((k) => hasScreen(k));
   };
@@ -149,7 +153,7 @@ export function AppShell({
         { label: 'Plans', icon: '💳', href: '/super/plans' },
         { label: 'Audit', icon: '📋', href: '/super/audit' }
       ]
-    : user?.isTenantAdmin
+    : (user?.isTenantAdmin || user?.isUnitAdmin)
       ? [
           { label: 'Home', icon: '🏠', href: `${base}/dashboard` },
           { label: 'Scanner', icon: '📷', href: `${base}/scanner` },
@@ -300,7 +304,9 @@ export function AppShell({
                       </View>
                     ) : null}
                   </Pressable>
-                  {!user?.isTenantAdmin && user?.teacherScope === 'CLASS_TEACHER' && (user?.assignedClasses?.length ?? 0) > 0 ? (
+                  {user?.isUnitAdmin ? (
+                    <Badge label={`Unit Admin: ${activeInstitution?.name ?? 'Scoped'}`} color="#4F46E5" />
+                  ) : !user?.isTenantAdmin && user?.teacherScope === 'CLASS_TEACHER' && (user?.assignedClasses?.length ?? 0) > 0 ? (
                     <Badge label={`Class: ${user.assignedClasses!.join(', ')}`} color="#0D9488" />
                   ) : !user?.isTenantAdmin && user?.teacherScope === 'NON_CLASS_VIEW_ALL' ? (
                     <Badge label="Non-Class (View All)" color="#6366F1" />
@@ -400,11 +406,17 @@ export function AppShell({
                   You&apos;re all caught up — no notifications yet.
                 </Text>
               ) : (
-                bellItems.map((n) => (
+                bellItems.map((n) => {
+                  const pinMatch = String(n.body || '').match(/pinResetToken=([A-Za-z0-9_-]+)/);
+                  return (
                   <Pressable
                     key={n.id}
                     onPress={() => {
                       if (!n.is_read) void markBellRead(n.id);
+                      if (pinMatch?.[1]) {
+                        setBellOpen(false);
+                        router.push(`${base}/parent?pinResetToken=${encodeURIComponent(pinMatch[1])}&via=PORTAL` as any);
+                      }
                     }}
                     style={[
                       { padding: 10, borderRadius: 8, borderWidth: 1, borderColor: '#E2E8F0', marginBottom: 6, backgroundColor: '#FFFFFF' },
@@ -417,8 +429,14 @@ export function AppShell({
                     <Text style={{ fontSize: 11.5, color: '#475569', marginTop: 2 }} numberOfLines={2}>
                       {n.body}
                     </Text>
+                    {pinMatch?.[1] ? (
+                      <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#0D9488', marginTop: 4 }}>
+                        Tap to Reset Wallet PIN →
+                      </Text>
+                    ) : null}
                   </Pressable>
-                ))
+                  );
+                })
               )}
             </ScrollView>
             <View style={{ flexDirection: 'row', gap: 8, borderTopWidth: 1, borderColor: '#E2E8F0', paddingTop: 10 }}>

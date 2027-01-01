@@ -8,8 +8,10 @@ export interface AuthUser {
   actorType: 'SUPER_ADMIN' | 'USER';
   tenantId: string | null;
   institutionId: string | null;
+  allowedInstitutionIds: string[] | null;
   isSuperAdmin: boolean;
   isTenantAdmin: boolean;
+  isUnitAdmin: boolean;
   mustChangePassword: boolean;
   platform: 'MOBILE' | 'WEB';
   name: string;
@@ -68,8 +70,10 @@ export async function loadUserAccess(claims: AccessTokenClaims): Promise<AuthUse
       actorType: 'SUPER_ADMIN',
       tenantId: null,
       institutionId: null,
+      allowedInstitutionIds: null,
       isSuperAdmin: true,
       isTenantAdmin: false,
+      isUnitAdmin: false,
       mustChangePassword: false,
       platform: claims.platform,
       name: claims.name,
@@ -116,6 +120,7 @@ export async function loadUserAccess(claims: AccessTokenClaims): Promise<AuthUse
     const userRes = await client.query<{
       id: string;
       institution_id: string | null;
+      unit_admin_institution_ids: string[] | null;
       full_name: string;
       is_tenant_admin: boolean;
       is_active: boolean;
@@ -125,7 +130,7 @@ export async function loadUserAccess(claims: AccessTokenClaims): Promise<AuthUse
       assigned_classes: string[] | null;
       view_classes: string[] | null;
     }>(
-      `SELECT id, institution_id, full_name, is_tenant_admin, is_active, must_change_password,
+      `SELECT id, institution_id, unit_admin_institution_ids, full_name, is_tenant_admin, is_active, must_change_password,
               linked_person_id, teacher_scope, assigned_classes, view_classes
        FROM users WHERE id = $1 AND tenant_id = $2`,
       [claims.sub, claims.tenantId]
@@ -141,8 +146,10 @@ export async function loadUserAccess(claims: AccessTokenClaims): Promise<AuthUse
         actorType: 'USER',
         tenantId: claims.tenantId,
         institutionId: user.institution_id ?? null,
+        allowedInstitutionIds: null,
         isSuperAdmin: false,
         isTenantAdmin: true,
+        isUnitAdmin: false,
         mustChangePassword: user.must_change_password,
         platform: claims.platform,
         name: user.full_name,
@@ -225,13 +232,27 @@ export async function loadUserAccess(claims: AccessTokenClaims): Promise<AuthUse
     );
 
     const permissions = new Set(permRes.rows.map((r) => permKey(r.module, r.action)));
+    const isUnitAdmin = roleCodes.some((c) => c.toUpperCase() === 'UNIT_ADMIN');
+    const unitIdsRaw = Array.isArray(user.unit_admin_institution_ids) ? user.unit_admin_institution_ids : [];
+    const mergedUnitIds = Array.from(
+      new Set([...(user.institution_id ? [user.institution_id] : []), ...unitIdsRaw].filter(Boolean))
+    );
+    const allowedInstitutionIds =
+      isUnitAdmin && mergedUnitIds.length > 0
+        ? mergedUnitIds
+        : isUnitAdmin
+          ? []
+          : null;
+
     return {
       id: user.id,
       actorType: 'USER',
       tenantId: claims.tenantId,
-      institutionId: user.institution_id ?? null,
+      institutionId: (allowedInstitutionIds?.[0] ?? user.institution_id) ?? null,
+      allowedInstitutionIds,
       isSuperAdmin: false,
       isTenantAdmin: false,
+      isUnitAdmin,
       mustChangePassword: user.must_change_password,
       platform: claims.platform,
       name: user.full_name,
@@ -287,6 +308,26 @@ export async function authenticate(request: FastifyRequest, reply: FastifyReply)
     }
 
     request.authUser = access;
+
+    // Enforce strict unit/institution boundary for Unit Admins across query, body, and /institutions/:id params
+    if (access.allowedInstitutionIds !== null) {
+      const allowedSet = new Set(access.allowedInstitutionIds);
+      const pathClean = request.url.split('?')[0];
+      const instPathMatch = pathClean.match(/^\/api\/v1\/institutions\/([0-9a-f-]{36})(?:\/|$)/i);
+      const qObj = (request.query ?? {}) as Record<string, unknown>;
+      const bObj = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>;
+      const candidateInstId =
+        instPathMatch?.[1] ||
+        (typeof qObj.institutionId === 'string' ? qObj.institutionId : undefined) ||
+        (typeof bObj.institution_id === 'string' ? bObj.institution_id : undefined);
+      if (candidateInstId && !allowedSet.has(candidateInstId)) {
+        reply.code(403).send({
+          error: 'UNIT_FORBIDDEN',
+          message: 'Your Unit Admin access is restricted to your assigned unit(s) only.'
+        });
+        return;
+      }
+    }
 
     // Optional workspace slug header verification: never trust URL/header slug alone
     const headerSlugRaw = request.headers['x-workspace-slug'];

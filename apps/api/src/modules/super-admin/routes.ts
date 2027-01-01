@@ -825,6 +825,31 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
         [tenant.id, inst.id, adminRes.rows[0].id]
       );
 
+      // Seed default UNIT_ADMIN role for every newly onboarded tenant
+      const uaRoleRes = await client.query<{ id: string }>(
+        `INSERT INTO roles (
+           tenant_id, institution_id, code, name, description, default_screen,
+           is_active, is_template_seed, allowed_platforms, allowed_screens, allowed_menus
+         ) VALUES (
+           $1, NULL, 'UNIT_ADMIN', 'Unit Admin',
+           'Full Admin capabilities (edit/manage everything) scoped strictly to assigned unit(s) only.',
+           'admin.dashboard', TRUE, TRUE, ARRAY['WEB', 'MOBILE']::text[],
+           '["admin.dashboard","principal.home","teacher.home","admin.settings.timings_rules","admin.branding","admin.roles","admin.users","admin.admissions","admin.routing","admin.custom_fields","admin.audit","scanner.main","cards.designer","passes.manage","attendance.roll","leave.manage","wallet.manage","transport.home","reports.hub"]'::jsonb,
+           '[]'::jsonb
+         ) RETURNING id`,
+        [tenant.id]
+      );
+      if (uaRoleRes.rowCount) {
+        await client.query(
+          `INSERT INTO role_permissions (tenant_id, role_id, permission_id)
+           SELECT $1, $2, p.id FROM permissions p
+           WHERE NOT (p.module = 'institutions' AND p.action IN ('create', 'delete'))
+             AND NOT (p.module = 'billing' AND p.action = 'upgrade')
+           ON CONFLICT DO NOTHING`,
+          [tenant.id, uaRoleRes.rows[0].id]
+        );
+      }
+
       for (const createdInst of createdInstitutions) {
         await client.query(
           `INSERT INTO institution_settings (

@@ -16,7 +16,7 @@ import {
 } from '../../providers/payment.js';
 import { sendWithTenantOrPlatformSmtp } from '../../providers/notifications.js';
 import { writeAuditLog } from '../../utils/audit.js';
-import { decryptSecretAes256Gcm, hashSecret, verifySecret } from '../../utils/crypto.js';
+import { decryptSecretAes256Gcm, hashSecret, sha256Hex, verifySecret } from '../../utils/crypto.js';
 
 function hasAnyPerm(
   user: { isSuperAdmin: boolean; isTenantAdmin: boolean; permissions: Set<string> },
@@ -263,8 +263,8 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
     }
 
     const u = req.authUser!;
-    // Admin oversight rule: Tenant Admins oversee disputes & resets, CANNOT perform charges/top-ups/self-transfers
-    if (u.isTenantAdmin) {
+    // Admin / Unit Admin oversight rule: oversee disputes & resets, CANNOT perform charges/top-ups/self-transfers
+    if (u.isTenantAdmin || u.isUnitAdmin) {
       return reply.code(403).send({
         error: 'ADMIN_TRANSACTION_BLOCKED',
         message: 'Admins have read-only oversight on wallets and cannot perform charges, refunds, or send money. Only Vendors (Mess/Canteen/Book Stall) or Parents can transact.'
@@ -866,21 +866,95 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
   });
 
   // Audited "Force PIN Reset Required" (never reveals or sets raw PIN on parent's behalf)
+  // Sends BOTH an SMTP email link AND a Portal Bell Notification link!
   app.post('/api/v1/wallets/:personId/force-pin-reset', { preHandler: [authenticate] }, async (req, reply) => {
-    const { personId } = req.params as { personId: string };
+    const { personId } = z.object({ personId: z.string().uuid() }).parse(req.params);
     const { institution_id } = z.object({ institution_id: z.string().uuid() }).parse(req.body);
     const u = req.authUser!;
     if (!hasAnyPerm(u, ['users.manage', 'attendance.unlock', 'passes.approve_final'])) {
       return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only Admin or Principal can flag a PIN reset.' });
     }
-    await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
-      await client.query(
+    const baseUrl =
+      (req.headers.origin && String(req.headers.origin).startsWith('http')
+        ? String(req.headers.origin).replace(/\/$/, '')
+        : (process.env.APP_PUBLIC_URL || 'http://localhost:8090').replace(/\/$/, ''));
+
+    const stats = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const wUpsert = await client.query<{ id: string }>(
         `INSERT INTO wallets (tenant_id, institution_id, person_id, pin_reset_required)
          VALUES ($1,$2,$3,TRUE)
          ON CONFLICT (tenant_id, person_id)
-         DO UPDATE SET pin_reset_required = TRUE, updated_at = now()`,
+         DO UPDATE SET pin_reset_required = TRUE, updated_at = now()
+         RETURNING id`,
         [u.tenantId, institution_id, personId]
       );
+      const walletId = wUpsert.rows[0].id;
+
+      const [pRes, tRes, parentsRes] = await Promise.all([
+        client.query<{ full_name: string; unique_id: string }>(
+          `SELECT full_name, unique_id FROM people WHERE id = $1 AND tenant_id = $2 LIMIT 1`,
+          [personId, u.tenantId]
+        ),
+        client.query<{ slug: string; display_name: string }>(
+          `SELECT slug, display_name FROM tenants WHERE id = $1 LIMIT 1`,
+          [u.tenantId]
+        ),
+        client.query<{ id: string; email: string | null; full_name: string }>(
+          `SELECT id, email, full_name FROM users WHERE tenant_id = $1 AND linked_person_id = $2 AND is_active = TRUE`,
+          [u.tenantId, personId]
+        )
+      ]);
+      const studentName = pRes.rows[0]?.full_name || 'Student';
+      const studentSrn = pRes.rows[0]?.unique_id || '';
+      const slug = tRes.rows[0]?.slug || 'admin';
+      const orgName = tRes.rows[0]?.display_name || 'Campus';
+
+      const rawResetToken = `wpr_${crypto.randomBytes(18).toString('hex')}`;
+      const tokenHash = sha256Hex(rawResetToken);
+      const parentEmails = Array.from(
+        new Set(parentsRes.rows.map((r) => (r.email ? r.email.trim().toLowerCase() : '')).filter(Boolean))
+      );
+
+      await client.query(
+        `INSERT INTO wallet_pin_reset_tokens (
+           tenant_id, institution_id, person_id, wallet_id, token_hash,
+           requested_by, requested_by_name, parent_email, expires_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now() + interval '24 hours')`,
+        [u.tenantId, institution_id, personId, walletId, tokenHash, u.id, u.name, parentEmails[0] ?? null]
+      );
+
+      const portalRelLink = `/${slug}/parent?pinResetToken=${encodeURIComponent(rawResetToken)}&via=PORTAL`;
+      const emailFullLink = `${baseUrl}/${slug}/parent?pinResetToken=${encodeURIComponent(rawResetToken)}&via=EMAIL`;
+
+      let portalNotifiedCount = 0;
+      for (const pr of parentsRes.rows) {
+        await client.query(
+          `INSERT INTO campus_notices (tenant_id, institution_id, title, body, audience, priority, created_by, created_by_name, recipient_user_id, notification_kind)
+           VALUES ($1,$2,$3,$4,'PARENTS','URGENT',$5,$6,$7,'WALLET_PIN_RESET_LINK')`,
+          [
+            u.tenantId,
+            institution_id,
+            `🔒 Action Required: Reset m-Wallet PIN — ${studentName}`,
+            `Admin (${u.name}) requested a Student m-Wallet PIN reset for ${studentName} (${studentSrn}). Open reset link in portal: ${portalRelLink} (Valid 24h; one-time across Email & Portal).`,
+            u.id,
+            u.name,
+            pr.id
+          ]
+        );
+        portalNotifiedCount++;
+      }
+
+      let emailSentCount = 0;
+      for (const em of parentEmails) {
+        const res = await sendWithTenantOrPlatformSmtp(
+          u.tenantId!,
+          em,
+          `${orgName} — Reset Student m-Wallet PIN (${studentName})`,
+          `Hello,\n\nAn administrator (${u.name}) flagged ${studentName} (${studentSrn})'s m-Wallet for a private PIN reset.\n\nReset your PIN directly using this secure link (valid 24 hours):\n${emailFullLink}\n\nYou can complete this reset from either this email link OR your Parent Portal Bell notification — completing either one immediately secures your PIN and marks the other link as already used.\n\nStaff and vendors can never view your PIN.`
+        );
+        if (res?.delivered) emailSentCount++;
+      }
+
       await writeAuditLog(client, {
         tenantId: u.tenantId,
         institutionId: institution_id,
@@ -890,11 +964,19 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
         action: 'WALLET_FORCE_PIN_RESET_REQUIRED',
         entityType: 'wallets',
         entityId: personId,
-        newValue: { pin_reset_required: true },
+        newValue: { pin_reset_required: true, emailSentCount, portalNotifiedCount },
         ipAddress: req.ip
       });
+      return { emailSentCount, portalNotifiedCount, parentCount: parentsRes.rowCount ?? 0 };
     });
-    return reply.send({ ok: true, message: 'PIN reset flag set. Linked Parent/Student will be prompted to set a new PIN.' });
+    return reply.send({
+      ok: true,
+      ...stats,
+      message:
+        stats.parentCount === 0
+          ? 'PIN reset flag set. No linked Parent login found yet — once a Parent links this student, they will see the PIN reset prompt.'
+          : `PIN reset link sent to ${stats.portalNotifiedCount} Parent Portal inbox(es)${stats.emailSentCount > 0 ? ` and ${stats.emailSentCount} email(s)` : ''}.`
+    });
   });
 
   // Flexible Mess Meal Plans CRUD (Mess Manager / Admin)
@@ -1100,11 +1182,82 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
     });
   });
 
+  const formatViaLabel = (via?: string | null) =>
+    via === 'EMAIL_LINK' ? 'Email Link' : via === 'PORTAL_NOTIFICATION' ? 'Portal Notification' : 'Parent Portal';
+
+  // Check whether a PIN reset link/request is pending or was ALREADY completed via Email or Portal
+  app.get('/api/v1/portal/wallet/pin-reset-status', { preHandler: [authenticate] }, async (req, reply) => {
+    const { token } = z.object({ token: z.string().optional() }).parse(req.query ?? {});
+    const u = req.authUser!;
+    if (!u.linkedPersonId) {
+      return reply.code(400).send({ error: 'NOT_LINKED', message: 'No linked student profile found for this account.' });
+    }
+    return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      if (token?.trim()) {
+        const tHash = sha256Hex(token.trim());
+        const tokRes = await client.query(
+          `SELECT * FROM wallet_pin_reset_tokens WHERE tenant_id = $1 AND person_id = $2 AND token_hash = $3 LIMIT 1`,
+          [u.tenantId, u.linkedPersonId, tHash]
+        );
+        if (tokRes.rowCount) {
+          const tok = tokRes.rows[0];
+          if (tok.used_at) {
+            const whenStr = new Date(tok.used_at).toLocaleString('en-IN', {
+              day: '2-digit',
+              month: 'short',
+              hour: 'numeric',
+              minute: '2-digit',
+              hour12: true
+            });
+            const viaTxt = formatViaLabel(tok.completed_via);
+            return {
+              status: 'ALREADY_RESET',
+              completed_via: tok.completed_via,
+              completed_at: tok.used_at,
+              message: `Already Reset: Your Student m-Wallet PIN was already reset via ${viaTxt} on ${whenStr}. No further action is needed.`
+            };
+          }
+          if (new Date(tok.expires_at).getTime() < Date.now()) {
+            return { status: 'EXPIRED', message: 'This PIN reset link has expired (24h limit). Set a new PIN directly below or request a new link.' };
+          }
+          return { status: 'PENDING_RESET', expires_at: tok.expires_at, requested_by_name: tok.requested_by_name };
+        }
+      }
+      const wRes = await client.query<{
+        pin_reset_required: boolean;
+        pin_reset_completed_at: Date | null;
+        pin_reset_completed_via: string | null;
+      }>(
+        `SELECT COALESCE(pin_reset_required, FALSE) AS pin_reset_required, pin_reset_completed_at, pin_reset_completed_via
+         FROM wallets WHERE tenant_id = $1 AND person_id = $2 LIMIT 1`,
+        [u.tenantId, u.linkedPersonId]
+      );
+      const w = wRes.rows[0];
+      if (!w || (!w.pin_reset_required && w.pin_reset_completed_at)) {
+        const viaTxt = formatViaLabel(w?.pin_reset_completed_via);
+        const whenStr = w?.pin_reset_completed_at
+          ? new Date(w.pin_reset_completed_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true })
+          : '';
+        return {
+          status: w?.pin_reset_completed_at ? 'ALREADY_RESET' : 'NONE',
+          completed_via: w?.pin_reset_completed_via ?? null,
+          completed_at: w?.pin_reset_completed_at ?? null,
+          message: w?.pin_reset_completed_at
+            ? `Already Reset: Your Student m-Wallet PIN was already reset via ${viaTxt}${whenStr ? ` on ${whenStr}` : ''}.`
+            : null
+        };
+      }
+      return { status: w.pin_reset_required ? 'PENDING_RESET' : 'NONE' };
+    });
+  });
+
   // ===== PARENT / STUDENT PRIVATE WALLET PIN SET / RESET =====
   app.post('/api/v1/portal/wallet/pin', { preHandler: [authenticate] }, async (req, reply) => {
     const body = z
       .object({
-        pin: z.string().regex(/^\d{4,6}$/, 'PIN must be 4 to 6 digits')
+        pin: z.string().regex(/^\d{4,6}$/, 'PIN must be 4 to 6 digits'),
+        reset_token: z.string().trim().max(200).optional(),
+        via: z.enum(['EMAIL_LINK', 'PORTAL_NOTIFICATION', 'PORTAL_DIRECT']).optional().default('PORTAL_DIRECT')
       })
       .parse(req.body);
     const u = req.authUser!;
@@ -1112,43 +1265,137 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
       return reply.code(400).send({ error: 'NOT_LINKED', message: 'No linked student profile found for this account.' });
     }
     const pinHash = await hashSecret(body.pin);
-    await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
-      const pRes = await client.query<{ institution_id: string }>(
-        'SELECT institution_id FROM people WHERE id = $1 AND tenant_id = $2 LIMIT 1',
+    const viaLabel = formatViaLabel(body.via);
+
+    const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      if (body.reset_token?.trim()) {
+        const tHash = sha256Hex(body.reset_token.trim());
+        const tokRes = await client.query(
+          `SELECT * FROM wallet_pin_reset_tokens
+           WHERE tenant_id = $1 AND person_id = $2 AND token_hash = $3
+           FOR UPDATE`,
+          [u.tenantId, u.linkedPersonId, tHash]
+        );
+        if (tokRes.rowCount) {
+          const tok = tokRes.rows[0];
+          if (tok.used_at) {
+            const whenStr = new Date(tok.used_at).toLocaleString('en-IN', {
+              day: '2-digit',
+              month: 'short',
+              hour: 'numeric',
+              minute: '2-digit',
+              hour12: true
+            });
+            return {
+              code: 409 as const,
+              error: 'PIN_ALREADY_RESET',
+              completed_via: tok.completed_via,
+              completed_at: tok.used_at,
+              message: `Your Student m-Wallet PIN was already reset via ${formatViaLabel(tok.completed_via)} on ${whenStr}. Duplicate reset skipped safely.`
+            };
+          }
+          if (new Date(tok.expires_at).getTime() < Date.now()) {
+            return {
+              code: 400 as const,
+              error: 'RESET_LINK_EXPIRED',
+              message: 'This PIN reset link expired after 24 hours. Please clear the expired link or reset directly from your Parent Portal.'
+            };
+          }
+        }
+      }
+
+      const pRes = await client.query<{ institution_id: string; full_name: string; unique_id: string }>(
+        'SELECT institution_id, full_name, unique_id FROM people WHERE id = $1 AND tenant_id = $2 LIMIT 1',
         [u.linkedPersonId, u.tenantId]
       );
-      if (!pRes.rowCount) return;
+      if (!pRes.rowCount) return { code: 404 as const, error: 'NOT_FOUND', message: 'Linked student not found.' };
+      const person = pRes.rows[0];
       const roleTag = (u.roleCodes ?? []).includes('STUDENT') ? 'STUDENT' : 'PARENT';
+
       await client.query(
-        `INSERT INTO wallets (tenant_id, institution_id, person_id, pin_hash, pin_set_by_role, pin_reset_required, is_locked, failed_pin_attempts, status, locked_at, pin_updated_at)
-         VALUES ($1,$2,$3,$4,$5,FALSE,FALSE,0,'active',NULL,now())
+        `INSERT INTO wallets (
+           tenant_id, institution_id, person_id, pin_hash, pin_set_by_role,
+           pin_reset_required, pin_reset_completed_at, pin_reset_completed_via,
+           is_locked, failed_pin_attempts, status, locked_at, pin_updated_at
+         )
+         VALUES ($1,$2,$3,$4,$5,FALSE,now(),$6,FALSE,0,'active',NULL,now())
          ON CONFLICT (tenant_id, person_id)
          DO UPDATE SET
            pin_hash = EXCLUDED.pin_hash,
            pin_set_by_role = EXCLUDED.pin_set_by_role,
            pin_reset_required = FALSE,
+           pin_reset_completed_at = now(),
+           pin_reset_completed_via = $6,
            is_locked = FALSE,
            failed_pin_attempts = 0,
            status = 'active',
            locked_at = NULL,
            pin_updated_at = now(),
            updated_at = now()`,
-        [u.tenantId, pRes.rows[0].institution_id, u.linkedPersonId, pinHash, roleTag]
+        [u.tenantId, person.institution_id, u.linkedPersonId, pinHash, roleTag, body.via]
       );
+
+      // Invalidate any pending dual-channel reset tokens so clicking the other channel later clearly reports "Already Reset"
+      await client.query(
+        `UPDATE wallet_pin_reset_tokens
+         SET used_at = now(), completed_via = $3
+         WHERE tenant_id = $1 AND person_id = $2 AND used_at IS NULL`,
+        [u.tenantId, u.linkedPersonId, body.via]
+      );
+
+      // Send confirmation via BOTH Portal Bell notification & Email so Parent sees it in whichever channel they check
+      const parents = await client.query<{ id: string; email: string | null }>(
+        `SELECT id, email FROM users WHERE tenant_id = $1 AND linked_person_id = $2 AND is_active = TRUE`,
+        [u.tenantId, u.linkedPersonId]
+      );
+      for (const pr of parents.rows) {
+        await client.query(
+          `INSERT INTO campus_notices (tenant_id, institution_id, title, body, audience, priority, created_by_name, recipient_user_id, notification_kind)
+           VALUES ($1,$2,$3,$4,'PARENTS','NORMAL','m-Wallet Security',$5,'WALLET_PIN_CONFIRMED')`,
+          [
+            u.tenantId,
+            person.institution_id,
+            `✓ m-Wallet PIN Reset Completed via ${viaLabel}`,
+            `Your Student m-Wallet PIN for ${person.full_name} (${person.unique_id}) was reset via ${viaLabel}. If you open another reset link from this request later, it will confirm "Already Reset".`,
+            pr.id
+          ]
+        );
+        if (pr.email) {
+          void sendWithTenantOrPlatformSmtp(
+            u.tenantId!,
+            pr.email,
+            `m-Wallet PIN Reset Confirmed (${person.full_name})`,
+            `Hello,\n\nYour Student m-Wallet PIN for ${person.full_name} (${person.unique_id}) was successfully reset via ${viaLabel}.\n\nIf you click an older reset link later by mistake, no duplicate change will happen — it will confirm your PIN is already reset.\n\nIf you did not perform this change, freeze the wallet immediately in Parent Portal.`
+          );
+        }
+      }
+
       await writeAuditLog(client, {
         tenantId: u.tenantId,
-        institutionId: pRes.rows[0].institution_id,
+        institutionId: person.institution_id,
         actorType: 'USER',
         actorId: u.id,
         actorLabel: u.name,
         action: 'WALLET_PIN_UPDATED_BY_OWNER',
         entityType: 'wallets',
         entityId: u.linkedPersonId,
-        newValue: { pin_updated: true, role: roleTag }, // NEVER log PIN or hash!
+        newValue: { pin_updated: true, role: roleTag, completed_via: body.via }, // NEVER log PIN or hash!
         ipAddress: req.ip
       });
+      return {
+        code: 200 as const,
+        message: `Student m-Wallet PIN reset completed via ${viaLabel}. Confirmation sent to your Email & Parent Portal.`
+      };
     });
-    return reply.send({ ok: true, message: 'Student m-Wallet PIN updated securely. Staff cannot view your PIN.' });
+
+    if (out.code !== 200) {
+      return reply.code(out.code).send({
+        error: out.error,
+        message: out.message,
+        ...('completed_via' in out ? { completed_via: out.completed_via, completed_at: out.completed_at, alreadyReset: true } : {})
+      });
+    }
+    return reply.send({ ok: true, completed_via: body.via, message: out.message });
   });
 
   // Parent Freeze / Unfreeze & Daily Spend Limit Control
@@ -1775,16 +2022,27 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
   app.get('/api/v1/transport/routes', { preHandler: [authenticate] }, async (req) => {
     const { institutionId } = z.object({ institutionId: z.string().uuid() }).parse(req.query);
     const u = req.authUser!;
+    const showSecretKey = hasAnyPerm(u, ['scanner.bus', 'settings.update', 'institutions.update']);
     return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
       const res = await client.query(
         `SELECT r.*,
+           du.full_name AS driver_user_name,
+           du.username AS driver_username,
            (SELECT count(*)::int FROM bus_boarding_logs b WHERE b.route_id = r.id AND b.log_date = CURRENT_DATE) AS boardings_today
          FROM bus_routes r
+         LEFT JOIN users du ON du.id = r.driver_user_id AND du.tenant_id = r.tenant_id
          WHERE r.tenant_id = $1 AND r.institution_id = $2
          ORDER BY r.route_code ASC`,
         [u.tenantId, institutionId]
       );
-      return { items: res.rows };
+      const items = res.rows.map((r) => {
+        if (!showSecretKey) {
+          const { gps_ingest_key: _k, ...rest } = r;
+          return rest;
+        }
+        return r;
+      });
+      return { items };
     });
   });
 
@@ -1797,6 +2055,8 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
         vehicle_number: z.string().trim().min(3, 'Enter a valid vehicle/bus registration number').max(40),
         driver_name: z.string().trim().min(2, 'Driver name is required').max(100),
         driver_phone: z.string().trim().min(10, 'Enter valid 10-digit driver phone number').max(30),
+        driver_user_id: z.string().uuid().optional().nullable(),
+        gps_device_id: z.string().trim().max(80).optional().nullable(),
         stops: z.array(z.string().trim().min(1)).default([]),
         departure_time: z.string().max(10).default('07:30'),
         arrival_time: z.string().max(10).default('08:20')
@@ -1806,6 +2066,8 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
     if (!hasAnyPerm(u, ['scanner.bus', 'settings.update', 'institutions.update'])) {
       return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing transport management permission.' });
     }
+    const cleanDeviceId = body.gps_device_id?.trim() || null;
+    const ingestKey = `bgps_${crypto.randomBytes(16).toString('hex')}`;
     const row = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
       const dup = await client.query(
         `SELECT route_code FROM bus_routes
@@ -1818,9 +2080,22 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
           { statusCode: 409 }
         );
       }
+      if (cleanDeviceId) {
+        const dupDev = await client.query(
+          `SELECT route_code FROM bus_routes
+           WHERE tenant_id = $1 AND institution_id = $2 AND upper(gps_device_id) = upper($3) LIMIT 1`,
+          [u.tenantId, body.institution_id, cleanDeviceId]
+        );
+        if (dupDev.rowCount) {
+          throw Object.assign(
+            new Error(`GPS device "${cleanDeviceId}" is already bound to route ${dupDev.rows[0].route_code}. Each bus must use its own device ID.`),
+            { statusCode: 409 }
+          );
+        }
+      }
       const res = await client.query(
-        `INSERT INTO bus_routes (tenant_id, institution_id, route_code, route_name, vehicle_number, driver_name, driver_phone, stops, departure_time, arrival_time)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8::jsonb,$9,$10) RETURNING *`,
+        `INSERT INTO bus_routes (tenant_id, institution_id, route_code, route_name, vehicle_number, driver_name, driver_phone, driver_user_id, gps_device_id, gps_ingest_key, stops, departure_time, arrival_time)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12,$13) RETURNING *`,
         [
           u.tenantId,
           body.institution_id,
@@ -1829,6 +2104,9 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
           body.vehicle_number,
           body.driver_name,
           body.driver_phone,
+          body.driver_user_id ?? null,
+          cleanDeviceId,
+          ingestKey,
           JSON.stringify(body.stops),
           body.departure_time,
           body.arrival_time
@@ -1837,6 +2115,55 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
       return res.rows[0];
     });
     return reply.code(201).send(row);
+  });
+
+  app.put('/api/v1/transport/routes/:id/binding', { preHandler: [authenticate] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = z
+      .object({
+        driver_user_id: z.string().uuid().nullable().optional(),
+        gps_device_id: z.string().trim().max(80).nullable().optional(),
+        regenerate_key: z.boolean().optional()
+      })
+      .parse(req.body ?? {});
+    const u = req.authUser!;
+    if (!hasAnyPerm(u, ['scanner.bus', 'settings.update', 'institutions.update'])) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing transport binding permission.' });
+    }
+    const cleanDev = body.gps_device_id !== undefined ? (body.gps_device_id?.trim() || null) : undefined;
+    const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const curRes = await client.query(`SELECT * FROM bus_routes WHERE id = $1 AND tenant_id = $2 LIMIT 1`, [id, u.tenantId]);
+      if (!curRes.rowCount) return { code: 404 as const, message: 'Bus route not found.' };
+      const cur = curRes.rows[0];
+      if (cleanDev) {
+        const dupDev = await client.query(
+          `SELECT route_code FROM bus_routes WHERE tenant_id = $1 AND institution_id = $2 AND id <> $3 AND upper(gps_device_id) = upper($4) LIMIT 1`,
+          [u.tenantId, cur.institution_id, id, cleanDev]
+        );
+        if (dupDev.rowCount) {
+          return {
+            code: 409 as const,
+            message: `GPS device "${cleanDev}" is already assigned to route ${dupDev.rows[0].route_code}. Each bus requires a unique device.`
+          };
+        }
+      }
+      const nextKey = body.regenerate_key || !cur.gps_ingest_key ? `bgps_${crypto.randomBytes(16).toString('hex')}` : cur.gps_ingest_key;
+      const upd = await client.query(
+        `UPDATE bus_routes
+         SET driver_user_id = $1, gps_device_id = $2, gps_ingest_key = $3
+         WHERE id = $4 AND tenant_id = $5 RETURNING *`,
+        [
+          body.driver_user_id !== undefined ? body.driver_user_id : cur.driver_user_id,
+          cleanDev !== undefined ? cleanDev : cur.gps_device_id,
+          nextKey,
+          id,
+          u.tenantId
+        ]
+      );
+      return { code: 200 as const, route: upd.rows[0] };
+    });
+    if (out.code !== 200) return reply.code(out.code).send({ error: 'BINDING_ERROR', message: out.message });
+    return reply.send(out.route);
   });
 
   app.put('/api/v1/transport/routes/:id/status', { preHandler: [authenticate] }, async (req, reply) => {
@@ -2010,7 +2337,7 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
     return reply.code(201).send(out);
   });
 
-  // ===== 2b. LIVE BUS GPS TRACKING =====
+  // ===== 2b. LIVE BUS GPS TRACKING (Strict Per-Bus Driver / Device Isolation) =====
   app.post('/api/v1/transport/routes/:id/gps', { preHandler: [authenticate] }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const body = z
@@ -2020,33 +2347,152 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
         speed_kmph: z.number().min(0).max(200).optional().nullable(),
         heading: z.number().min(0).max(360).optional().nullable(),
         accuracy_m: z.number().min(0).max(5000).optional().nullable(),
-        active: z.boolean().default(true)
+        active: z.boolean().default(true),
+        device_session_id: z.string().trim().max(120).optional().nullable(),
+        gps_device_id: z.string().trim().max(80).optional().nullable()
       })
       .parse(req.body);
     const u = req.authUser!;
     if (!hasAnyPerm(u, ['scanner.bus', 'settings.update', 'institutions.update'])) {
       return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing permission to publish bus GPS location.' });
     }
-    const updated = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+    const isAdminOrDispatcher = u.isSuperAdmin || u.isTenantAdmin || u.isUnitAdmin || hasAnyPerm(u, ['settings.update', 'users.manage']);
+
+    const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const targetRes = await client.query(`SELECT * FROM bus_routes WHERE id = $1 AND tenant_id = $2 LIMIT 1`, [id, u.tenantId]);
+      if (!targetRes.rowCount) return { code: 404 as const, error: 'NOT_FOUND', message: 'Bus route not found' };
+      const target = targetRes.rows[0];
+
+      // 1. Enforce Driver-to-Route binding: a bus driver can ONLY broadcast their own assigned bus route
+      if (!isAdminOrDispatcher) {
+        if (target.driver_user_id && target.driver_user_id !== u.id) {
+          return {
+            code: 403 as const,
+            error: 'DRIVER_ROUTE_MISMATCH',
+            message: `Route ${target.route_code} is bound to a different driver. You can only broadcast GPS for your assigned bus route.`
+          };
+        }
+        const ownOther = await client.query<{ route_code: string }>(
+          `SELECT route_code FROM bus_routes WHERE tenant_id = $1 AND driver_user_id = $2 AND id <> $3 LIMIT 1`,
+          [u.tenantId, u.id, id]
+        );
+        if (ownOther.rowCount) {
+          return {
+            code: 403 as const,
+            error: 'DRIVER_ROUTE_MISMATCH',
+            message: `Your login is assigned to Bus ${ownOther.rows[0].route_code} — cannot push GPS onto ${target.route_code}.`
+          };
+        }
+      }
+
+      // 2. Prevent ONE laptop/browser/phone from mirroring its GPS coordinates to 2 different buses simultaneously!
+      if (body.active && body.device_session_id?.trim()) {
+        const busyRes = await client.query<{ route_code: string; route_name: string }>(
+          `SELECT route_code, route_name FROM bus_routes
+           WHERE tenant_id = $1 AND id <> $2
+             AND gps_sharing_active = TRUE
+             AND gps_device_session_id = $3
+             AND gps_updated_at > now() - interval '15 minutes'
+           LIMIT 1`,
+          [u.tenantId, id, body.device_session_id.trim()]
+        );
+        if (busyRes.rowCount) {
+          return {
+            code: 409 as const,
+            error: 'DEVICE_BUSY_ON_OTHER_ROUTE',
+            message: `This browser/device is already streaming Live GPS for ${busyRes.rows[0].route_code} (${busyRes.rows[0].route_name}). Stop ${busyRes.rows[0].route_code} first, or start Live GPS from Bus ${target.route_code}'s own Driver phone / installed bus device.`
+          };
+        }
+      }
+
       const rRes = await client.query(
         `UPDATE bus_routes
          SET last_lat = $1, last_lng = $2, last_speed_kmph = $3, last_heading = $4,
-             gps_updated_at = now(), gps_sharing_active = $5
-         WHERE id = $6 AND tenant_id = $7
+             gps_updated_at = now(), gps_sharing_active = $5,
+             gps_device_session_id = CASE WHEN $5 THEN COALESCE($6, gps_device_session_id) ELSE NULL END
+         WHERE id = $7 AND tenant_id = $8
          RETURNING *`,
-        [body.lat, body.lng, body.speed_kmph ?? null, body.heading ?? null, body.active, id, u.tenantId]
+        [
+          body.lat,
+          body.lng,
+          body.speed_kmph ?? null,
+          body.heading ?? null,
+          body.active,
+          body.device_session_id?.trim() || null,
+          id,
+          u.tenantId
+        ]
       );
-      if (!rRes.rowCount) return null;
       const rt = rRes.rows[0];
       await client.query(
-        `INSERT INTO bus_gps_pings (tenant_id, institution_id, route_id, lat, lng, speed_kmph, heading, accuracy_m, recorded_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
-        [u.tenantId, rt.institution_id, rt.id, body.lat, body.lng, body.speed_kmph ?? null, body.heading ?? null, body.accuracy_m ?? null, u.id]
+        `INSERT INTO bus_gps_pings (tenant_id, institution_id, route_id, lat, lng, speed_kmph, heading, accuracy_m, recorded_by, gps_device_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
+        [
+          u.tenantId,
+          rt.institution_id,
+          rt.id,
+          body.lat,
+          body.lng,
+          body.speed_kmph ?? null,
+          body.heading ?? null,
+          body.accuracy_m ?? null,
+          u.id,
+          body.gps_device_id?.trim() || rt.gps_device_id || null
+        ]
       );
-      return rt;
+      return { code: 200 as const, route: rt };
     });
-    if (!updated) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Bus route not found' });
-    return reply.send(updated);
+    if (out.code !== 200) return reply.code(out.code).send({ error: out.error, message: out.message });
+    return reply.send(out.route);
+  });
+
+  // Dedicated Per-Bus Hardware / Tablet GPS Telemetry Endpoint (each bus hardware unit authenticates with its unique route gps_ingest_key)
+  app.post('/api/v1/transport/device-ping', async (req, reply) => {
+    const body = z
+      .object({
+        route_id: z.string().uuid(),
+        ingest_key: z.string().trim().min(10).max(120).optional(),
+        gps_device_id: z.string().trim().max(80).optional(),
+        lat: z.number().min(-90).max(90),
+        lng: z.number().min(-180).max(180),
+        speed_kmph: z.number().min(0).max(200).optional().nullable(),
+        heading: z.number().min(0).max(360).optional().nullable(),
+        accuracy_m: z.number().min(0).max(5000).optional().nullable()
+      })
+      .parse(req.body ?? {});
+    const key = String(req.headers['x-bus-device-key'] ?? body.ingest_key ?? '').trim();
+    if (!key) {
+      return reply.code(401).send({ error: 'DEVICE_KEY_REQUIRED', message: 'Provide x-bus-device-key header or ingest_key.' });
+    }
+    const out = await withDbContext({ isSuperAdmin: true }, async (client) => {
+      const rRes = await client.query(`SELECT * FROM bus_routes WHERE id = $1 LIMIT 1`, [body.route_id]);
+      if (!rRes.rowCount) return { code: 404 as const, message: 'Bus route not found.' };
+      const rt = rRes.rows[0];
+      if (!rt.gps_ingest_key || rt.gps_ingest_key !== key) {
+        return { code: 401 as const, message: 'Invalid bus GPS device telemetry key.' };
+      }
+      if (rt.gps_device_id && body.gps_device_id && rt.gps_device_id.toUpperCase() !== body.gps_device_id.trim().toUpperCase()) {
+        return {
+          code: 403 as const,
+          message: `Device ID mismatch: route ${rt.route_code} expects ${rt.gps_device_id}, got ${body.gps_device_id}.`
+        };
+      }
+      const upd = await client.query(
+        `UPDATE bus_routes
+         SET last_lat = $1, last_lng = $2, last_speed_kmph = $3, last_heading = $4,
+             gps_updated_at = now(), gps_sharing_active = TRUE
+         WHERE id = $5 RETURNING *`,
+        [body.lat, body.lng, body.speed_kmph ?? null, body.heading ?? null, rt.id]
+      );
+      await client.query(
+        `INSERT INTO bus_gps_pings (tenant_id, institution_id, route_id, lat, lng, speed_kmph, heading, accuracy_m, gps_device_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [rt.tenant_id, rt.institution_id, rt.id, body.lat, body.lng, body.speed_kmph ?? null, body.heading ?? null, body.accuracy_m ?? null, body.gps_device_id?.trim() || rt.gps_device_id || null]
+      );
+      return { code: 200 as const, route: upd.rows[0] };
+    });
+    if (out.code !== 200) return reply.code(out.code).send({ error: 'DEVICE_PING_ERROR', message: out.message });
+    return reply.send({ ok: true, route_code: out.route.route_code, gps_updated_at: out.route.gps_updated_at });
   });
 
   app.post('/api/v1/transport/routes/:id/gps/stop', { preHandler: [authenticate] }, async (req, reply) => {
@@ -2057,7 +2503,7 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
     }
     const updated = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
       const rRes = await client.query(
-        `UPDATE bus_routes SET gps_sharing_active = FALSE WHERE id = $1 AND tenant_id = $2 RETURNING *`,
+        `UPDATE bus_routes SET gps_sharing_active = FALSE, gps_device_session_id = NULL WHERE id = $1 AND tenant_id = $2 RETURNING *`,
         [id, u.tenantId]
       );
       return rRes.rows[0] ?? null;
@@ -2384,6 +2830,7 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
         client.query(
           `SELECT id, balance_paise, daily_limit_paise, is_active, (pin_hash IS NOT NULL) AS has_pin,
                   COALESCE(pin_reset_required, FALSE) AS pin_reset_required,
+                  pin_reset_completed_at, pin_reset_completed_via,
                   COALESCE(is_locked, FALSE) AS is_locked,
                   COALESCE(failed_pin_attempts, 0)::int AS failed_pin_attempts,
                   COALESCE(status, 'active') AS status

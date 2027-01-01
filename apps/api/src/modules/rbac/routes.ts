@@ -28,11 +28,42 @@ export function registerRbacRoutes(app: FastifyInstance): void {
     const { institutionId } = req.query as { institutionId?: string };
     const u = req.authUser!;
     return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      // Ensure UNIT_ADMIN role always exists cleanly for every tenant
+      const hasUa = await client.query<{ id: string }>(
+        `SELECT id FROM roles WHERE tenant_id = $1 AND upper(code) = 'UNIT_ADMIN' LIMIT 1`,
+        [u.tenantId]
+      );
+      if (!hasUa.rowCount) {
+        const insUa = await client.query<{ id: string }>(
+          `INSERT INTO roles (
+             tenant_id, institution_id, code, name, description, default_screen,
+             is_active, is_template_seed, allowed_platforms, allowed_screens, allowed_menus
+           ) VALUES (
+             $1, NULL, 'UNIT_ADMIN', 'Unit Admin',
+             'Full Admin capabilities (edit/manage everything) scoped strictly to assigned unit(s) only.',
+             'admin.dashboard', TRUE, TRUE, ARRAY['WEB', 'MOBILE']::text[],
+             '["admin.dashboard","principal.home","teacher.home","admin.settings.timings_rules","admin.branding","admin.roles","admin.users","admin.admissions","admin.routing","admin.custom_fields","admin.audit","scanner.main","cards.designer","passes.manage","attendance.roll","leave.manage","wallet.manage","transport.home","reports.hub"]'::jsonb,
+             '[]'::jsonb
+           ) ON CONFLICT DO NOTHING RETURNING id`,
+          [u.tenantId]
+        );
+        if (insUa.rowCount) {
+          await client.query(
+            `INSERT INTO role_permissions (tenant_id, role_id, permission_id)
+             SELECT $1, $2, p.id FROM permissions p
+             WHERE NOT (p.module = 'institutions' AND p.action IN ('create', 'delete'))
+               AND NOT (p.module = 'billing' AND p.action = 'upgrade')
+             ON CONFLICT DO NOTHING`,
+            [u.tenantId, insUa.rows[0].id]
+          );
+        }
+      }
+
       const params: unknown[] = [u.tenantId];
       let instFilter = '';
       if (institutionId) {
         params.push(institutionId);
-        instFilter = 'AND r.institution_id = $2';
+        instFilter = 'AND (r.institution_id = $2 OR r.institution_id IS NULL)';
       }
       const res = await client.query(
         `SELECT r.*,
@@ -198,11 +229,18 @@ export function registerRbacRoutes(app: FastifyInstance): void {
       let instFilter = '';
       if (institutionId) {
         params.push(institutionId);
-        // Show users assigned to this specific unit, plus tenant-wide root admins
-        instFilter = 'AND (u.institution_id = $2 OR u.is_tenant_admin = TRUE)';
+        if (u.allowedInstitutionIds !== null) {
+          instFilter = 'AND u.is_tenant_admin = FALSE AND (u.institution_id = $2 OR $2 = ANY(u.unit_admin_institution_ids))';
+        } else {
+          // Show users assigned to this specific unit, plus tenant-wide root admins
+          instFilter = 'AND (u.institution_id = $2 OR $2 = ANY(u.unit_admin_institution_ids) OR u.is_tenant_admin = TRUE)';
+        }
+      } else if (u.allowedInstitutionIds !== null) {
+        params.push(u.allowedInstitutionIds);
+        instFilter = 'AND u.is_tenant_admin = FALSE AND (u.institution_id = ANY($2::uuid[]) OR u.unit_admin_institution_ids && $2::uuid[])';
       }
       const res = await client.query(
-        `SELECT u.id, u.institution_id, u.username, u.email, u.phone, u.full_name, u.user_category,
+        `SELECT u.id, u.institution_id, u.unit_admin_institution_ids, u.username, u.email, u.phone, u.full_name, u.user_category,
                 u.is_tenant_admin, u.is_active, u.must_change_password, u.linked_person_id,
                 u.teacher_scope, u.assigned_classes, u.view_classes,
                 u.is_unavailable, u.last_login_at, u.created_at,
@@ -239,20 +277,42 @@ export function registerRbacRoutes(app: FastifyInstance): void {
         message: 'Class Teacher account requires at least one assigned class/section (or choose Non-Class Teacher — View All).'
       });
     }
+    const cleanUnitIds = Array.from(
+      new Set([...(body.unit_admin_institution_ids ?? []), ...(body.institution_id ? [body.institution_id] : [])].filter(Boolean))
+    );
+    if (u.allowedInstitutionIds !== null) {
+      const allowedSet = new Set(u.allowedInstitutionIds);
+      if (cleanUnitIds.some((uid) => !allowedSet.has(uid)) || body.is_tenant_admin) {
+        return reply.code(403).send({
+          error: 'UNIT_FORBIDDEN',
+          message: 'Unit Admins can only create accounts within their assigned unit(s).'
+        });
+      }
+    }
     const pwHash = await hashSecret(body.password);
     const created = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      if (body.role_ids.length) {
+        const uaCheck = await client.query<{ code: string }>(
+          `SELECT code FROM roles WHERE tenant_id = $1 AND id = ANY($2::uuid[])`,
+          [u.tenantId, body.role_ids]
+        );
+        if (uaCheck.rows.some((r) => r.code.toUpperCase() === 'UNIT_ADMIN') && cleanUnitIds.length === 0) {
+          throw Object.assign(new Error('Unit Admin account must have at least one assigned unit.'), { statusCode: 400 });
+        }
+      }
       const tRes = await client.query<{ require_first_login_pw_change: boolean }>(
         'SELECT require_first_login_pw_change FROM tenants WHERE id = $1 LIMIT 1',
         [u.tenantId]
       );
       const mustChange = tRes.rows[0]?.require_first_login_pw_change ?? true;
       const res = await client.query(
-        `INSERT INTO users (tenant_id, institution_id, email, phone, username, password_hash, full_name, is_tenant_admin, user_category, linked_person_id, teacher_scope, assigned_classes, view_classes, must_change_password)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::text[],$13::text[],$14)
-         RETURNING id, institution_id, username, email, phone, full_name, is_tenant_admin, is_active, linked_person_id, teacher_scope, assigned_classes, view_classes, must_change_password, created_at`,
+        `INSERT INTO users (tenant_id, institution_id, unit_admin_institution_ids, email, phone, username, password_hash, full_name, is_tenant_admin, user_category, linked_person_id, teacher_scope, assigned_classes, view_classes, must_change_password)
+         VALUES ($1,$2,$3::uuid[],$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::text[],$14::text[],$15)
+         RETURNING id, institution_id, unit_admin_institution_ids, username, email, phone, full_name, is_tenant_admin, is_active, linked_person_id, teacher_scope, assigned_classes, view_classes, must_change_password, created_at`,
         [
           u.tenantId,
-          body.is_tenant_admin ? null : (body.institution_id ?? null),
+          body.is_tenant_admin ? null : (body.institution_id ?? cleanUnitIds[0] ?? null),
+          body.is_tenant_admin ? [] : cleanUnitIds,
           body.email ?? null,
           cleanPhone,
           body.username,
@@ -318,6 +378,18 @@ export function registerRbacRoutes(app: FastifyInstance): void {
       const nextPhone =
         body.phone !== undefined ? (body.phone?.trim() ? formatIndianPhone(body.phone) : null) : cur.phone;
 
+      if (cur.is_tenant_admin && u.allowedInstitutionIds !== null) {
+        return { code: 403 as const, message: 'Unit Admins cannot modify the root Organization Admin account.' };
+      }
+      const nextUnitAdminIds =
+        cur.is_tenant_admin
+          ? []
+          : body.unit_admin_institution_ids !== undefined
+            ? Array.from(new Set(body.unit_admin_institution_ids.filter(Boolean)))
+            : Array.isArray(cur.unit_admin_institution_ids)
+              ? cur.unit_admin_institution_ids
+              : [];
+
       const upd = await client.query(
         `UPDATE users
          SET full_name = $1,
@@ -327,9 +399,10 @@ export function registerRbacRoutes(app: FastifyInstance): void {
              linked_person_id = $5,
              teacher_scope = $6,
              assigned_classes = $7::text[],
-             view_classes = $8::text[]
-         WHERE id = $9 AND tenant_id = $10
-         RETURNING id, institution_id, username, email, phone, full_name, is_tenant_admin, is_active, linked_person_id, teacher_scope, assigned_classes, view_classes`,
+             view_classes = $8::text[],
+             unit_admin_institution_ids = $9::uuid[]
+         WHERE id = $10 AND tenant_id = $11
+         RETURNING id, institution_id, unit_admin_institution_ids, username, email, phone, full_name, is_tenant_admin, is_active, linked_person_id, teacher_scope, assigned_classes, view_classes`,
         [
           body.full_name ?? cur.full_name,
           body.email !== undefined ? body.email : cur.email,
@@ -339,6 +412,7 @@ export function registerRbacRoutes(app: FastifyInstance): void {
           nextScope,
           nextClasses,
           nextViewClasses,
+          nextUnitAdminIds,
           id,
           u.tenantId
         ]

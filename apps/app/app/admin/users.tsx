@@ -81,7 +81,7 @@ function SplitPhoneInput({
 }
 
 export default function UsersScreen() {
-  const { user: currentUser, activeInstitution } = useAuth();
+  const { user: currentUser, activeInstitution, institutions } = useAuth();
   const { theme } = useTheme();
   const [users, setUsers] = useState<any[]>([]);
   const [roles, setRoles] = useState<any[]>([]);
@@ -109,6 +109,7 @@ export default function UsersScreen() {
   const [teacherScope, setTeacherScope] = useState<TeacherScope>('ALL_CLASSES');
   const [assignedClasses, setAssignedClasses] = useState<string[]>([]);
   const [viewClasses, setViewClasses] = useState<string[]>([]);
+  const [unitAdminIds, setUnitAdminIds] = useState<string[]>([]);
   const [customClassInput, setCustomClassInput] = useState('');
   const [linkedPersonId, setLinkedPersonId] = useState<string | null>(null);
   const [isActive, setIsActive] = useState(true);
@@ -151,6 +152,12 @@ export default function UsersScreen() {
       .some((r) => /PARENT|STUDENT|GUARDIAN/i.test(`${r.code ?? ''} ${r.name ?? ''}`));
   }, [roles, selectedRoleIds]);
 
+  const isUnitAdminRoleSelected = useMemo(() => {
+    return roles
+      .filter((r) => selectedRoleIds.includes(r.id))
+      .some((r) => /UNIT_ADMIN/i.test(`${r.code ?? ''}`));
+  }, [roles, selectedRoleIds]);
+
   const filteredStudentLinks = useMemo(() => {
     const q = studentLinkSearch.trim().toLowerCase();
     if (!q) return peopleList.slice(0, 20);
@@ -172,6 +179,7 @@ export default function UsersScreen() {
     setTeacherScope('ALL_CLASSES');
     setAssignedClasses([]);
     setViewClasses([]);
+    setUnitAdminIds(activeInstitution?.id ? [activeInstitution.id] : []);
     setCustomClassInput('');
     setLinkedPersonId(null);
     setIsActive(true);
@@ -193,6 +201,15 @@ export default function UsersScreen() {
     setTeacherScope((u.teacher_scope as TeacherScope) || 'ALL_CLASSES');
     setAssignedClasses(Array.isArray(u.assigned_classes) ? [...u.assigned_classes] : []);
     setViewClasses(Array.isArray(u.view_classes) ? [...u.view_classes] : []);
+    setUnitAdminIds(
+      Array.isArray(u.unit_admin_institution_ids) && u.unit_admin_institution_ids.length > 0
+        ? [...u.unit_admin_institution_ids]
+        : u.institution_id
+          ? [u.institution_id]
+          : activeInstitution?.id
+            ? [activeInstitution.id]
+            : []
+    );
     setCustomClassInput('');
     setLinkedPersonId(u.linked_person_id ?? null);
     setIsActive(u.is_active !== false);
@@ -241,6 +258,9 @@ export default function UsersScreen() {
     if (!editingUser?.is_tenant_admin && isTeacherRoleSelected && teacherScope === 'CLASS_TEACHER' && assignedClasses.length === 0) {
       fe.classes = 'Assign at least one class/section (or select Non-Class Teacher — View All).';
     }
+    if (!editingUser?.is_tenant_admin && isUnitAdminRoleSelected && unitAdminIds.length === 0) {
+      fe.unitAdmin = 'Select at least one assigned unit for Unit Admin.';
+    }
     setFormErrors(fe);
     if (Object.keys(fe).length > 0) {
       setModalErr('Please fix the highlighted fields above.');
@@ -259,7 +279,8 @@ export default function UsersScreen() {
             phone: phonePayload,
             is_active: isActive,
             role_ids: selectedRoleIds,
-            institution_id: activeInstitution?.id ?? null,
+            institution_id: isUnitAdminRoleSelected ? (unitAdminIds[0] ?? activeInstitution?.id ?? null) : (activeInstitution?.id ?? null),
+            unit_admin_institution_ids: editingUser.is_tenant_admin ? [] : isUnitAdminRoleSelected ? unitAdminIds : [],
             linked_person_id: linkedPersonId,
             teacher_scope: editingUser.is_tenant_admin ? 'ALL_CLASSES' : teacherScope,
             assigned_classes: editingUser.is_tenant_admin ? [] : assignedClasses,
@@ -271,7 +292,8 @@ export default function UsersScreen() {
         await apiRequest('/api/v1/users', {
           method: 'POST',
           body: JSON.stringify({
-            institution_id: activeInstitution?.id ?? null,
+            institution_id: isUnitAdminRoleSelected ? (unitAdminIds[0] ?? activeInstitution?.id ?? null) : (activeInstitution?.id ?? null),
+            unit_admin_institution_ids: isUnitAdminRoleSelected ? unitAdminIds : [],
             full_name: form.full_name.trim(),
             username: form.username.trim(),
             email: form.email.trim() || null,
@@ -384,6 +406,13 @@ export default function UsersScreen() {
   const scopeBadge = (u: any) => {
     if (u.is_tenant_admin) return <Badge label="Full Admin (All)" color={theme.primary} />;
     const roleNames = (u.roles ?? []).map((r: any) => String(r.code ?? r.name ?? '').toUpperCase());
+    if (roleNames.includes('UNIT_ADMIN')) {
+      const ids: string[] = Array.isArray(u.unit_admin_institution_ids) && u.unit_admin_institution_ids.length > 0
+        ? u.unit_admin_institution_ids
+        : u.institution_id ? [u.institution_id] : [];
+      const names = ids.map((id) => institutions.find((i) => i.id === id)?.name).filter(Boolean);
+      return <Badge label={`Unit Admin: ${names.join(', ') || 'Assigned Unit'}`} color="#4F46E5" />;
+    }
     const isParentOnly = roleNames.length > 0 && roleNames.every((rn: string) => rn.includes('PARENT') || rn.includes('STUDENT'));
     if (isParentOnly) return <Badge label="Linked Child Only" color="#0F766E" />;
     if (u.teacher_scope === 'CLASS_TEACHER') {
@@ -646,6 +675,36 @@ export default function UsersScreen() {
                       })
                     )}
                   </View>
+
+                  {isUnitAdminRoleSelected ? (
+                    <View style={{ gap: 8, padding: 12, borderRadius: 10, borderWidth: 1, borderColor: formErrors.unitAdmin ? '#DC2626' : '#C7D2FE', backgroundColor: '#EEF2FF' }}>
+                      <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#3730A3' }}>
+                        Assigned Unit(s) for Unit Admin * (Sub-Admin Scope)
+                      </Text>
+                      <Text style={{ fontSize: 11.5, color: '#475569' }}>
+                        This Unit Admin gets full dashboard &amp; edit access ONLY inside the checked unit(s). Other units remain hidden and blocked.
+                      </Text>
+                      {formErrors.unitAdmin ? <Text style={{ fontSize: 11.5, color: '#DC2626', fontWeight: '700' }}>{formErrors.unitAdmin}</Text> : null}
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                        {institutions.map((inst) => {
+                          const on = unitAdminIds.includes(inst.id);
+                          return (
+                            <Pressable
+                              key={`ua-${inst.id}`}
+                              onPress={() =>
+                                setUnitAdminIds((cur) => (on ? cur.filter((x) => x !== inst.id) : [...cur, inst.id]))
+                              }
+                              style={[styles.chip, on && { backgroundColor: '#4F46E5', borderColor: '#4F46E5' }]}
+                            >
+                              <Text style={{ fontSize: 12, fontWeight: '700', color: on ? '#FFFFFF' : '#0F172A' }}>
+                                {on ? '✓ ' : ''}{inst.name}
+                              </Text>
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    </View>
+                  ) : null}
 
                   {isTeacherRoleSelected ? (
                     <>

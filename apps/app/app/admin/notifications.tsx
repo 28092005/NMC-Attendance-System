@@ -1,3 +1,4 @@
+import { useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { apiRequest } from '@/api/client';
@@ -7,7 +8,9 @@ import { useAuth } from '@/state/AuthContext';
 import { formatDate, formatStatusLabel } from '@/utils/format';
 
 export default function BroadcastNotificationsInboxScreen() {
-  const { activeInstitution, lastWsEvent } = useAuth();
+  const router = useRouter();
+  const { activeInstitution, lastWsEvent, tenant } = useAuth();
+  const base = tenant?.slug ? `/${tenant.slug}` : '/admin';
   const [items, setItems] = useState<any[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [filter, setFilter] = useState<'ALL' | 'UNREAD' | 'PARENTS' | 'STAFF'>('ALL');
@@ -103,7 +106,9 @@ export default function BroadcastNotificationsInboxScreen() {
         ) : filtered.length === 0 ? (
           <Text style={{ color: '#64748B', fontSize: 13 }}>No broadcast notifications in this view.</Text>
         ) : (
-          filtered.map((n) => (
+          filtered.map((n) => {
+            const pinMatch = String(n.body || '').match(/pinResetToken=([A-Za-z0-9_-]+)/);
+            return (
             <View
               key={n.id}
               style={[
@@ -121,13 +126,26 @@ export default function BroadcastNotificationsInboxScreen() {
                   {formatStatusLabel(n.audience)} · {n.created_by_name || 'Campus Admin'} · {formatDate(n.created_at)}
                 </Text>
               </View>
-              {!n.is_read ? (
-                <Button label="Mark Read" variant="outline" onPress={() => markRead(n.id)} />
-              ) : (
-                <Badge label="Read" color="#64748B" />
-              )}
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                {pinMatch?.[1] ? (
+                  <Button
+                    label="Open Reset PIN Link →"
+                    variant="accent"
+                    onPress={() => {
+                      if (!n.is_read) void markRead(n.id);
+                      router.push(`${base}/parent?pinResetToken=${encodeURIComponent(pinMatch[1])}&via=PORTAL` as any);
+                    }}
+                  />
+                ) : null}
+                {!n.is_read ? (
+                  <Button label="Mark Read" variant="outline" onPress={() => markRead(n.id)} />
+                ) : (
+                  <Badge label="Read" color="#64748B" />
+                )}
+              </View>
             </View>
-          ))
+            );
+          })
         )}
       </Card>
       <Toast message={toast} onDismiss={() => setToast(null)} />

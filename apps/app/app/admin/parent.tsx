@@ -1,3 +1,4 @@
+import { useLocalSearchParams } from 'expo-router';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { apiRequest } from '@/api/client';
@@ -11,8 +12,10 @@ import { formatDate, formatStatusLabel } from '@/utils/format';
 const PARENT_PASS_TYPES = ['EARLY_EXIT', 'HALF_DAY', 'MEDICAL', 'EMERGENCY', 'OTHER'] as const;
 
 export default function ParentStudentPortalScreen() {
+  const { pinResetToken, via } = useLocalSearchParams<{ pinResetToken?: string; via?: string }>();
   const { user, hasPermission } = useAuth();
   const [data, setData] = useState<any>(null);
+  const [pinResetStatus, setPinResetStatus] = useState<{ status: string; message?: string | null; completed_via?: string | null } | null>(null);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -203,9 +206,18 @@ export default function ParentStudentPortalScreen() {
     }
     setPinBusy(true);
     try {
+      const viaCode =
+        String(via || '').toUpperCase() === 'EMAIL'
+          ? 'EMAIL_LINK'
+          : String(via || '').toUpperCase() === 'PORTAL'
+            ? 'PORTAL_NOTIFICATION'
+            : 'PORTAL_DIRECT';
       const res = await apiRequest<any>('/api/v1/portal/wallet/pin', {
         method: 'POST',
-        body: JSON.stringify({ pin: newPin.trim() })
+        body: JSON.stringify({
+          pin: newPin.trim(),
+          ...(pinResetToken ? { reset_token: String(pinResetToken), via: viaCode } : { via: viaCode })
+        })
       });
       setNewPin('');
       setConfirmPin('');
@@ -213,6 +225,7 @@ export default function ParentStudentPortalScreen() {
       await load(true);
     } catch (e: any) {
       setErr(e.message);
+      await load(true);
     } finally {
       setPinBusy(false);
     }
@@ -222,12 +235,15 @@ export default function ParentStudentPortalScreen() {
     if (!silent) setLoading(true);
     if (!silent) setErr(null);
     try {
-      const [res, gwSt] = await Promise.all([
+      const stQs = pinResetToken ? `?token=${encodeURIComponent(String(pinResetToken))}` : '';
+      const [res, gwSt, resetSt] = await Promise.all([
         apiRequest<any>('/api/v1/portal/me'),
-        apiRequest<any>('/api/v1/portal/wallet/topup-status').catch(() => null)
+        apiRequest<any>('/api/v1/portal/wallet/topup-status').catch(() => null),
+        apiRequest<any>(`/api/v1/portal/wallet/pin-reset-status${stQs}`).catch(() => null)
       ]);
       setData(res);
       if (gwSt) setTopupStatus(gwSt);
+      if (resetSt) setPinResetStatus(resetSt);
       if (res?.wallet?.daily_limit_paise !== undefined && !silent) {
         setDailyLimitEdit(Math.round(Number(res.wallet.daily_limit_paise) / 100));
       }
@@ -236,7 +252,7 @@ export default function ParentStudentPortalScreen() {
     } finally {
       if (!silent) setLoading(false);
     }
-  }, []);
+  }, [pinResetToken]);
 
   useEffect(() => {
     void load();
@@ -355,11 +371,20 @@ export default function ParentStudentPortalScreen() {
           {data.wallet ? (
             <Card style={data.wallet.pin_reset_required || data.wallet.is_locked ? { borderColor: '#DC2626', borderWidth: 2 } : undefined}>
               <Text style={styles.secTitle}>🔒 Private Student m-Wallet PIN</Text>
+              {pinResetStatus?.status === 'ALREADY_RESET' && pinResetStatus?.message ? (
+                <View style={{ marginBottom: 8 }}>
+                  <Banner tone="success" message={pinResetStatus.message} />
+                </View>
+              ) : pinResetStatus?.status === 'EXPIRED' && pinResetStatus?.message ? (
+                <View style={{ marginBottom: 8 }}>
+                  <Banner tone="warning" message={pinResetStatus.message} />
+                </View>
+              ) : null}
               <Text style={{ fontSize: 12.5, color: '#475569', marginBottom: 8 }}>
                 {data.wallet.is_locked
                   ? '🚨 Locked after 3 consecutive wrong PIN attempts. Set a fresh PIN below to unlock your child’s card safely.'
                   : data.wallet.pin_reset_required
-                    ? '⚠️ An Admin/Principal requested that you reset your student m-Wallet PIN below.'
+                    ? '⚠️ An Admin/Principal sent a PIN Reset request to your Email & Portal Notification. Enter your new 4–6 digit PIN below to complete it.'
                     : 'Only you and your linked student can set or reset this PIN. Staff and Vendors can NEVER view your PIN.'}
               </Text>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>

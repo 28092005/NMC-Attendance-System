@@ -95,7 +95,7 @@ export default function WalletMessScreen() {
   const scrollRef = useRef<ScrollView>(null);
   const transactYRef = useRef<number>(0);
 
-  const isAdminOversight = Boolean(user?.isTenantAdmin);
+  const isAdminOversight = Boolean(user?.isTenantAdmin || user?.isUnitAdmin);
   const isVendor = !isAdminOversight && (hasPermission('scanner.mess') || hasPermission('scanner.canteen') || hasPermission('scanner.bus'));
   const canSetLimit = hasPermission('users.manage') || hasPermission('attendance.unlock') || isAdminOversight;
 

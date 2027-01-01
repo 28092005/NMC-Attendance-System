@@ -22,6 +22,12 @@ export function registerInstitutionRoutes(app: FastifyInstance): void {
         return reply.code(400).send({ error: 'TENANT_REQUIRED', message: 'Tenant workspace required' });
       }
       return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+        const params: unknown[] = [u.tenantId];
+        let unitFilter = '';
+        if (u.allowedInstitutionIds !== null) {
+          params.push(u.allowedInstitutionIds);
+          unitFilter = 'AND i.id = ANY($2::uuid[])';
+        }
         const res = await client.query(
           `SELECT i.*,
             (SELECT json_build_object(
@@ -33,9 +39,9 @@ export function registerInstitutionRoutes(app: FastifyInstance): void {
               'favicon_object_key', b.favicon_object_key
             ) FROM branding_configs b WHERE b.institution_id = i.id LIMIT 1) AS branding
            FROM institutions i
-           WHERE i.tenant_id = $1
+           WHERE i.tenant_id = $1 ${unitFilter}
            ORDER BY i.created_at ASC`,
-          [u.tenantId]
+          params
         );
         return { items: res.rows };
       });

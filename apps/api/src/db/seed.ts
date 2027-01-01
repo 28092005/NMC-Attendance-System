@@ -125,6 +125,22 @@ const ROLE_TEMPLATES = [
     allowed_platforms: ['MOBILE', 'WEB'],
     allowed_screens: ['parent.home', 'passes.manage', 'reports.hub'],
     perms: ['passes.request', 'notices.read', 'attendance.read']
+  },
+  {
+    code: 'UNIT_ADMIN',
+    name: 'Unit Admin',
+    default_screen: 'admin.dashboard',
+    description: 'Full Admin capabilities (edit/manage everything) scoped strictly to assigned unit(s) only.',
+    allowed_platforms: ['WEB', 'MOBILE'],
+    allowed_screens: [
+      'admin.dashboard', 'principal.home', 'teacher.home', 'admin.settings.timings_rules',
+      'admin.branding', 'admin.roles', 'admin.users', 'admin.admissions', 'admin.routing',
+      'admin.custom_fields', 'admin.audit', 'scanner.main', 'cards.designer', 'passes.manage',
+      'attendance.roll', 'leave.manage', 'wallet.manage', 'transport.home', 'reports.hub'
+    ],
+    perms: PERMISSION_CATALOG
+      .filter((p) => !(p.module === 'institutions' && p.action === 'create') && !(p.module === 'billing' && p.action === 'upgrade'))
+      .map((p) => `${p.module}.${p.action}`)
   }
 ];
 

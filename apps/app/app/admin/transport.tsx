@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import jsQR from 'jsqr';
-import { apiRequest } from '@/api/client';
+import { API_BASE_URL, apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { LiveBusMap } from '@/components/LiveBusMap';
 import { PhoneField } from '@/components/PhoneField';
@@ -11,12 +11,13 @@ import { useTheme } from '@/theme/ThemeContext';
 import { formatNumber, formatStatusLabel } from '@/utils/format';
 
 export default function TransportScreen() {
-  const { activeInstitution, hasPermission, wsConnected } = useAuth();
+  const { activeInstitution, hasPermission, wsConnected, user } = useAuth();
   const { theme } = useTheme();
 
   const [routes, setRoutes] = useState<any[]>([]);
   const [boardings, setBoardings] = useState<any[]>([]);
   const [people, setPeople] = useState<any[]>([]);
+  const [staffList, setStaffList] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
@@ -27,7 +28,28 @@ export default function TransportScreen() {
   const [vehicle, setVehicle] = useState('');
   const [driverName, setDriverName] = useState('');
   const [driverPhone, setDriverPhone] = useState('');
+  const [driverUserId, setDriverUserId] = useState<string | null>(null);
+  const [gpsDeviceId, setGpsDeviceId] = useState('');
   const [stopsText, setStopsText] = useState('');
+
+  // Per-Bus Driver / Hardware GPS Binding panel
+  const [bindRouteId, setBindRouteId] = useState<string | null>(null);
+  const [bindDriverUserId, setBindDriverUserId] = useState<string | null>(null);
+  const [bindDeviceId, setBindDeviceId] = useState('');
+  const [savingBind, setSavingBind] = useState(false);
+
+  const deviceSessionRef = useRef<string>(
+    (() => {
+      if (Platform.OS === 'web' && typeof window !== 'undefined' && window.sessionStorage) {
+        const existing = window.sessionStorage.getItem('bus_gps_device_session_id');
+        if (existing) return existing;
+        const created = `web-${Math.random().toString(36).slice(2, 10)}-${Date.now().toString(36)}`;
+        window.sessionStorage.setItem('bus_gps_device_session_id', created);
+        return created;
+      }
+      return `dev-${Math.random().toString(36).slice(2, 10)}`;
+    })()
+  );
 
   // Delay update
   const [delayTarget, setDelayTarget] = useState<any>(null);
@@ -169,14 +191,16 @@ export default function TransportScreen() {
     if (!silent) setLoading(true);
     try {
       const qs = `?institutionId=${encodeURIComponent(activeInstitution.id)}`;
-      const [rRes, bRes, pRes] = await Promise.all([
+      const [rRes, bRes, pRes, sRes] = await Promise.all([
         apiRequest<any>(`/api/v1/transport/routes${qs}`),
         apiRequest<any>(`/api/v1/transport/boardings${qs}`),
-        apiRequest<any>(`/api/v1/people-lookup${qs}`).catch(() => ({ items: [] }))
+        apiRequest<any>(`/api/v1/people-lookup${qs}`).catch(() => ({ items: [] })),
+        apiRequest<any>(`/api/v1/staff-directory${qs}`).catch(() => ({ items: [] }))
       ]);
       setRoutes(rRes.items ?? []);
       setBoardings(bRes.items ?? []);
       setPeople(pRes.items ?? []);
+      setStaffList(sRes.items ?? []);
       if (rRes.items?.length && !selRouteId) setSelRouteId(rRes.items[0].id);
       if (rRes.items?.length && !expandedMapId) setExpandedMapId(rRes.items[0].id);
     } catch (e: any) {
@@ -212,17 +236,28 @@ export default function TransportScreen() {
           speed_kmph: coords.speed != null && coords.speed >= 0 ? Math.round(coords.speed * 3.6 * 10) / 10 : null,
           heading: coords.heading != null ? coords.heading : null,
           accuracy_m: coords.accuracy != null ? coords.accuracy : null,
-          active: true
+          active: true,
+          device_session_id: deviceSessionRef.current
         })
       });
       await loadAll(true);
     } catch (e: any) {
+      if (trackingRouteId === routeId && watchIdRef.current !== null && Platform.OS === 'web' && typeof navigator !== 'undefined') {
+        navigator.geolocation?.clearWatch?.(watchIdRef.current);
+        watchIdRef.current = null;
+        setTrackingRouteId(null);
+      }
       setErr(e.message);
     }
   };
 
   const sendPinOnce = (route: any) => {
     setErr(null);
+    if (trackingRouteId && trackingRouteId !== route.id) {
+      const activeRt = routes.find((x) => x.id === trackingRouteId);
+      setErr(`This browser/laptop is currently broadcasting Live GPS for ${activeRt?.route_code ?? 'another route'}. Stop it first, or send ${route.route_code}'s pin from ${route.route_code}'s own bus device / driver login.`);
+      return;
+    }
     if (Platform.OS !== 'web' || typeof navigator === 'undefined' || !navigator.geolocation) {
       setErr('GPS geolocation is not supported on this device/browser.');
       return;
@@ -253,6 +288,13 @@ export default function TransportScreen() {
       setTrackingRouteId(null);
       void apiRequest(`/api/v1/transport/routes/${route.id}/gps/stop`, { method: 'POST', body: '{}' }).then(() => loadAll(true));
       setToast(`Stopped live GPS for ${route.route_code}`);
+      return;
+    }
+    if (trackingRouteId && trackingRouteId !== route.id) {
+      const activeRt = routes.find((x) => x.id === trackingRouteId);
+      setErr(
+        `Single-Device GPS Guard: This laptop/browser is already streaming Live GPS for ${activeRt?.route_code ?? 'another route'}. In real time, each bus uses its own Driver phone or Bus GPS device — stop ${activeRt?.route_code ?? 'the active route'} before switching here.`
+      );
       return;
     }
     if (Platform.OS !== 'web' || typeof navigator === 'undefined' || !navigator.geolocation) {
@@ -312,6 +354,8 @@ export default function TransportScreen() {
           vehicle_number: vehicle.trim(),
           driver_name: driverName.trim(),
           driver_phone: driverPhone.trim(),
+          driver_user_id: driverUserId,
+          gps_device_id: gpsDeviceId.trim() || null,
           stops: stopsText.split(',').map((s) => s.trim()).filter(Boolean)
         })
       });
@@ -320,11 +364,34 @@ export default function TransportScreen() {
       setVehicle('');
       setDriverName('');
       setDriverPhone('');
+      setDriverUserId(null);
+      setGpsDeviceId('');
       setStopsText('');
-      setToast('Bus route added');
+      setToast('Bus route added with unique Bus GPS Telemetry key!');
       await loadAll();
     } catch (e: any) {
       setErr(e.message);
+    }
+  };
+
+  const saveBinding = async (routeId: string) => {
+    setSavingBind(true);
+    setErr(null);
+    try {
+      await apiRequest(`/api/v1/transport/routes/${routeId}/binding`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          driver_user_id: bindDriverUserId,
+          gps_device_id: bindDeviceId.trim() || null
+        })
+      });
+      setBindRouteId(null);
+      setToast('Updated Bus Driver & GPS Device binding cleanly.');
+      await loadAll();
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setSavingBind(false);
     }
   };
 
@@ -415,6 +482,9 @@ export default function TransportScreen() {
                     <Text style={{ fontSize: 12, color: '#475569' }}>
                       Vehicle: {r.vehicle_number || '—'} · Driver: {r.driver_name || '—'} {r.driver_phone ? `(${r.driver_phone})` : ''}
                     </Text>
+                    <Text style={{ fontSize: 11.5, color: '#0F766E', fontWeight: '700' }}>
+                      Bus Device: {r.gps_device_id || 'Unbound'} · Driver Login: {r.driver_username ? `@${r.driver_username}` : 'Not bound'}
+                    </Text>
                     <Text style={{ fontSize: 11.5, color: '#64748B' }}>
                       Stops: {(r.stops ?? []).join(' → ') || '—'} · Boardings today: {formatNumber(r.boardings_today)}
                     </Text>
@@ -439,11 +509,75 @@ export default function TransportScreen() {
                         onPress={() => toggleLiveGps(r)}
                       />
                       <Button label="📡 Send Pin Now" variant="outline" onPress={() => sendPinOnce(r)} />
+                      <Button
+                        label={bindRouteId === r.id ? 'Close Binding' : '⚙ Bind Driver / Device'}
+                        variant="outline"
+                        onPress={() => {
+                          if (bindRouteId === r.id) {
+                            setBindRouteId(null);
+                          } else {
+                            setBindRouteId(r.id);
+                            setBindDriverUserId(r.driver_user_id ?? null);
+                            setBindDeviceId(r.gps_device_id ?? '');
+                          }
+                        }}
+                      />
                       <Button label="On Time" variant="outline" onPress={() => updateRouteStatus(r.id, 'ON_TIME')} />
                       <Button label="Report Delay" variant="danger" onPress={() => setDelayTarget(r)} />
                     </>
                   ) : null}
                 </View>
+
+                {bindRouteId === r.id ? (
+                  <View style={{ width: '100%', padding: 12, borderRadius: 10, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#CBD5E1', gap: 8 }}>
+                    <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#0F2747' }}>
+                      Per-Bus GPS Hardware &amp; Driver Binding ({r.route_code})
+                    </Text>
+                    <Text style={{ fontSize: 11.5, color: '#475569' }}>
+                      Bind this bus to its own Driver login and/or installed GPS tablet ID so multiple buses never overwrite each other.
+                    </Text>
+                    <FormField
+                      label="Installed Bus GPS Device / Tablet ID"
+                      value={bindDeviceId}
+                      onChangeText={setBindDeviceId}
+                      placeholder={`e.g. BUS-${r.route_code}-DEV`}
+                    />
+                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#334155' }}>Assigned Driver Login:</Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                      <Pressable
+                        onPress={() => setBindDriverUserId(null)}
+                        style={[styles.chip, bindDriverUserId === null && { backgroundColor: '#475569', borderColor: '#475569' }]}
+                      >
+                        <Text style={{ fontSize: 11.5, fontWeight: '700', color: bindDriverUserId === null ? '#FFFFFF' : '#334155' }}>None</Text>
+                      </Pressable>
+                      {staffList.map((st) => (
+                        <Pressable
+                          key={`bd-${st.id}`}
+                          onPress={() => setBindDriverUserId(st.id)}
+                          style={[styles.chip, bindDriverUserId === st.id && { backgroundColor: '#0D9488', borderColor: '#0D9488' }]}
+                        >
+                          <Text style={{ fontSize: 11.5, fontWeight: '700', color: bindDriverUserId === st.id ? '#FFFFFF' : '#334155' }}>
+                            {st.full_name} (@{st.username})
+                          </Text>
+                        </Pressable>
+                      ))}
+                    </View>
+                    {r.gps_ingest_key ? (
+                      <View style={{ padding: 10, borderRadius: 8, backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#6EE7B7', gap: 3 }}>
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#065F46' }}>
+                          IN-BUS GPS HARDWARE / TABLET TELEMETRY ENDPOINT (POST):
+                        </Text>
+                        <Text style={{ fontSize: 11.5, color: '#0F2747' }} selectable>
+                          {API_BASE_URL}/api/v1/transport/device-ping · route_id: {r.id} · x-bus-device-key: {r.gps_ingest_key}
+                        </Text>
+                      </View>
+                    ) : null}
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                      <Button label="Save Bus Binding" variant="accent" loading={savingBind} onPress={() => void saveBinding(r.id)} />
+                      <Button label="Cancel" variant="outline" onPress={() => setBindRouteId(null)} />
+                    </View>
+                  </View>
+                ) : null}
 
                 {expandedMapId === r.id ? (
                   <LiveBusMap
@@ -622,6 +756,31 @@ export default function TransportScreen() {
               <View style={{ flex: 1, minWidth: 140 }}><FormField label="Driver Name" required value={driverName} onChangeText={setDriverName} placeholder="e.g. Mahesh Naik" /></View>
               <View style={{ flex: 1, minWidth: 190 }}><PhoneField label="Driver Phone" required value={driverPhone} onChangeDigits={setDriverPhone} /></View>
             </View>
+            <FormField label="Bus GPS Device / Tablet ID (Optional, Unique per Bus)" value={gpsDeviceId} onChangeText={setGpsDeviceId} placeholder="e.g. BUS-02-TRACKER" />
+            {staffList.length > 0 ? (
+              <View style={{ marginBottom: 10, gap: 6 }}>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155' }}>Bind Driver Login (Optional):</Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  <Pressable
+                    onPress={() => setDriverUserId(null)}
+                    style={[styles.chip, driverUserId === null && { backgroundColor: '#475569', borderColor: '#475569' }]}
+                  >
+                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: driverUserId === null ? '#FFFFFF' : '#334155' }}>None</Text>
+                  </Pressable>
+                  {staffList.slice(0, 12).map((st) => (
+                    <Pressable
+                      key={`add-drv-${st.id}`}
+                      onPress={() => setDriverUserId(st.id)}
+                      style={[styles.chip, driverUserId === st.id && { backgroundColor: '#0D9488', borderColor: '#0D9488' }]}
+                    >
+                      <Text style={{ fontSize: 11.5, fontWeight: '700', color: driverUserId === st.id ? '#FFFFFF' : '#334155' }}>
+                        {st.full_name} (@{st.username})
+                      </Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            ) : null}
             <FormField label="Stops (comma-separated)" value={stopsText} onChangeText={setStopsText} placeholder="Stop A, Stop B, Campus Gate" />
             <Button label="Create Route" variant="primary" onPress={addRoute} />
           </Card>
