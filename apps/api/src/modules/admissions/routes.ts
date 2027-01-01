@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { normalizeClassKey } from '@campus/shared';
 import { withDbContext } from '../../db/pool.js';
-import { authenticate, requirePermission } from '../../plugins/auth.js';
+import { authenticate, canApproveWorkflow, isUnrestrictedClassUser, canViewClass } from '../../plugins/auth.js';
 import { writeAuditLog } from '../../utils/audit.js';
 import { generateCardQrToken } from '../../utils/qr.js';
 
@@ -166,8 +166,19 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
   // Save admission form & Excel setup
   app.put(
     '/api/v1/institutions/:id/admission-config',
-    { preHandler: [requirePermission('cards', 'issue')] },
-    async (req) => {
+    { preHandler: [authenticate] },
+    async (req, reply) => {
+      const u = req.authUser!;
+      const hasAdmEditPerm =
+        u.isSuperAdmin ||
+        u.isTenantAdmin ||
+        u.permissions.has('*') ||
+        u.permissions.has('admissions.edit') ||
+        u.permissions.has('cards.design') ||
+        u.permissions.has('settings.update');
+      if (!hasAdmEditPerm) {
+        return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing permission to edit admission/Excel template setup.' });
+      }
       const { id } = req.params as { id: string };
       const body = z
         .object({
@@ -179,7 +190,6 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
           staff_id_prefix: z.string().trim().min(1).max(20).optional().default('EMP2026')
         })
         .parse(req.body);
-      const u = req.authUser!;
       return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
         const res = await client.query(
           `INSERT INTO admission_form_configs (tenant_id, institution_id, columns, required_columns, field_labels, include_sample_row, student_id_prefix, staff_id_prefix, updated_by, updated_at)
@@ -334,7 +344,7 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
       })
       .parse(req.body);
     const u = req.authUser!;
-    if (!u.isTenantAdmin && !u.isSuperAdmin && !u.permissions.has('cards.issue') && !u.permissions.has('users.manage')) {
+    if (!u.isTenantAdmin && !u.isSuperAdmin && !u.permissions.has('*') && !u.permissions.has('admissions.create') && !u.permissions.has('cards.issue') && !u.permissions.has('users.manage')) {
       return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing admission permission.' });
     }
 
@@ -580,7 +590,7 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
   app.post('/api/v1/admissions/import', { preHandler: [authenticate] }, async (req, reply) => {
     const q = z.object({ institutionId: z.string().uuid() }).parse(req.query);
     const u = req.authUser!;
-    if (!u.isTenantAdmin && !u.isSuperAdmin && !u.permissions.has('cards.issue') && !u.permissions.has('users.manage')) {
+    if (!u.isTenantAdmin && !u.isSuperAdmin && !u.permissions.has('*') && !u.permissions.has('admissions.create') && !u.permissions.has('admissions.edit') && !u.permissions.has('cards.issue') && !u.permissions.has('users.manage')) {
       return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing admission import permission.' });
     }
     const file = await req.file();

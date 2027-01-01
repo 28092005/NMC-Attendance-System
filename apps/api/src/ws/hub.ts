@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { CHANNELS, subscribeEvents } from '../db/redis.js';
 import { verifyAccessToken } from '../utils/crypto.js';
+import { loadUserAccess } from '../plugins/auth.js';
 
 interface SocketLike {
   readyState: number;
@@ -56,6 +57,11 @@ export function registerWebSocketHub(app: FastifyInstance): void {
 
     try {
       const claims = await verifyAccessToken(rawToken);
+      const access = await loadUserAccess(claims);
+      if (!access.isSuperAdmin && !access.isTenantAdmin && !access.allowedPlatforms.has(access.platform)) {
+        socket.close(4003, 'Platform forbidden');
+        return;
+      }
       const entry: ConnectedClient = {
         socket,
         tenantId: claims.tenantId,

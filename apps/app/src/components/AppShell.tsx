@@ -19,7 +19,7 @@ const buildTenantNav = (slug: string | null): NavItemDef[] => {
     { label: 'Dashboard', href: `${base}/dashboard`, icon: '🏠', screenKeys: ['admin.dashboard'] },
     { label: 'Principal Home', href: `${base}/principal`, icon: '🎓', screenKeys: ['principal.home'] },
     { label: 'Teacher & Roll', href: `${base}/teacher`, icon: '👩‍🏫', screenKeys: ['teacher.home', 'attendance.roll'] },
-    { label: 'Student Admissions', href: `${base}/admissions`, icon: '🎓', screenKeys: ['admin.users', 'cards.designer'] },
+    { label: 'Student Admissions', href: `${base}/admissions`, icon: '🎓', screenKeys: ['admin.admissions', 'admin.users'] },
     { label: 'Gate Passes', href: `${base}/passes`, icon: '🎫', screenKeys: ['passes.manage'] },
     { label: 'Leave & Subs', href: `${base}/leave`, icon: '🗓', screenKeys: ['leave.manage'] },
     { label: 'm-Wallet & Mess', href: `${base}/wallet`, icon: '🍽', screenKeys: ['wallet.manage'] },

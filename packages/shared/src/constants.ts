@@ -82,6 +82,7 @@ export const ALL_SCREENS = [
   { key: 'admin.branding', label: 'Branding & Preview', platform: 'WEB' },
   { key: 'admin.roles', label: 'Role Builder', platform: 'WEB' },
   { key: 'admin.users', label: 'Users & Password Resets', platform: 'WEB' },
+  { key: 'admin.admissions', label: 'Student Admissions & Roster', platform: 'BOTH' },
   { key: 'admin.routing', label: 'Approval & Alert Routing', platform: 'WEB' },
   { key: 'admin.custom_fields', label: 'Custom Student/Staff Fields', platform: 'WEB' },
   { key: 'admin.plans', label: 'Plans & Billing', platform: 'WEB' },

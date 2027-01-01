@@ -194,11 +194,12 @@ export function registerAuthRoutes(app: FastifyInstance): void {
         short_name: string | null;
         tagline: string | null;
         status: string;
+        hold_reason: string | null;
         require_access_code: boolean;
         access_code_hash: string | null;
         access_code_unlocked_at: Date | null;
       }>(
-        'SELECT id, slug, display_name, short_name, tagline, status, require_access_code, access_code_hash, access_code_unlocked_at FROM tenants WHERE lower(slug) = lower($1)',
+        'SELECT id, slug, display_name, short_name, tagline, status, hold_reason, require_access_code, access_code_hash, access_code_unlocked_at FROM tenants WHERE lower(slug) = lower($1)',
         [resolvedTenantSlug]
       );
       return t.rows[0] ?? null;
@@ -206,6 +207,14 @@ export function registerAuthRoutes(app: FastifyInstance): void {
 
     if (!tenantLookup) {
       return reply.code(401).send({ error: 'AUTH_FAILED', message: 'Invalid workspace or credentials' });
+    }
+    if (tenantLookup.status === 'HOLD') {
+      return reply.code(403).send({
+        error: 'TENANT_ON_HOLD',
+        message: tenantLookup.hold_reason
+          ? `Organization access is currently ON HOLD: ${tenantLookup.hold_reason}. Contact Platform Support.`
+          : 'Organization access is currently ON HOLD. Contact Platform Support.'
+      });
     }
     if (tenantLookup.status === 'SUSPENDED') {
       return reply.code(403).send({ error: 'TENANT_SUSPENDED', message: 'Workspace is suspended. Contact platform support.' });
@@ -476,11 +485,55 @@ export function registerAuthRoutes(app: FastifyInstance): void {
         return { accessToken, refreshToken: nextRaw };
       }
 
+      if (rt.tenant_id) {
+        const t = await client.query<{ status: string; hold_reason: string | null }>(
+          'SELECT status, hold_reason FROM tenants WHERE id = $1 LIMIT 1',
+          [rt.tenant_id]
+        );
+        const tRow = t.rows[0];
+        if (!tRow) return null;
+        if (tRow.status === 'HOLD') {
+          return {
+            errorStatus: 403 as const,
+            errorCode: 'TENANT_ON_HOLD',
+            errorMessage: tRow.hold_reason
+              ? `Organization access is currently ON HOLD: ${tRow.hold_reason}.`
+              : 'Organization access is currently ON HOLD.'
+          };
+        }
+        if (tRow.status === 'SUSPENDED') {
+          return {
+            errorStatus: 403 as const,
+            errorCode: 'TENANT_SUSPENDED',
+            errorMessage: 'Workspace is suspended. Contact platform support.'
+          };
+        }
+      }
+
       const u = await client.query<{ full_name: string; is_tenant_admin: boolean; is_active: boolean }>(
         'SELECT full_name, is_tenant_admin, is_active FROM users WHERE id = $1 AND tenant_id = $2',
         [rt.user_id, rt.tenant_id]
       );
       if (!u.rowCount || !u.rows[0].is_active) return null;
+      if (!u.rows[0].is_tenant_admin) {
+        const pRes = await client.query<{ allowed_platforms: string[] }>(
+          `SELECT r.allowed_platforms
+           FROM user_roles ur
+           JOIN roles r ON r.id = ur.role_id AND r.tenant_id = ur.tenant_id
+           WHERE ur.tenant_id = $1 AND ur.user_id = $2 AND r.is_active = TRUE
+             AND (ur.valid_until IS NULL OR ur.valid_until >= now())`,
+          [rt.tenant_id, rt.user_id]
+        );
+        const plats = new Set<string>();
+        pRes.rows.forEach((r) => (r.allowed_platforms ?? []).forEach((p) => plats.add(p)));
+        if (!plats.has(rt.platform)) {
+          return {
+            errorStatus: 403 as const,
+            errorCode: 'PLATFORM_FORBIDDEN',
+            errorMessage: `Your role cannot access ${rt.platform}`
+          };
+        }
+      }
       const accessToken = await signAccessToken({
         sub: rt.user_id!,
         actorType: 'USER',
@@ -494,6 +547,9 @@ export function registerAuthRoutes(app: FastifyInstance): void {
     });
 
     if (!result) return reply.code(401).send({ error: 'INVALID_REFRESH', message: 'Refresh token invalid or expired' });
+    if ('errorStatus' in result && result.errorStatus) {
+      return reply.code(result.errorStatus).send({ error: result.errorCode, message: result.errorMessage });
+    }
     return reply.send(result);
   });
 
@@ -644,10 +700,26 @@ export function registerAuthRoutes(app: FastifyInstance): void {
     }
 
     const deliveryOutcome = await withDbContext({ tenantId: tenant.id }, async (client) => {
-      const tRes = await client.query<{ auth_delivery_mode: string; status: string }>(
-        'SELECT auth_delivery_mode, status FROM tenants WHERE id = $1 LIMIT 1',
+      const tRes = await client.query<{ auth_delivery_mode: string; status: string; hold_reason: string | null }>(
+        'SELECT auth_delivery_mode, status, hold_reason FROM tenants WHERE id = $1 LIMIT 1',
         [tenant!.id]
       );
+      if (tRes.rows[0]?.status === 'HOLD') {
+        return {
+          blocked: 403 as const,
+          error: 'TENANT_ON_HOLD',
+          message: tRes.rows[0].hold_reason
+            ? `Organization access is currently ON HOLD: ${tRes.rows[0].hold_reason}. Contact Platform Support.`
+            : 'Organization access is currently ON HOLD. Contact Platform Support.'
+        };
+      }
+      if (tRes.rows[0]?.status === 'SUSPENDED') {
+        return {
+          blocked: 403 as const,
+          error: 'TENANT_SUSPENDED',
+          message: 'Workspace is suspended. Contact platform support.'
+        };
+      }
       const rawDeliveryMode = tRes.rows[0]?.auth_delivery_mode || 'INHERIT_PLATFORM';
       // Zero-external-service default for TRIAL orgs using "Use Platform Default"
       const deliveryMode =
@@ -735,7 +807,14 @@ export function registerAuthRoutes(app: FastifyInstance): void {
       return { ok: true, mode: ch };
     });
 
-    if (deliveryOutcome && deliveryOutcome.ok === false) {
+    if (deliveryOutcome && 'blocked' in deliveryOutcome && deliveryOutcome.blocked) {
+      return reply.code(deliveryOutcome.blocked).send({
+        error: deliveryOutcome.error,
+        message: deliveryOutcome.message
+      });
+    }
+
+    if (deliveryOutcome && 'ok' in deliveryOutcome && deliveryOutcome.ok === false) {
       return reply.code(deliveryOutcome.status ?? 400).send({
         error: 'DELIVERY_BLOCKED',
         message: deliveryOutcome.message

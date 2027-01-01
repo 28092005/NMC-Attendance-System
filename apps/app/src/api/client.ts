@@ -6,11 +6,18 @@ export const API_BASE_URL =
 export const WS_BASE_URL =
   (typeof process !== 'undefined' && process.env?.EXPO_PUBLIC_WS_URL) || 'ws://localhost:4000/api/v1/ws';
 
-export const CLIENT_PLATFORM: 'WEB' | 'MOBILE' = Platform.OS === 'web' ? 'WEB' : 'MOBILE';
+const isMobileBrowser =
+  Platform.OS === 'web' &&
+  typeof navigator !== 'undefined' &&
+  /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent || '');
+
+export const CLIENT_PLATFORM: 'WEB' | 'MOBILE' =
+  Platform.OS === 'web' ? (isMobileBrowser ? 'MOBILE' : 'WEB') : 'MOBILE';
 
 let accessTokenRef: string | null = null;
 let refreshTokenRef: string | null = null;
 let onTokensUpdated: ((a: string, r: string) => void) | null = null;
+let onTenantBlocked: ((code: string, message: string) => void) | null = null;
 
 export function setAuthTokens(access: string | null, refresh: string | null) {
   accessTokenRef = access;
@@ -19,6 +26,10 @@ export function setAuthTokens(access: string | null, refresh: string | null) {
 
 export function registerTokenUpdater(cb: (a: string, r: string) => void) {
   onTokensUpdated = cb;
+}
+
+export function registerTenantBlockedHandler(cb: (code: string, message: string) => void) {
+  onTenantBlocked = cb;
 }
 
 export class ApiError extends Error {
@@ -79,6 +90,9 @@ export async function apiRequest<T = any>(
   }
 
   if (!res.ok) {
+    if (res.status === 403 && (json?.error === 'TENANT_ON_HOLD' || json?.error === 'TENANT_SUSPENDED')) {
+      onTenantBlocked?.(json.error, json?.message ?? 'Workspace access disabled.');
+    }
     throw new ApiError(
       res.status,
       json?.error ?? 'REQUEST_FAILED',

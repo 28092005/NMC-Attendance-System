@@ -21,10 +21,24 @@ const FILTER_STATUSES = [
 export default function GatePassesScreen() {
   const { activeInstitution, user, hasPermission, lastWsEvent } = useAuth();
   const { theme } = useTheme();
+  const canRequestPass = hasPermission('passes.request');
+  const canDeletePass = hasPermission('passes.delete');
+  const [wfCaps, setWfCaps] = useState<{ canApprovePasses: boolean; isUnrestrictedAdmin: boolean }>({
+    canApprovePasses: false,
+    isUnrestrictedAdmin: false
+  });
+  const canApproveFinal = Boolean(
+    wfCaps.isUnrestrictedAdmin ||
+    wfCaps.canApprovePasses ||
+    user?.isSuperAdmin ||
+    user?.isTenantAdmin ||
+    hasPermission('passes.approve_final')
+  );
+  const canCheckOut = hasPermission('scanner.gate_exit') || hasPermission('passes.forgotten_issue') || canApproveFinal;
   const isClassTeacherScoped =
     !user?.isSuperAdmin &&
     !user?.isTenantAdmin &&
-    !hasPermission('passes.approve_final') &&
+    !canApproveFinal &&
     user?.teacherScope === 'CLASS_TEACHER';
 
   const [items, setItems] = useState<any[]>([]);
@@ -50,8 +64,17 @@ export default function GatePassesScreen() {
     setLoading(true);
     try {
       const qs = new URLSearchParams({ institutionId: activeInstitution.id, status: statusFilter });
-      const res = await apiRequest<any>(`/api/v1/gate-passes?${qs.toString()}`);
+      const [res, caps] = await Promise.all([
+        apiRequest<any>(`/api/v1/gate-passes?${qs.toString()}`),
+        apiRequest<any>(`/api/v1/me/workflow-capabilities?institutionId=${encodeURIComponent(activeInstitution.id)}`).catch(() => null)
+      ]);
       setItems(res.items ?? []);
+      if (caps) {
+        setWfCaps({
+          canApprovePasses: Boolean(caps.canApprovePasses),
+          isUnrestrictedAdmin: Boolean(caps.isUnrestrictedAdmin)
+        });
+      }
     } catch (e: any) {
       setErr(e.message);
     } finally {
@@ -72,7 +95,7 @@ export default function GatePassesScreen() {
   const fetchPeopleSuggestions = useCallback(
     async (query: string): Promise<TypeaheadItem[]> => {
       if (!activeInstitution) return [];
-      const qs = new URLSearchParams({ institutionId: activeInstitution.id, search: query });
+      const qs = new URLSearchParams({ institutionId: activeInstitution.id, scope: 'passes', search: query });
       const res = await apiRequest<any>(`/api/v1/people-lookup?${qs.toString()}`);
       return (res.items ?? []).map((p: any) => ({
         id: p.id,
@@ -156,7 +179,7 @@ export default function GatePassesScreen() {
       ) : null}
       <View style={{ gap: 14 }}>
         {/* New Gate Pass Form */}
-        {(hasPermission('passes.request') || hasPermission('passes.approve_final')) ? (
+        {(canRequestPass || canApproveFinal) ? (
           <Card style={{ overflow: 'visible' as any, zIndex: 30 }}>
             <Text style={styles.secTitle}>Request New Gate Pass</Text>
             {!user?.linkedPersonId ? (
@@ -296,7 +319,7 @@ export default function GatePassesScreen() {
                   </View>
                   <Badge label={displayStatus} color={color} />
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                    {(p.status === 'PENDING_CLASS' || p.status === 'PENDING_FINAL') && hasPermission('passes.approve_final') ? (
+                    {(p.status === 'PENDING_CLASS' || p.status === 'PENDING_FINAL') && canApproveFinal ? (
                       <Button
                         label="Principal Approve"
                         variant="accent"
@@ -308,11 +331,26 @@ export default function GatePassesScreen() {
                         }}
                       />
                     ) : null}
-                    {p.status === 'APPROVED' && (hasPermission('scanner.gate_exit') || hasPermission('passes.approve_final')) ? (
+                    {p.status === 'APPROVED' && canCheckOut ? (
                       <Button label="Mark Checked Out" variant="primary" onPress={() => act(p.id, 'CHECK_OUT')} />
                     ) : null}
-                    {(p.status === 'PENDING_CLASS' || p.status === 'PENDING_FINAL') && hasPermission('passes.approve_final') ? (
+                    {(p.status === 'PENDING_CLASS' || p.status === 'PENDING_FINAL') && canApproveFinal ? (
                       <Button label="Reject" variant="danger" onPress={() => act(p.id, 'REJECT')} />
+                    ) : null}
+                    {canDeletePass ? (
+                      <Button
+                        label="Delete"
+                        variant="danger"
+                        onPress={async () => {
+                          try {
+                            await apiRequest(`/api/v1/gate-passes/${p.id}`, { method: 'DELETE' });
+                            setToast('Gate pass deleted');
+                            await loadPasses();
+                          } catch (e: any) {
+                            setErr(e.message);
+                          }
+                        }}
+                      />
                     ) : null}
                   </View>
                 </View>

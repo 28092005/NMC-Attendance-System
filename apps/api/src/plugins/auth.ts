@@ -19,6 +19,7 @@ export interface AuthUser {
   viewClasses: string[];
   activeSubClasses: string[];
   roleCodes: string[];
+  roleIds: string[];
   defaultScreen: string | null;
   permissions: Set<string>;
   allowedScreens: Set<string>;
@@ -78,6 +79,7 @@ export async function loadUserAccess(claims: AccessTokenClaims): Promise<AuthUse
       viewClasses: [],
       activeSubClasses: [],
       roleCodes: ['SUPER_ADMIN'],
+      roleIds: [],
       defaultScreen: 'super.tenants',
       permissions: new Set(['*']),
       allowedScreens: new Set(['*']),
@@ -86,6 +88,31 @@ export async function loadUserAccess(claims: AccessTokenClaims): Promise<AuthUse
   }
 
   return withDbContext({ tenantId: claims.tenantId, userId: claims.sub }, async (client) => {
+    const tenantRes = await client.query<{ status: string; hold_reason: string | null }>(
+      'SELECT status, hold_reason FROM tenants WHERE id = $1 LIMIT 1',
+      [claims.tenantId]
+    );
+    const tRow = tenantRes.rows[0];
+    if (!tRow) {
+      throw Object.assign(new Error('Workspace not found'), { statusCode: 401 });
+    }
+    if (tRow.status === 'HOLD') {
+      throw Object.assign(
+        new Error(
+          tRow.hold_reason
+            ? `Organization access is currently ON HOLD: ${tRow.hold_reason}. Contact Platform Support.`
+            : 'Organization access is currently ON HOLD. Contact Platform Support.'
+        ),
+        { statusCode: 403, errorCode: 'TENANT_ON_HOLD' }
+      );
+    }
+    if (tRow.status === 'SUSPENDED') {
+      throw Object.assign(
+        new Error('Workspace is suspended. Contact Platform Support.'),
+        { statusCode: 403, errorCode: 'TENANT_SUSPENDED' }
+      );
+    }
+
     const userRes = await client.query<{
       id: string;
       institution_id: string | null;
@@ -125,6 +152,7 @@ export async function loadUserAccess(claims: AccessTokenClaims): Promise<AuthUse
         viewClasses: [],
         activeSubClasses: [],
         roleCodes: ['TENANT_ADMIN'],
+        roleIds: [],
         defaultScreen: 'admin.dashboard',
         permissions: new Set(['*']),
         allowedScreens: new Set(['*']),
@@ -134,12 +162,13 @@ export async function loadUserAccess(claims: AccessTokenClaims): Promise<AuthUse
 
     // Zero access by default: aggregate ONLY currently active roles and permissions.
     const roleRes = await client.query<{
+      id: string;
       code: string;
       default_screen: string | null;
       allowed_platforms: string[];
       allowed_screens: string[];
     }>(
-      `SELECT r.code, r.default_screen, r.allowed_platforms, r.allowed_screens
+      `SELECT r.id, r.code, r.default_screen, r.allowed_platforms, r.allowed_screens
        FROM user_roles ur
        JOIN roles r ON r.id = ur.role_id AND r.tenant_id = ur.tenant_id
        WHERE ur.tenant_id = $1
@@ -154,8 +183,10 @@ export async function loadUserAccess(claims: AccessTokenClaims): Promise<AuthUse
     const allowedPlatforms = new Set<'MOBILE' | 'WEB'>();
     const allowedScreens = new Set<string>();
     const roleCodes: string[] = [];
+    const roleIds: string[] = [];
     let defaultScreen: string | null = null;
     for (const row of roleRes.rows) {
+      roleIds.push(row.id);
       roleCodes.push(row.code);
       if (!defaultScreen && row.default_screen) defaultScreen = row.default_screen;
       for (const p of row.allowed_platforms ?? []) {
@@ -210,6 +241,7 @@ export async function loadUserAccess(claims: AccessTokenClaims): Promise<AuthUse
       viewClasses: Array.isArray(user.view_classes) ? user.view_classes : [],
       activeSubClasses: subRes.rows.map((r) => r.class_section),
       roleCodes,
+      roleIds,
       defaultScreen,
       permissions,
       allowedScreens,
@@ -281,9 +313,41 @@ export async function authenticate(request: FastifyRequest, reply: FastifyReply)
         return;
       }
     }
-  } catch {
+  } catch (err: any) {
+    if (err?.statusCode === 403) {
+      reply.code(403).send({
+        error: err?.errorCode ?? 'FORBIDDEN',
+        message: err?.message ?? 'Access denied'
+      });
+      return;
+    }
     reply.code(401).send({ error: 'UNAUTHORIZED', message: 'Invalid or expired access token' });
   }
+}
+
+export async function canApproveWorkflow(
+  client: { query: (sql: string, params?: unknown[]) => Promise<{ rowCount: number | null; rows: any[] }> },
+  u: AuthUser,
+  institutionId: string,
+  workflowTypes: string[]
+): Promise<boolean> {
+  if (u.isSuperAdmin || u.isTenantAdmin || u.permissions.has('*')) return true;
+  if (!u.tenantId || !institutionId || workflowTypes.length === 0) return false;
+  const res = await client.query(
+    `SELECT 1 FROM approval_routes
+     WHERE tenant_id = $1
+       AND institution_id = $2
+       AND workflow_type = ANY($3::text[])
+       AND is_active = TRUE
+       AND (
+         approver_user_id = $4
+         OR backup_user_id = $4
+         OR (cardinality($5::uuid[]) > 0 AND (approver_role_id = ANY($5::uuid[]) OR backup_role_id = ANY($5::uuid[])))
+       )
+     LIMIT 1`,
+    [u.tenantId, institutionId, workflowTypes, u.id, u.roleIds]
+  );
+  return (res.rowCount ?? 0) > 0;
 }
 
 export function requireSuperAdmin() {

@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { PublicLayout } from '@/components/PublicLayout';
 import { Banner, Button, Card, FormField } from '@/components/ui';
@@ -29,6 +29,18 @@ export default function LoginScreen() {
   const [loading, setLoading] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      const qs = new URLSearchParams(window.location.search);
+      const blk = qs.get('blocked');
+      if (blk === 'hold') {
+        setError('Your organization account is currently ON HOLD by Platform Admin. Please contact support to restore access.');
+      } else if (blk === 'suspended') {
+        setError('Your organization account has been suspended by Platform Admin.');
+      }
+    }
+  }, []);
 
   const handleLogin = async () => {
     setError(null);

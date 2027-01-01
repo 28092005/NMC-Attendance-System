@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { withDbContext } from '../../db/pool.js';
 import { authenticate, requirePermission } from '../../plugins/auth.js';
 import { writeAuditLog } from '../../utils/audit.js';
+import { parseCardQrPayload, verifyTokenHash } from '../../utils/qr.js';
 import { processScanEvent, type ScanMode } from './engine.js';
 
 const csvSafe = (val: unknown): string => {
@@ -66,6 +67,203 @@ export function registerScannerRoutes(app: FastifyInstance): void {
     });
 
     return reply.code(result.duplicateReplay ? 200 : 201).send(result);
+  });
+
+  // 1a. Read-Only Campus QR Status Check (Photo + Attendance + Gate Pass status without recording a gate scan)
+  app.post('/api/v1/scanner/status-check', { preHandler: [authenticate] }, async (req, reply) => {
+    const body = z
+      .object({
+        institution_id: z.string().uuid(),
+        qr_payload: z.string().trim().min(1)
+      })
+      .parse(req.body);
+    const u = req.authUser!;
+    const allowed =
+      u.isSuperAdmin ||
+      u.isTenantAdmin ||
+      u.permissions.has('*') ||
+      ['cards.read', 'attendance.read', 'scanner.gate_entry', 'scanner.gate_exit', 'scanner.mess', 'scanner.canteen', 'scanner.bus', 'reports.read'].some((p) =>
+        u.permissions.has(p)
+      );
+    if (!allowed) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing permission to verify QR card status.' });
+    }
+
+    const parsedQr = parseCardQrPayload(body.qr_payload);
+    const rawTrimmed = body.qr_payload.trim();
+
+    const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      let personRow: any = null;
+      let cardRow: any = null;
+
+      if (parsedQr) {
+        const cRes = await client.query(
+          `SELECT c.id, c.unique_id, c.card_kind, c.status, c.expires_at, c.visitor_name, c.token_hash, c.card_version,
+                  p.id AS p_id, p.unique_id AS p_unique_id, p.full_name AS p_full_name,
+                  p.person_type AS p_person_type, p.class_name AS p_class_name, p.section AS p_section,
+                  p.photo_url AS p_photo_url
+           FROM id_cards c
+           LEFT JOIN people p ON p.id = c.person_id
+           WHERE c.tenant_id=$1 AND c.institution_id=$2 AND c.token_hash=$3
+           LIMIT 1`,
+          [u.tenantId, body.institution_id, parsedQr.tokenHash]
+        );
+        if (cRes.rowCount && verifyTokenHash(cRes.rows[0].token_hash, parsedQr.tokenHash)) {
+          const r = cRes.rows[0];
+          cardRow = { id: r.id, unique_id: r.unique_id, card_kind: r.card_kind, status: r.status, expires_at: r.expires_at, visitor_name: r.visitor_name };
+          if (r.p_id) {
+            personRow = {
+              id: r.p_id,
+              unique_id: r.p_unique_id,
+              full_name: r.p_full_name,
+              person_type: r.p_person_type,
+              class_name: r.p_class_name,
+              section: r.p_section,
+              photo_url: r.p_photo_url
+            };
+          }
+        } else {
+          const tpRes = await client.query(
+            `SELECT tp.id, tp.pool_code, tp.status, tp.expires_at, tp.assigned_name, tp.assigned_srn,
+                    p.id AS p_id, p.unique_id AS p_unique_id, p.full_name AS p_full_name,
+                    p.person_type AS p_person_type, p.class_name AS p_class_name, p.section AS p_section,
+                    p.photo_url AS p_photo_url
+             FROM temp_id_pool tp
+             LEFT JOIN people p ON p.id = tp.assigned_person_id
+             WHERE tp.tenant_id=$1 AND tp.institution_id=$2 AND tp.token_hash=$3
+             LIMIT 1`,
+            [u.tenantId, body.institution_id, parsedQr.tokenHash]
+          );
+          if (tpRes.rowCount) {
+            const r = tpRes.rows[0];
+            cardRow = {
+              id: null,
+              unique_id: r.pool_code,
+              card_kind: 'TEMP_ONE_DAY',
+              status: r.status,
+              expires_at: r.expires_at,
+              visitor_name: r.assigned_name
+            };
+            personRow = r.p_id
+              ? {
+                  id: r.p_id,
+                  unique_id: r.p_unique_id,
+                  full_name: r.p_full_name,
+                  person_type: r.p_person_type,
+                  class_name: r.p_class_name,
+                  section: r.p_section,
+                  photo_url: r.p_photo_url
+                }
+              : r.assigned_name
+                ? {
+                    id: null,
+                    unique_id: r.assigned_srn ?? r.pool_code,
+                    full_name: r.assigned_name,
+                    person_type: 'STUDENT',
+                    class_name: null,
+                    section: null,
+                    photo_url: null
+                  }
+                : null;
+          }
+        }
+      } else if (/^[A-Za-z0-9_-]{3,60}$/.test(rawTrimmed)) {
+        const pRes = await client.query(
+          `SELECT id, unique_id, full_name, person_type, class_name, section, photo_url
+           FROM people
+           WHERE tenant_id=$1 AND institution_id=$2 AND upper(unique_id)=upper($3) AND is_active=TRUE
+           LIMIT 1`,
+          [u.tenantId, body.institution_id, rawTrimmed]
+        );
+        if (pRes.rowCount) {
+          personRow = pRes.rows[0];
+          const cRes = await client.query(
+            `SELECT id, unique_id, card_kind, status, expires_at, visitor_name
+             FROM id_cards
+             WHERE tenant_id=$1 AND institution_id=$2 AND person_id=$3 AND status='ACTIVE'
+             ORDER BY card_version DESC LIMIT 1`,
+            [u.tenantId, body.institution_id, personRow.id]
+          );
+          if (cRes.rowCount) cardRow = cRes.rows[0];
+        } else {
+          const tpRes = await client.query(
+            `SELECT tp.id, tp.pool_code, tp.status, tp.expires_at, tp.assigned_name, tp.assigned_srn,
+                    p.id AS p_id, p.unique_id AS p_unique_id, p.full_name AS p_full_name,
+                    p.person_type AS p_person_type, p.class_name AS p_class_name, p.section AS p_section,
+                    p.photo_url AS p_photo_url
+             FROM temp_id_pool tp
+             LEFT JOIN people p ON p.id = tp.assigned_person_id
+             WHERE tp.tenant_id=$1 AND tp.institution_id=$2 AND upper(tp.pool_code)=upper($3)
+             LIMIT 1`,
+            [u.tenantId, body.institution_id, rawTrimmed]
+          );
+          if (tpRes.rowCount) {
+            const r = tpRes.rows[0];
+            cardRow = {
+              id: null,
+              unique_id: r.pool_code,
+              card_kind: 'TEMP_ONE_DAY',
+              status: r.status,
+              expires_at: r.expires_at,
+              visitor_name: r.assigned_name
+            };
+            personRow = r.p_id
+              ? {
+                  id: r.p_id,
+                  unique_id: r.p_unique_id,
+                  full_name: r.p_full_name,
+                  person_type: r.p_person_type,
+                  class_name: r.p_class_name,
+                  section: r.p_section,
+                  photo_url: r.p_photo_url
+                }
+              : null;
+          }
+        }
+      }
+
+      if (!personRow && !cardRow) {
+        return { found: false as const, reason_message: 'Card or ID not found in this institution.' };
+      }
+
+      let attendanceToday: any = null;
+      let activeGatePass: any = null;
+      if (personRow?.id) {
+        const today = new Date().toISOString().slice(0, 10);
+        const [attRes, passRes] = await Promise.all([
+          client.query(
+            `SELECT status, first_entry_at, first_entry_status, last_exit_at, entry_count, exit_count
+             FROM attendance_daily
+             WHERE tenant_id=$1 AND institution_id=$2 AND person_id=$3 AND attendance_date=$4::date
+             LIMIT 1`,
+            [u.tenantId, body.institution_id, personRow.id, today]
+          ),
+          client.query(
+            `SELECT id, pass_type, reason, status, requested_exit_at, scheduled_exit_at, checked_out_at
+             FROM gate_pass_requests
+             WHERE tenant_id=$1 AND institution_id=$2 AND person_id=$3
+               AND created_at >= current_date
+             ORDER BY created_at DESC LIMIT 1`,
+            [u.tenantId, body.institution_id, personRow.id]
+          )
+        ]);
+        attendanceToday = attRes.rows[0] ?? null;
+        activeGatePass = passRes.rows[0] ?? null;
+      }
+
+      return {
+        found: true as const,
+        person: personRow,
+        card: cardRow,
+        attendanceToday,
+        activeGatePass
+      };
+    });
+
+    if (!out.found) {
+      return reply.code(404).send({ error: 'NOT_FOUND', message: out.reason_message });
+    }
+    return reply.send(out);
   });
 
   // 1b. Active Repeat-Scan Cooldown Blocks & Principal Override Unblock

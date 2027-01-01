@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View, Modal } from 'react-native';
+import { Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import jsQR from 'jsqr';
 import { API_BASE_URL, apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
@@ -22,13 +22,15 @@ import {
 } from '@/utils/offlineScanner';
 
 type ScannerTab = 'scan' | 'feed' | 'exceptions' | 'devices';
+type ActiveScanMode = OfflineScanMode | 'STATUS_CHECK';
 
-const MODES: Array<{ key: OfflineScanMode; label: string }> = [
-  { key: 'GATE_ENTRY', label: 'Gate Entry' },
-  { key: 'GATE_EXIT', label: 'Gate Exit' },
-  { key: 'MESS', label: 'Mess' },
-  { key: 'CANTEEN', label: 'Canteen' },
-  { key: 'BUS', label: 'Bus' }
+const MODES: Array<{ key: ActiveScanMode; label: string; perm: string[] }> = [
+  { key: 'GATE_ENTRY', label: 'Gate Entry', perm: ['scanner.gate_entry'] },
+  { key: 'GATE_EXIT', label: 'Gate Exit', perm: ['scanner.gate_exit'] },
+  { key: 'MESS', label: 'Mess', perm: ['scanner.mess'] },
+  { key: 'CANTEEN', label: 'Canteen', perm: ['scanner.canteen'] },
+  { key: 'BUS', label: 'Bus', perm: ['scanner.bus'] },
+  { key: 'STATUS_CHECK', label: 'Campus Status Check', perm: ['cards.read', 'attendance.read', 'reports.read'] }
 ];
 
 const formatTime = (iso?: string | null) => {
@@ -62,7 +64,7 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
   const router = useRouter();
   const { width } = useWindowDimensions();
   const isPhone = width < 720;
-  const { activeInstitution, tenant, accessToken, wsConnected, lastWsEvent } = useAuth();
+  const { activeInstitution, tenant, accessToken, wsConnected, lastWsEvent, user, hasPermission } = useAuth();
   const [tab, setTab] = useState<ScannerTab>('scan');
   const [kioskMode, setKioskMode] = useState(kioskOnly);
   const [showManualDrawer, setShowManualDrawer] = useState(false);
@@ -70,8 +72,27 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
   const [toast, setToast] = useState<{ msg: string; tone: 'success' | 'error' } | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
+  const permittedModes = useMemo(() => {
+    const list = MODES.filter((m) => m.perm.some((p) => hasPermission(p)));
+    return list.length > 0 ? list : [MODES[MODES.length - 1]];
+  }, [user, hasPermission]);
+
+  const canAllocateTempPass =
+    hasPermission('cards.temp_issue') || hasPermission('passes.forgotten_issue');
+  const canViewFeed =
+    hasPermission('reports.read') || hasPermission('attendance.read') || hasPermission('scanner.gate_entry') || hasPermission('scanner.gate_exit');
+  const canViewExceptions =
+    hasPermission('scanner.exceptions_review') || hasPermission('reports.read');
+  const canViewDevices =
+    hasPermission('devices.manage') || hasPermission('devices.read') || hasPermission('scanner.exceptions_review');
+
   // Live Scanner State
-  const [scanMode, setScanMode] = useState<OfflineScanMode>('GATE_ENTRY');
+  const [scanMode, setScanMode] = useState<ActiveScanMode>(permittedModes[0].key);
+  useEffect(() => {
+    if (!permittedModes.some((m) => m.key === scanMode)) {
+      setScanMode(permittedModes[0].key);
+    }
+  }, [permittedModes, scanMode]);
   const [gateName, setGateName] = useState('Main Gate');
   const [qrInput, setQrInput] = useState('');
   const [scanning, setScanning] = useState(false);
@@ -83,6 +104,7 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
     label: string;
     message: string;
     personName?: string | null;
+    photoUrl?: string | null;
     classInfo?: string | null;
     uniqueId?: string | null;
     passMeta?: string | null;
@@ -133,7 +155,7 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
           institution_id: instId,
           pool_code: poolAllocCode.trim(),
           qr_payload: poolAllocQrPayload.trim() || undefined,
-          scan_mode: scanMode,
+          scan_mode: scanMode === 'STATUS_CHECK' ? 'GATE_ENTRY' : scanMode,
           student_srn: poolAllocSrn.trim(),
           student_name: poolAllocName.trim(),
           gate_name: gateName.trim() || 'Main Gate',
@@ -303,6 +325,45 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
     setErr(null);
     setScanning(true);
     try {
+      if (scanMode === 'STATUS_CHECK') {
+        const stRes = await apiRequest<any>('/api/v1/scanner/status-check', {
+          method: 'POST',
+          body: JSON.stringify({
+            institution_id: instId,
+            qr_payload: clean
+          })
+        });
+        const sp = stRes.person;
+        const sc = stRes.card;
+        const att = stRes.attendanceToday;
+        const gp = stRes.activeGatePass;
+        const statusSummary: string[] = [];
+        statusSummary.push(
+          att?.status
+            ? `Attendance today: ${String(att.status).replace(/_/g, ' ')}`
+            : 'Attendance today: Not scanned at gate'
+        );
+        if (gp?.status) {
+          statusSummary.push(`Gate pass: ${String(gp.status).replace(/_/g, ' ')} (${gp.pass_type})`);
+        }
+        setLastResult({
+          color: '#0D9488',
+          label: 'CAMPUS STATUS VERIFIED (NO GATE LOG ADDED)',
+          message: statusSummary.join(' · '),
+          personName: sp?.full_name || sc?.visitor_name || null,
+          photoUrl: sp?.photo_url || null,
+          classInfo: sp ? `${sp.person_type} · ${sp.class_name || '—'} ${sp.section || ''}` : null,
+          uniqueId: sc?.unique_id || sp?.unique_id || null,
+          passMeta: sc?.card_kind ? `${String(sc.card_kind).replace(/_/g, ' ')} (${sc.status})` : null,
+          allowed: true,
+          rawPayload: clean
+        });
+        if (soundEnabled) playScanBeep(true);
+        setQrInput('');
+        setOverrideReason('');
+        return;
+      }
+
       const isOnlineNow = !simulateOffline && (Platform.OS !== 'web' || typeof navigator === 'undefined' || navigator.onLine !== false);
       if (!isOnlineNow) {
         // Offline duplicate guard: block >1 scan for same QR + same mode in local queue
@@ -403,6 +464,7 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
         label: String(ev.outcome || '').replace(/_/g, ' '),
         message: ev.reason_message,
         personName: p?.full_name || c?.visitor_name || null,
+        photoUrl: p?.photo_url || null,
         classInfo: p ? `${p.person_type} · ${p.class_name || '—'} ${p.section || ''}` : null,
         uniqueId: c?.unique_id || ev.unique_id || null,
         passMeta: passMetaParts.length ? passMetaParts.join(' · ') : null,
@@ -747,19 +809,21 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
   const stickyTabs = (
     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, alignItems: 'center' }}>
       {[
-        { key: 'scan' as const, label: '1. Live QR Scanner' },
-        { key: 'feed' as const, label: `2. Attendance Feed (${summary?.total_scans ?? 0})` },
-        { key: 'exceptions' as const, label: `3. Exceptions & Alerts (${exceptions.length + unreadAlertsCount})` },
-        { key: 'devices' as const, label: `4. Offline & Devices (${offlineQueue.length} queued)` }
-      ].map((t) => (
-        <Pressable
-          key={t.key}
-          onPress={() => { setTab(t.key); setErr(null); }}
-          style={[styles.tabBtn, tab === t.key && styles.tabBtnActive]}
-        >
-          <Text style={{ fontSize: 13, fontWeight: '800', color: tab === t.key ? '#FFFFFF' : '#0F2747' }}>{t.label}</Text>
-        </Pressable>
-      ))}
+        { key: 'scan' as const, label: scanMode === 'STATUS_CHECK' ? '1. Campus QR Status Check' : '1. Live QR Scanner', show: true },
+        { key: 'feed' as const, label: `2. Attendance Feed (${summary?.total_scans ?? 0})`, show: canViewFeed },
+        { key: 'exceptions' as const, label: `3. Exceptions & Alerts (${exceptions.length + unreadAlertsCount})`, show: canViewExceptions },
+        { key: 'devices' as const, label: `4. Offline & Devices (${offlineQueue.length} queued)`, show: canViewDevices }
+      ]
+        .filter((t) => t.show)
+        .map((t) => (
+          <Pressable
+            key={t.key}
+            onPress={() => { setTab(t.key); setErr(null); }}
+            style={[styles.tabBtn, tab === t.key && styles.tabBtnActive]}
+          >
+            <Text style={{ fontSize: 13, fontWeight: '800', color: tab === t.key ? '#FFFFFF' : '#0F2747' }}>{t.label}</Text>
+          </Pressable>
+        ))}
     </ScrollView>
   );
 
@@ -822,7 +886,7 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
 
         {/* Compact Mode Pills */}
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, maxHeight: 46 }} contentContainerStyle={{ gap: 6, paddingHorizontal: 12, paddingVertical: 6 }}>
-          {MODES.map((m) => (
+          {permittedModes.map((m) => (
             <Pressable
               key={m.key}
               onPress={() => setScanMode(m.key)}
@@ -1002,7 +1066,7 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
               </Pressable>
             </View>
             <View style={styles.pillRow}>
-              {MODES.map((m) => (
+              {permittedModes.map((m) => (
                 <Pressable key={m.key} onPress={() => setScanMode(m.key)} style={[styles.pill, scanMode === m.key && styles.pillActive]}>
                   <Text style={{ fontSize: 13.5, fontWeight: '800', color: scanMode === m.key ? '#FFF' : '#334155' }}>{m.label}</Text>
                 </Pressable>
@@ -1072,14 +1136,16 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
                   <Button label="Upload Saved Image" variant="outline" onPress={() => qrFileInputRef.current?.click()} />
                 </>
               ) : null}
-              <Button
-                label="Allocate Temp ID"
-                variant="outline"
-                onPress={() => {
-                  setPoolAllocExpiry(getCurrentHHMM());
-                  setPoolAllocOpen(true);
-                }}
-              />
+              {canAllocateTempPass ? (
+                <Button
+                  label="Allocate Temp ID"
+                  variant="outline"
+                  onPress={() => {
+                    setPoolAllocExpiry(getCurrentHHMM());
+                    setPoolAllocOpen(true);
+                  }}
+                />
+              ) : null}
             </View>
             <Text style={{ fontSize: 11.5, color: '#475569', marginTop: 8, lineHeight: 17 }}>
               <Text style={{ fontWeight: '800', color: '#0F2747' }}>Which option should I pick?</Text>{'\n'}
@@ -1117,14 +1183,41 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
           {/* GIANT COLOR-CODED INSTANT RESULT BANNER */}
           {lastResult ? (
             <View style={[styles.resultBanner, { backgroundColor: lastResult.color }]}>
-              <Text style={styles.resultLabel}>{lastResult.label}{lastResult.isOffline ? ' · QUEUED' : ''}</Text>
-              {lastResult.personName ? (
-                <Text style={styles.resultPerson}>{lastResult.personName}</Text>
-              ) : null}
-              <Text style={styles.resultMeta}>
-                {[lastResult.uniqueId, lastResult.classInfo, lastResult.passMeta].filter(Boolean).join(' · ')}
-              </Text>
-              <Text style={styles.resultMsg}>{lastResult.message}</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14, flexWrap: 'wrap' }}>
+                {lastResult.photoUrl ? (
+                  Platform.OS === 'web' ? (
+                    React.createElement('img', {
+                      src: lastResult.photoUrl,
+                      alt: lastResult.personName || 'Photo',
+                      style: {
+                        width: 78,
+                        height: 92,
+                        borderRadius: 10,
+                        objectFit: 'cover',
+                        border: '2px solid rgba(255,255,255,0.85)',
+                        backgroundColor: '#FFFFFF',
+                        flexShrink: 0
+                      }
+                    })
+                  ) : (
+                    <Image
+                      source={{ uri: lastResult.photoUrl }}
+                      style={{ width: 78, height: 92, borderRadius: 10, borderWidth: 2, borderColor: '#FFFFFF', backgroundColor: '#FFFFFF' }}
+                      resizeMode="cover"
+                    />
+                  )
+                ) : null}
+                <View style={{ flex: 1, minWidth: 200 }}>
+                  <Text style={styles.resultLabel}>{lastResult.label}{lastResult.isOffline ? ' · QUEUED' : ''}</Text>
+                  {lastResult.personName ? (
+                    <Text style={styles.resultPerson}>{lastResult.personName}</Text>
+                  ) : null}
+                  <Text style={styles.resultMeta}>
+                    {[lastResult.uniqueId, lastResult.classInfo, lastResult.passMeta].filter(Boolean).join(' · ')}
+                  </Text>
+                  <Text style={styles.resultMsg}>{lastResult.message}</Text>
+                </View>
+              </View>
 
               {!lastResult.allowed && !lastResult.isOffline && lastResult.rawPayload ? (
                 <View style={styles.overrideBox}>
@@ -1222,7 +1315,7 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
               <Pressable onPress={() => setFeedMode('')} style={[styles.pill, !feedMode && styles.pillActive]}>
                 <Text style={{ fontSize: 11.5, fontWeight: '700', color: !feedMode ? '#FFF' : '#334155' }}>All Modes</Text>
               </Pressable>
-              {MODES.map((m) => (
+              {MODES.filter((m) => m.key !== 'STATUS_CHECK').map((m) => (
                 <Pressable key={m.key} onPress={() => setFeedMode(feedMode === m.key ? '' : m.key)} style={[styles.pill, feedMode === m.key && styles.pillActive]}>
                   <Text style={{ fontSize: 11.5, fontWeight: '700', color: feedMode === m.key ? '#FFF' : '#334155' }}>{m.label}</Text>
                 </Pressable>
@@ -1370,8 +1463,8 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
               </View>
             </View>
             <View style={[styles.pillRow, { marginTop: 8 }]}>
-              {MODES.map((m) => (
-                <Pressable key={m.key} onPress={() => setDevMode(m.key)} style={[styles.pill, devMode === m.key && styles.pillActive]}>
+              {MODES.filter((m) => m.key !== 'STATUS_CHECK').map((m) => (
+                <Pressable key={m.key} onPress={() => setDevMode(m.key as OfflineScanMode)} style={[styles.pill, devMode === m.key && styles.pillActive]}>
                   <Text style={{ fontSize: 11.5, fontWeight: '700', color: devMode === m.key ? '#FFF' : '#334155' }}>{m.label}</Text>
                 </Pressable>
               ))}

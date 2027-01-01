@@ -75,7 +75,7 @@ const MODULE_GROUPS: ModuleGroupDef[] = [
         actions: {
           view: ['attendance.read'],
           create: ['attendance.mark'],
-          edit: ['attendance.mark', 'attendance.unlock'],
+          edit: ['attendance.mark'],
           delete: ['attendance.delete']
         }
       }
@@ -119,10 +119,27 @@ const MODULE_GROUPS: ModuleGroupDef[] = [
         key: 'gate_passes',
         label: 'Gate Pass Requests & Approvals',
         actions: {
-          view: ['cards.read'],
+          view: ['passes.read'],
           create: ['passes.request', 'passes.forgotten_issue', 'cards.temp_issue'],
           edit: ['passes.approve_class', 'passes.approve_final', 'passes.forgotten_issue'],
           delete: ['passes.delete']
+        }
+      }
+    ]
+  },
+  {
+    key: 'admissions',
+    label: 'Student & Staff Admissions',
+    screens: ['admin.admissions'],
+    subs: [
+      {
+        key: 'adm_roster',
+        label: 'Admissions, Roster & Excel Template',
+        actions: {
+          view: ['admissions.read'],
+          create: ['admissions.create'],
+          edit: ['admissions.edit'],
+          delete: ['admissions.delete']
         }
       }
     ]
@@ -154,8 +171,8 @@ const MODULE_GROUPS: ModuleGroupDef[] = [
         key: 'leave_sub',
         label: 'Leave Requests & Substitute Assignment',
         actions: {
-          view: ['availability.toggle'],
-          create: ['leave.request'],
+          view: ['leave.read'],
+          create: ['leave.request', 'availability.toggle'],
           edit: ['leave.approve', 'leave.substitute_assign'],
           delete: ['leave.delete']
         }
@@ -295,13 +312,15 @@ const SUB_TO_SCREEN_MAP: Record<string, string[]> = {
   routing_cfg: ['admin.routing'],
   custom_fields_cfg: ['admin.custom_fields'],
   billing_audit: ['admin.plans', 'admin.audit'],
-  admin_dash: ['admin.dashboard', 'admin.institutions']
+  admin_dash: ['admin.dashboard', 'admin.institutions'],
+  adm_roster: ['admin.admissions']
 };
 
 const HOME_OPTIONS = [
   { key: 'admin.dashboard', label: 'Admin Dashboard' },
   { key: 'principal.home', label: 'Principal Home' },
   { key: 'teacher.home', label: 'Teacher & Roll' },
+  { key: 'admin.admissions', label: 'Admissions & Roster' },
   { key: 'scanner.main', label: 'QR Scanner' },
   { key: 'passes.manage', label: 'Gate Passes' },
   { key: 'wallet.manage', label: 'm-Wallet & Mess' },

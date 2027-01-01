@@ -3,7 +3,14 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { normalizeClassKey } from '@campus/shared';
 import { withDbContext } from '../../db/pool.js';
-import { authenticate, canEditClassAttendance, canViewClass, isUnrestrictedClassUser, requirePermission } from '../../plugins/auth.js';
+import {
+  authenticate,
+  canApproveWorkflow,
+  canEditClassAttendance,
+  canViewClass,
+  isUnrestrictedClassUser,
+  requirePermission
+} from '../../plugins/auth.js';
 import { writeAuditLog } from '../../utils/audit.js';
 import { hashSecret, verifySecret } from '../../utils/crypto.js';
 
@@ -198,8 +205,8 @@ export function registerAttendanceRoutes(app: FastifyInstance): void {
       })
       .parse(req.body);
     const u = req.authUser!;
-    if (!hasAnyPerm(u, ['attendance.mark', 'attendance.unlock', 'settings.update'])) {
-      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing permission to create a class.' });
+    if (!hasAnyPerm(u, ['settings.update', 'institutions.update', 'attendance.unlock'])) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only Admin or Principal can add new classes.' });
     }
     const clean = body.class_section.replace(/\s+/g, ' ').trim();
     const row = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
@@ -512,16 +519,17 @@ export function registerAttendanceRoutes(app: FastifyInstance): void {
   app.get('/api/v1/attendance/access-codes', { preHandler: [authenticate] }, async (req, reply) => {
     const { institutionId } = z.object({ institutionId: z.string().uuid() }).parse(req.query);
     const u = req.authUser!;
-    const isPrincipalOrAdmin =
+    const hasDirectPerm =
       u.isSuperAdmin ||
       u.isTenantAdmin ||
       u.permissions.has('*') ||
       u.roleCodes.some((c) => /PRINCIPAL|ADMIN|VICE_PRINCIPAL|HEAD/i.test(c)) ||
       hasAnyPerm(u, ['attendance.unlock', 'leave.substitute_assign']);
-    if (!isPrincipalOrAdmin) {
-      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only Principal or Admin can view/manage daily class access codes.' });
-    }
-    return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+    const items = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      if (!hasDirectPerm) {
+        const routed = await canApproveWorkflow(client, u, institutionId, ['ATTENDANCE_UNLOCK', 'STAFF_LEAVE']);
+        if (!routed) return null;
+      }
       const res = await client.query(
         `SELECT id, class_section, valid_date, code_last4, expires_at, created_by_name, used_count, is_active, created_at
          FROM class_access_codes
@@ -529,8 +537,12 @@ export function registerAttendanceRoutes(app: FastifyInstance): void {
          ORDER BY created_at DESC LIMIT 30`,
         [u.tenantId, institutionId]
       );
-      return { items: res.rows };
+      return res.rows;
     });
+    if (items === null) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only Principal, Admin, or configured approvers can view/manage daily class access codes.' });
+    }
+    return { items };
   });
 
   app.post('/api/v1/attendance/access-codes', { preHandler: [authenticate] }, async (req, reply) => {
@@ -544,21 +556,22 @@ export function registerAttendanceRoutes(app: FastifyInstance): void {
       })
       .parse(req.body);
     const u = req.authUser!;
-    const isPrincipalOrAdmin =
+    const hasDirectPerm =
       u.isSuperAdmin ||
       u.isTenantAdmin ||
       u.permissions.has('*') ||
       u.roleCodes.some((c) => /PRINCIPAL|ADMIN|VICE_PRINCIPAL|HEAD/i.test(c)) ||
       hasAnyPerm(u, ['attendance.unlock', 'leave.substitute_assign']);
-    if (!isPrincipalOrAdmin) {
-      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only Principal or Admin can generate daily class access codes.' });
-    }
 
     const plainCode = crypto.randomInt(100000, 999999).toString();
     const codeHash = await hashSecret(plainCode);
     const expiresAt = new Date(`${body.valid_date}T${body.expires_time}:00`);
 
     const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      if (!hasDirectPerm) {
+        const routed = await canApproveWorkflow(client, u, body.institution_id, ['ATTENDANCE_UNLOCK', 'STAFF_LEAVE']);
+        if (!routed) return null;
+      }
       const res = await client.query(
         `INSERT INTO class_access_codes (tenant_id, institution_id, class_section, valid_date, code_hash, code_last4, expires_at, created_by, created_by_name)
          VALUES ($1,$2,$3,$4::date,$5,$6,$7,$8,$9)
@@ -599,6 +612,9 @@ export function registerAttendanceRoutes(app: FastifyInstance): void {
       });
       return { ...res.rows[0], delivered_to: deliveredToName };
     });
+    if (!out) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only Principal, Admin, or configured approvers can generate daily class access codes.' });
+    }
 
     if (body.assigned_user_id) {
       const { CHANNELS, publishEvent } = await import('../../db/redis.js');

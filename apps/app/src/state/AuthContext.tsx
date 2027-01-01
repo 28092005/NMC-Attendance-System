@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { Platform } from 'react-native';
-import { API_BASE_URL, apiRequest, CLIENT_PLATFORM, registerTokenUpdater, setAuthTokens, WS_BASE_URL } from '@/api/client';
+import { API_BASE_URL, apiRequest, CLIENT_PLATFORM, registerTenantBlockedHandler, registerTokenUpdater, setAuthTokens, WS_BASE_URL } from '@/api/client';
 import { useTheme } from '@/theme/ThemeContext';
 
 export interface SessionUser {
@@ -34,6 +34,7 @@ export const SCREEN_KEY_TO_PATH: Record<string, string> = {
   'admin.branding': 'branding',
   'admin.roles': 'roles',
   'admin.users': 'users',
+  'admin.admissions': 'admissions',
   'admin.routing': 'routing',
   'admin.custom_fields': 'custom-fields',
   'admin.plans': 'plans',
@@ -168,6 +169,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (cur) persist(cur, tenant, a, r);
         return cur;
       });
+    });
+    registerTenantBlockedHandler(() => {
+      setAuthTokens(null, null);
+      setAccessToken(null);
+      setRefreshToken(null);
+      setUser(null);
+      setTenant(null);
+      setInstitutions([]);
+      setActiveInstitutionState(null);
+      persist(null, null, null, null);
+      if (Platform.OS === 'web' && typeof window !== 'undefined' && !window.location.pathname.includes('/login')) {
+        window.location.replace('/login?blocked=hold');
+      }
     });
   }, [persist, tenant]);
 

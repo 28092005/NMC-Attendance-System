@@ -13,6 +13,13 @@ const LEAVE_TYPES = ['FULL_DAY', 'HALF_DAY', 'SICK', 'CASUAL', 'EMERGENCY', 'OTH
 export default function StaffLeaveScreen() {
   const { user, activeInstitution, hasPermission, lastWsEvent } = useAuth();
   const { theme } = useTheme();
+  const canApplyLeave = hasPermission('leave.request');
+  const [routedApproveLeaves, setRoutedApproveLeaves] = useState(false);
+  const canApproveLeave =
+    Boolean(user?.isSuperAdmin || user?.isTenantAdmin) ||
+    routedApproveLeaves ||
+    hasPermission('leave.approve') ||
+    hasPermission('leave.substitute_assign');
 
   const [leaves, setLeaves] = useState<any[]>([]);
   const [staff, setStaff] = useState<any[]>([]);
@@ -50,12 +57,14 @@ export default function StaffLeaveScreen() {
     setLoading(true);
     try {
       const qs = `?institutionId=${encodeURIComponent(activeInstitution.id)}`;
-      const [lv, st, cf, cl] = await Promise.all([
+      const [lv, st, cf, cl, caps] = await Promise.all([
         apiRequest<any>(`/api/v1/leaves${qs}`),
         apiRequest<any>(`/api/v1/staff-directory${qs}`).catch(() => ({ items: [] })),
         apiRequest<any>(`/api/v1/custom-fields${qs}`).catch(() => ({ items: [] })),
-        apiRequest<any>(`/api/v1/attendance/classes${qs}`).catch(() => ({ items: [] }))
+        apiRequest<any>(`/api/v1/attendance/classes${qs}`).catch(() => ({ items: [] })),
+        apiRequest<any>(`/api/v1/me/workflow-capabilities${qs}`).catch(() => null)
       ]);
+      if (caps) setRoutedApproveLeaves(Boolean(caps.canApproveLeaves));
       setLeaves(lv.items ?? []);
       setStaff(st.items ?? []);
       setClasses(cl.items ?? []);
@@ -185,6 +194,7 @@ export default function StaffLeaveScreen() {
     >
       {err ? <Banner message={err} tone="error" /> : null}
       <View style={{ gap: 14 }}>
+        {(canApplyLeave || canApproveLeave) ? (
         <Card>
           <Text style={styles.secTitle}>Apply for Leave</Text>
           <FormField
@@ -264,8 +274,9 @@ export default function StaffLeaveScreen() {
           ))}
           <Button label="Submit Leave Request" variant="accent" onPress={applyLeave} />
         </Card>
+        ) : null}
 
-        {assignTarget ? (
+        {assignTarget && canApproveLeave ? (
           <Card style={{ borderColor: theme.accent, borderWidth: 2 }}>
             <Text style={styles.secTitle}>Approve &amp; Assign Substitute for {assignTarget.applicant_name}</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
@@ -331,7 +342,7 @@ export default function StaffLeaveScreen() {
                   label={l.status === 'PENDING_PRINCIPAL' || l.status === 'PENDING' ? 'Pending Principal' : formatStatusLabel(l.status)}
                   color={l.status === 'APPROVED' ? '#166534' : l.status === 'REJECTED' ? '#B91C1C' : '#D97706'}
                 />
-                {(l.status === 'PENDING' || l.status === 'PENDING_PRINCIPAL') && (hasPermission('leave.approve') || hasPermission('leave.substitute_assign')) ? (
+                {(l.status === 'PENDING' || l.status === 'PENDING_PRINCIPAL') && canApproveLeave ? (
                   <Button label="Review / Assign Sub" variant="outline" onPress={() => setAssignTarget(l)} />
                 ) : null}
               </View>

@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { normalizeClassKey } from '@campus/shared';
 import { withDbContext } from '../../db/pool.js';
 import { CHANNELS, publishEvent } from '../../db/redis.js';
-import { authenticate, canViewClass, isUnrestrictedClassUser } from '../../plugins/auth.js';
+import { authenticate, canApproveWorkflow, canViewClass, isUnrestrictedClassUser } from '../../plugins/auth.js';
 import { writeAuditLog } from '../../utils/audit.js';
 
 function hasAnyPerm(
@@ -22,6 +22,32 @@ function buildPersonClassLabel(className: string | null | undefined, section: st
 }
 
 export function registerWorkflowRoutes(app: FastifyInstance): void {
+  // ===== 0. MY WORKFLOW CAPABILITIES (Dynamic permissions + Admin-configured Approval Routes) =====
+  app.get('/api/v1/me/workflow-capabilities', { preHandler: [authenticate] }, async (req) => {
+    const { institutionId } = z.object({ institutionId: z.string().uuid() }).parse(req.query);
+    const u = req.authUser!;
+    return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const [routedPasses, routedLeaves, routedUnlock, routedTemp] = await Promise.all([
+        canApproveWorkflow(client, u, institutionId, ['GATE_PASS_FINAL', 'GATE_PASS_CLASS', 'GATE_PASS_EMERGENCY']),
+        canApproveWorkflow(client, u, institutionId, ['STAFF_LEAVE', 'HALF_DAY_LEAVE']),
+        canApproveWorkflow(client, u, institutionId, ['ATTENDANCE_UNLOCK']),
+        canApproveWorkflow(client, u, institutionId, ['TEMP_CARD_ISSUE'])
+      ]);
+      const isAdminRole =
+        u.isSuperAdmin ||
+        u.isTenantAdmin ||
+        u.permissions.has('*') ||
+        u.roleCodes.some((c) => /PRINCIPAL|ADMIN|VICE_PRINCIPAL|HEAD/i.test(c));
+      return {
+        canApprovePasses: isAdminRole || hasAnyPerm(u, ['passes.approve_final']) || routedPasses,
+        canApproveLeaves: isAdminRole || hasAnyPerm(u, ['leave.approve', 'leave.substitute_assign']) || routedLeaves,
+        canUnlockAttendance: isAdminRole || hasAnyPerm(u, ['attendance.unlock', 'leave.substitute_assign']) || routedUnlock,
+        canIssueTempCards: isAdminRole || hasAnyPerm(u, ['cards.temp_issue']) || routedTemp,
+        isUnrestrictedAdmin: isAdminRole
+      };
+    });
+  });
+
   // ===== 1. GATE PASS REQUESTS & MULTI-STEP APPROVALS =====
   app.get('/api/v1/gate-passes', { preHandler: [authenticate] }, async (req, reply) => {
     const q = z
@@ -254,7 +280,10 @@ export function registerWorkflowRoutes(app: FastifyInstance): void {
       CHECK_OUT: ['scanner.gate_exit', 'passes.forgotten_issue', 'passes.approve_final'],
       CANCEL: ['passes.request', 'passes.approve_final']
     };
-    if (!hasAnyPerm(u, needed[body.action])) {
+    const hasActionPerm = hasAnyPerm(u, needed[body.action]);
+    const isRouteCapableAction = body.action === 'APPROVE_CLASS' || body.action === 'APPROVE_FINAL' || body.action === 'REJECT';
+
+    if (!hasActionPerm && !isRouteCapableAction) {
       return reply.code(403).send({ error: 'FORBIDDEN', message: `Missing permission for ${body.action}.` });
     }
 
@@ -268,6 +297,17 @@ export function registerWorkflowRoutes(app: FastifyInstance): void {
       );
       if (!existingRes.rowCount) return { code: 404 as const, message: 'Gate pass request not found' };
       const cur = existingRes.rows[0];
+
+      if (!hasActionPerm) {
+        const wfTypes =
+          body.action === 'APPROVE_CLASS'
+            ? ['GATE_PASS_CLASS', 'GATE_PASS_FINAL']
+            : ['GATE_PASS_FINAL', 'GATE_PASS_EMERGENCY'];
+        const routed = await canApproveWorkflow(client, u, cur.institution_id, wfTypes);
+        if (!routed) {
+          return { code: 403 as const, message: `Missing permission or approval route for ${body.action}.` };
+        }
+      }
 
       if (
         (body.action === 'APPROVE_CLASS' || body.action === 'REJECT') &&
@@ -367,6 +407,41 @@ export function registerWorkflowRoutes(app: FastifyInstance): void {
 
     if (out.code !== 200) return reply.code(out.code).send({ error: 'WORKFLOW_ERROR', message: out.message });
     return reply.send(out.row);
+  });
+
+  app.delete('/api/v1/gate-passes/:id', { preHandler: [authenticate] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const u = req.authUser!;
+    if (!hasAnyPerm(u, ['passes.delete'])) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing passes.delete permission.' });
+    }
+    const deleted = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const existingRes = await client.query(
+        `SELECT gp.*, p.class_name, p.section FROM gate_pass_requests gp JOIN people p ON p.id = gp.person_id WHERE gp.id = $1 AND gp.tenant_id = $2`,
+        [id, u.tenantId]
+      );
+      if (!existingRes.rowCount) return { code: 404 as const };
+      const cur = existingRes.rows[0];
+      if (!isUnrestrictedClassUser(u) && u.teacherScope === 'CLASS_TEACHER') {
+        const cls = buildPersonClassLabel(cur.class_name, cur.section);
+        if (cls && !canViewClass(u, cls)) return { code: 403 as const };
+      }
+      await client.query('DELETE FROM gate_pass_requests WHERE id = $1 AND tenant_id = $2', [id, u.tenantId]);
+      await writeAuditLog(client, {
+        tenantId: u.tenantId,
+        actorType: 'USER',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: 'GATE_PASS_DELETED',
+        entityType: 'gate_pass_requests',
+        entityId: id,
+        ipAddress: req.ip
+      });
+      return { code: 200 as const };
+    });
+    if (deleted.code === 404) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Gate pass not found' });
+    if (deleted.code === 403) return reply.code(403).send({ error: 'CLASS_FORBIDDEN', message: 'Not authorized for this class.' });
+    return reply.send({ ok: true });
   });
 
   // ===== 2. STAFF LEAVE & SUBSTITUTION (Principal Approval Routing) =====
@@ -512,16 +587,23 @@ export function registerWorkflowRoutes(app: FastifyInstance): void {
       })
       .parse(req.body);
     const u = req.authUser!;
-    if (body.decision !== 'CANCELLED' && !hasAnyPerm(u, ['leave.approve', 'leave.substitute_assign'])) {
-      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only Principal or authorized approvers can approve/reject leave requests.' });
-    }
+    const hasLeaveApprovePerm = hasAnyPerm(u, ['leave.approve', 'leave.substitute_assign']);
 
     const row = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
       const exRes = await client.query('SELECT * FROM staff_leave_requests WHERE id = $1 AND tenant_id = $2', [id, u.tenantId]);
       if (!exRes.rowCount) return { code: 404 as const, message: 'Leave request not found' };
       const ex = exRes.rows[0];
-      if (body.decision === 'CANCELLED' && !hasAnyPerm(u, ['leave.approve']) && ex.user_id !== u.id) {
-        return { code: 403 as const, message: 'You can only cancel your own leave request.' };
+      if (body.decision !== 'CANCELLED' && !hasLeaveApprovePerm) {
+        const routed = await canApproveWorkflow(client, u, ex.institution_id, ['STAFF_LEAVE', 'HALF_DAY_LEAVE']);
+        if (!routed) {
+          return { code: 403 as const, message: 'Only Principal or Admin-configured approvers can approve/reject leave requests.' };
+        }
+      }
+      if (body.decision === 'CANCELLED' && !hasLeaveApprovePerm && ex.user_id !== u.id) {
+        const routed = await canApproveWorkflow(client, u, ex.institution_id, ['STAFF_LEAVE', 'HALF_DAY_LEAVE']);
+        if (!routed) {
+          return { code: 403 as const, message: 'You can only cancel your own leave request.' };
+        }
       }
       const endDateStr =
         ex.end_date instanceof Date
@@ -659,7 +741,8 @@ export function registerWorkflowRoutes(app: FastifyInstance): void {
       .object({
         institutionId: z.string().uuid(),
         search: z.string().optional(),
-        personType: z.enum(['STUDENT', 'STAFF']).optional()
+        personType: z.enum(['STUDENT', 'STAFF']).optional(),
+        scope: z.enum(['global', 'passes']).optional().default('global')
       })
       .parse(req.query);
     const u = req.authUser!;
@@ -707,9 +790,10 @@ export function registerWorkflowRoutes(app: FastifyInstance): void {
       }
       const res = await client.query(sql, params);
       const isGlobalLookup =
-        isUnrestrictedClassUser(u) ||
-        hasAnyPerm(u, ['passes.approve_final', 'scanner.bus', 'scanner.mess', 'scanner.canteen', 'users.manage', 'cards.read', 'reports.read']);
-      if (!isGlobalLookup && u.teacherScope === 'CLASS_TEACHER') {
+        q.scope !== 'passes' &&
+        (isUnrestrictedClassUser(u) ||
+          hasAnyPerm(u, ['passes.approve_final', 'scanner.bus', 'scanner.mess', 'scanner.canteen', 'users.manage', 'reports.read']));
+      if ((!isGlobalLookup || q.scope === 'passes') && !isUnrestrictedClassUser(u) && u.teacherScope === 'CLASS_TEACHER' && !hasAnyPerm(u, ['passes.approve_final'])) {
         return res.rows.filter((p) => {
           if (p.person_type !== 'STUDENT') return false;
           const cls = buildPersonClassLabel(p.class_name, p.section);

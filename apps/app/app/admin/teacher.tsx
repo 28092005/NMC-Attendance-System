@@ -46,22 +46,39 @@ export default function TeacherHomeScreen() {
   const [staffList, setStaffList] = useState<any[]>([]);
   const [selectedSubUserId, setSelectedSubUserId] = useState<string>('');
 
-  const isPrincipalOrAdmin = Boolean(
+  const isUnrestrictedAdmin = Boolean(
     user?.isSuperAdmin ||
     user?.isTenantAdmin ||
-    (user?.roleCodes ?? []).some((c) => /PRINCIPAL|ADMIN|VICE_PRINCIPAL|HEAD/i.test(c)) ||
-    hasPermission('attendance.unlock') ||
-    hasPermission('leave.substitute_assign')
+    (user?.roleCodes ?? []).some((c) => /PRINCIPAL|ADMIN|VICE_PRINCIPAL|HEAD/i.test(c))
   );
+  const [wfCaps, setWfCaps] = useState<{ canUnlockAttendance: boolean; canApproveLeaves: boolean }>({
+    canUnlockAttendance: false,
+    canApproveLeaves: false
+  });
+  const isPrincipalOrAdmin = isUnrestrictedAdmin || wfCaps.canUnlockAttendance || hasPermission('attendance.unlock') || hasPermission('leave.substitute_assign');
 
   const loadClasses = useCallback(async () => {
     if (!activeInstitution) return;
     setLoading(true);
     try {
-      const res = await apiRequest<any>(`/api/v1/attendance/classes?institutionId=${encodeURIComponent(activeInstitution.id)}`);
+      const [res, caps] = await Promise.all([
+        apiRequest<any>(`/api/v1/attendance/classes?institutionId=${encodeURIComponent(activeInstitution.id)}`),
+        apiRequest<any>(`/api/v1/me/workflow-capabilities?institutionId=${encodeURIComponent(activeInstitution.id)}`).catch(() => null)
+      ]);
+      if (caps) {
+        setWfCaps({
+          canUnlockAttendance: Boolean(caps.canUnlockAttendance),
+          canApproveLeaves: Boolean(caps.canApproveLeaves)
+        });
+      }
       setClasses(res.items ?? []);
       if (res.items?.length && !selectedClass) setSelectedClass(res.items[0].class_section);
-      if (isPrincipalOrAdmin) {
+      const canSeeCodes =
+        isUnrestrictedAdmin ||
+        Boolean(caps?.canUnlockAttendance) ||
+        hasPermission('attendance.unlock') ||
+        hasPermission('leave.substitute_assign');
+      if (canSeeCodes) {
         const [cRes, sRes] = await Promise.all([
           apiRequest<any>(`/api/v1/attendance/access-codes?institutionId=${encodeURIComponent(activeInstitution.id)}`).catch(() => ({ items: [] })),
           apiRequest<any>(`/api/v1/staff-directory?institutionId=${encodeURIComponent(activeInstitution.id)}`).catch(() => ({ items: [] }))
@@ -74,7 +91,7 @@ export default function TeacherHomeScreen() {
     } finally {
       setLoading(false);
     }
-  }, [activeInstitution?.id, isPrincipalOrAdmin]);
+  }, [activeInstitution?.id, isUnrestrictedAdmin]);
 
   const loadSheet = useCallback(async () => {
     if (!activeInstitution || !selectedClass) return;
@@ -226,7 +243,6 @@ export default function TeacherHomeScreen() {
   };
 
   const isLocked = (roll?.status === 'LOCKED' && !hasPermission('attendance.unlock')) || !canEditClass;
-  const isUnrestrictedAdmin = Boolean(user?.isSuperAdmin || user?.isTenantAdmin || hasPermission('attendance.unlock'));
   const counts = {
     present: entries.filter((e) => e.status === 'PRESENT').length,
     late: entries.filter((e) => e.status === 'LATE').length,
@@ -271,7 +287,7 @@ export default function TeacherHomeScreen() {
           <Card>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8 }}>
               <Text style={[styles.secTitle, { marginBottom: 0 }]}>1. Select Class &amp; Date</Text>
-              {(isUnrestrictedAdmin || hasPermission('settings.update')) ? (
+              {(isUnrestrictedAdmin || hasPermission('settings.update') || hasPermission('institutions.update')) ? (
                 <Button
                   label={showAddClass ? 'Cancel' : '+ Add Class'}
                   variant={showAddClass ? 'outline' : 'accent'}
@@ -336,7 +352,7 @@ export default function TeacherHomeScreen() {
                 />
               </View>
 
-              {!isLocked ? (
+              {!isLocked && canEditClass && (hasPermission('attendance.mark') || accessCodeInput.trim().length >= 4) ? (
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
                   <Button label="Mark All Present" variant="outline" onPress={() => markAll('PRESENT')} />
                   <Button label="Mark All Absent" variant="outline" onPress={() => markAll('ABSENT')} />
@@ -373,17 +389,18 @@ export default function TeacherHomeScreen() {
                       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                         {(['PRESENT', 'LATE', 'ABSENT'] as AttStatus[]).map((st) => {
                           const on = e.status === st;
+                          const canMutateRow = !isLocked && canEditClass && (hasPermission('attendance.mark') || accessCodeInput.trim().length >= 4);
                           const color =
                             st === 'PRESENT' ? '#166534' : st === 'LATE' ? '#C2410C' : '#B91C1C';
                           return (
                             <Pressable
                               key={st}
-                              disabled={isLocked}
+                              disabled={!canMutateRow}
                               onPress={() => setStudentStatus(e.person_id, st)}
                               style={[
                                 styles.statusBtn,
                                 on && { backgroundColor: color, borderColor: color },
-                                isLocked && { opacity: 0.6 }
+                                !canMutateRow && { opacity: 0.6 }
                               ]}
                             >
                               <Text style={{ fontSize: 11.5, fontWeight: '800', color: on ? '#FFFFFF' : '#334155' }}>
@@ -398,7 +415,7 @@ export default function TeacherHomeScreen() {
                 })
               )}
 
-              {entries.length > 0 && !isLocked ? (
+              {entries.length > 0 && !isLocked && canEditClass && (hasPermission('attendance.mark') || accessCodeInput.trim().length >= 4) ? (
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 14 }}>
                   <Button label="Save Draft / Update" variant="primary" loading={saving} onPress={() => saveRoll(false)} />
                   <Button label="Submit & Lock Roll" variant="accent" loading={saving} onPress={() => saveRoll(true)} />

@@ -27,7 +27,9 @@ const ALL_ADMISSION_FIELDS = [
 ];
 
 export default function StudentAdmissionsScreen() {
-  const { activeInstitution, accessToken } = useAuth();
+  const { activeInstitution, accessToken, hasPermission } = useAuth();
+  const canCreateAdmission = hasPermission('admissions.create') || hasPermission('cards.issue') || hasPermission('users.manage');
+  const canEditFormat = hasPermission('admissions.edit') || hasPermission('cards.design') || hasPermission('settings.update');
   const [tab, setTab] = useState<AdmTab>('directory');
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
@@ -654,18 +656,21 @@ export default function StudentAdmissionsScreen() {
 
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0, marginBottom: 12 }} contentContainerStyle={{ gap: 8 }}>
         {[
-          { k: 'directory' as const, label: '1. Manual Admission & Directory' },
-          { k: 'format' as const, label: '2. Admission Form & Excel Setup' },
-          { k: 'import' as const, label: '3. Import & Download' }
-        ].map((t) => (
-          <Pressable key={t.k} onPress={() => setTab(t.k)} style={[styles.tabPill, tab === t.k && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}>
-            <Text style={{ fontWeight: '800', fontSize: 13, color: tab === t.k ? '#FFFFFF' : '#334155' }}>{t.label}</Text>
-          </Pressable>
-        ))}
+          { k: 'directory' as const, label: canCreateAdmission ? '1. Manual Admission & Directory' : '1. Admissions Directory', show: true },
+          { k: 'format' as const, label: '2. Admission Form & Excel Setup', show: canEditFormat },
+          { k: 'import' as const, label: '3. Import & Download', show: canCreateAdmission || canEditFormat || hasPermission('admissions.read') }
+        ]
+          .filter((t) => t.show)
+          .map((t) => (
+            <Pressable key={t.k} onPress={() => setTab(t.k)} style={[styles.tabPill, tab === t.k && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}>
+              <Text style={{ fontWeight: '800', fontSize: 13, color: tab === t.k ? '#FFFFFF' : '#334155' }}>{t.label}</Text>
+            </Pressable>
+          ))}
       </ScrollView>
 
       {tab === 'directory' ? (
         <View style={{ gap: 14 }}>
+          {canCreateAdmission ? (
           <Card>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 10 }}>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
@@ -691,7 +696,9 @@ export default function StudentAdmissionsScreen() {
                   <Text style={{ fontSize: 12, fontWeight: '800', color: personType === 'STAFF' ? '#FFFFFF' : '#334155' }}>👩‍🏫 Staff / Faculty</Text>
                 </Pressable>
               </View>
-              <Button label={showAddField ? 'Close Field Builder' : '+ Add Custom Field'} variant="outline" onPress={() => setShowAddField((v) => !v)} />
+              {canEditFormat ? (
+                <Button label={showAddField ? 'Close Field Builder' : '+ Add Custom Field'} variant="outline" onPress={() => setShowAddField((v) => !v)} />
+              ) : null}
             </View>
 
             {showAddField ? (
@@ -913,6 +920,7 @@ export default function StudentAdmissionsScreen() {
             ) : null}
             <Button label={personType === 'STAFF' ? 'Admit Staff / Faculty' : 'Admit Student & Auto-Assign Teacher'} variant="accent" loading={savingStudent} onPress={addStudent} />
           </Card>
+          ) : null}
 
           <Card>
             <Text style={styles.secTitle}>Admitted Students ({students.length})</Text>
@@ -1073,15 +1081,21 @@ export default function StudentAdmissionsScreen() {
           <Card>
             <Text style={styles.secTitle}>Bulk Import &amp; Download Students</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
-              <Button label="⬇ Download Blank Template" variant="outline" onPress={() => downloadCsvFile('template', 'student-admission-template.csv')} />
+              {canEditFormat ? (
+                <Button label="⬇ Download Blank Template" variant="outline" onPress={() => downloadCsvFile('template', 'student-admission-template.csv')} />
+              ) : null}
               <Button label="⬇ Download Saved Students" variant="outline" onPress={() => downloadCsvFile('export', 'student-admissions-roster.csv')} />
             </View>
-            {Platform.OS === 'web' ? (
-              // @ts-ignore web-only file input
-              <input ref={fileRef} type="file" accept=".csv,.xlsx" onChange={(e: any) => setFileObj(e.target.files?.[0] ?? null)} style={{ marginBottom: 12 }} />
+            {canCreateAdmission || canEditFormat ? (
+              <>
+                {Platform.OS === 'web' ? (
+                  // @ts-ignore web-only file input
+                  <input ref={fileRef} type="file" accept=".csv,.xlsx" onChange={(e: any) => setFileObj(e.target.files?.[0] ?? null)} style={{ marginBottom: 12 }} />
+                ) : null}
+                <Button label="Import Students & Auto-Assign Class Teachers" variant="accent" loading={importing} onPress={runImport} />
+                {importRes ? <Banner tone="success" message={`Imported ${importRes.imported_count} / ${importRes.total_rows} row(s). Auto-assigned ${importRes.auto_assigned_teachers} to existing Class Teachers.`} /> : null}
+              </>
             ) : null}
-            <Button label="Import Students & Auto-Assign Class Teachers" variant="accent" loading={importing} onPress={runImport} />
-            {importRes ? <Banner tone="success" message={`Imported ${importRes.imported_count} / ${importRes.total_rows} row(s). Auto-assigned ${importRes.auto_assigned_teachers} to existing Class Teachers.`} /> : null}
           </Card>
         </View>
       ) : null}
