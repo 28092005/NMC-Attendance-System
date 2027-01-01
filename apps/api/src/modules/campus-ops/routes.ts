@@ -1597,6 +1597,16 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
   app.post('/api/v1/wallet/topup/verify', { preHandler: [authenticate] }, handleVerifyWalletTopup);
   app.post('/api/v1/portal/wallet/topup/verify', { preHandler: [authenticate] }, handleVerifyWalletTopup);
 
+  app.get('/api/webhooks/payments/:tenantId', async (req) => {
+    const { tenantId } = req.params as { tenantId: string };
+    return {
+      ok: true,
+      tenantId,
+      method: 'POST required for signed Razorpay/Cashfree webhook events',
+      status: 'Tenant payment webhook endpoint ready'
+    };
+  });
+
   // Tenant-Isolated Production Payment Webhook (credits reliably even if mobile browser closed after UPI payment)
   app.post('/api/webhooks/payments/:tenantId', async (req, reply) => {
     const { tenantId } = req.params as { tenantId: string };

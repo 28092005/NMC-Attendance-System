@@ -199,6 +199,12 @@ export default function TimingsRulesScreen() {
     setForm({ ...form, school_timings: { ...form.school_timings, working_days: next } });
   };
 
+  const toggleHalfDayWeekday = (d: (typeof DAYS)[number]) => {
+    const cur = form.school_timings.half_day_weekdays ?? [];
+    const next = cur.includes(d) ? cur.filter((x) => x !== d) : [...cur, d];
+    setForm({ ...form, school_timings: { ...form.school_timings, half_day_weekdays: next } });
+  };
+
   const OptionPills = ({
     label,
     options,
@@ -373,6 +379,33 @@ export default function TimingsRulesScreen() {
                   value={form.school_timings.half_day_enabled}
                   onChange={(v) => setForm({ ...form, school_timings: { ...form.school_timings, half_day_enabled: v } })}
                 />
+                {form.school_timings.half_day_enabled ? (
+                  <View style={{ marginTop: 10 }}>
+                    <Text style={{ fontSize: 13, fontWeight: '600', color: theme.text, marginBottom: 6 }}>
+                      Recurring Half-Day Weekdays (e.g. SAT for Half-Day Saturday)
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                      {DAYS.map((d) => {
+                        const active = (form.school_timings.half_day_weekdays ?? []).includes(d);
+                        return (
+                          <Pressable
+                            key={`hdw-${d}`}
+                            onPress={() => toggleHalfDayWeekday(d)}
+                            style={[
+                              styles.pill,
+                              {
+                                backgroundColor: active ? '#D97706' : '#FFFFFF',
+                                borderColor: active ? '#D97706' : theme.border
+                              }
+                            ]}
+                          >
+                            <Text style={{ color: active ? '#FFFFFF' : theme.text, fontWeight: '700' }}>{d}</Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
+                ) : null}
               </Card>
 
               {/* Separate Box 3: Working Days & Holiday Calendar */}

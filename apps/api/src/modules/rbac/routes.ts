@@ -469,7 +469,16 @@ export function registerRbacRoutes(app: FastifyInstance): void {
     { preHandler: [requirePermission('routing', 'manage')] },
     async (req) => {
       const { id } = req.params as { id: string };
-      const { items } = z.object({ items: z.array(approvalRouteItemSchema) }).parse(req.body);
+      const parsedBody = z
+        .object({
+          items: z.array(approvalRouteItemSchema).optional(),
+          routes: z.array(approvalRouteItemSchema).optional()
+        })
+        .refine((d) => Array.isArray(d.items) || Array.isArray(d.routes), {
+          message: 'Provide items array of approval routes.'
+        })
+        .parse(req.body ?? {});
+      const items = parsedBody.items ?? parsedBody.routes ?? [];
       const u = req.authUser!;
       return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
         await client.query('DELETE FROM approval_routes WHERE tenant_id = $1 AND institution_id = $2', [

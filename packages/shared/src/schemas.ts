@@ -28,6 +28,7 @@ export const schoolTimingsSchema = z
     working_days: z.array(workingDaySchema).min(1, 'Select at least one working day'),
     half_day_enabled: z.boolean(),
     half_day_end_time: hhmmSchema,
+    half_day_weekdays: z.array(workingDaySchema).optional().default([]),
     block_scans_on_holidays: z.boolean(),
     suppress_parent_notifications_on_holidays: z.boolean(),
     entry_end_behavior: z.enum([
@@ -217,6 +218,7 @@ export const DEFAULT_INSTITUTION_SETTINGS: InstitutionSettingsPayload = {
     working_days: ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'],
     half_day_enabled: true,
     half_day_end_time: '12:30',
+    half_day_weekdays: [],
     block_scans_on_holidays: true,
     suppress_parent_notifications_on_holidays: true,
     entry_end_behavior: 'AFTER_ENTRY_END_LATE_OVERRIDE_ONLY',
@@ -440,6 +442,21 @@ export const createPlatformOwnerSchema = z.object({
 export const platformOwnerChangePasswordSchema = z.object({
   currentPassword: z.string().min(1),
   newPassword: z.string().min(8, 'Password must be at least 8 characters')
+});
+
+export const platformOwnerUpdateProfileSchema = z.object({
+  full_name: z.string().trim().min(2).max(120).optional(),
+  email: z.string().trim().email().optional(),
+  phone: z
+    .string()
+    .trim()
+    .max(20)
+    .optional()
+    .nullable()
+    .refine(
+      (v) => !v || v === '' || /^\+?91[\s-]?\d{10}$/.test(v) || /^\d{10}$/.test(v.replace(/\D/g, '')),
+      { message: 'Phone number must be exactly 10 digits (excluding +91).' }
+    )
 });
 
 export const updateTenantDetailsSchema = z.object({

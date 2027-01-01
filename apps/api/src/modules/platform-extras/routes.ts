@@ -9,6 +9,7 @@ import { encryptTempQrPayload, decryptTempQrPayload, encryptSecretAes256Gcm, dec
 import { isSmtpConfigured, notificationProvider, sendViaPlatformSmtp, sendWithTenantOrPlatformSmtp } from '../../providers/notifications.js';
 import { detectGatewayMode, verifyGatewayCredentialsRemote, type DynamicGatewayProvider } from '../../providers/payment.js';
 import { generateCardQrToken, renderQrDataUrl } from '../../utils/qr.js';
+import { generateTemporaryPassword, tempPasswordExpiryDate } from '../../utils/passwordPolicy.js';
 import { storageProvider } from '../../providers/storage.js';
 import { validateUploadByMagicBytes } from '../../utils/uploads.js';
 import { buildZipArchive, type ZipEntry } from '../../utils/zip.js';
@@ -473,7 +474,8 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
     const { id } = req.params as { id: string };
     const body = z.object({ send_email: z.boolean().optional().default(false) }).parse(req.body ?? {});
     const u = req.authUser!;
-    const tempPassword = `OsId@${crypto.randomBytes(3).toString('hex')}`;
+    const tempPassword = generateTemporaryPassword(12);
+    const expiresAt = tempPasswordExpiryDate(72);
     const newHash = await hashSecret(tempPassword);
 
     const out = await withDbContext({ isSuperAdmin: true, userId: u.id }, async (client) => {
@@ -485,14 +487,14 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
       const tenant = tRes.rows[0];
       const uRes = await client.query(
         `UPDATE users
-         SET password_hash = $1, must_change_password = TRUE, failed_login_attempts = 0, locked_until = NULL
+         SET password_hash = $1, must_change_password = TRUE, temp_password_expires_at = $2, failed_login_attempts = 0, locked_until = NULL
          WHERE id = (
            SELECT id FROM users
-           WHERE tenant_id = $2 AND (is_tenant_admin = TRUE OR user_category = 'ADMIN') AND is_active = TRUE
+           WHERE tenant_id = $3 AND (is_tenant_admin = TRUE OR user_category = 'ADMIN') AND is_active = TRUE
            ORDER BY is_tenant_admin DESC, created_at ASC LIMIT 1
          )
          RETURNING id, email, username, full_name`,
-        [newHash, id]
+        [newHash, expiresAt.toISOString(), id]
       );
       if (!uRes.rowCount) {
         return { error: 'NO_ADMIN' as const };
@@ -1120,14 +1122,16 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
       max_redemptions: z.number().int().min(1).max(10000).default(100),
       expires_at: z.string().nullable().optional(),
       plan_id: z.string().uuid().nullable().optional(),
+      assigned_tenant_ids: z.array(z.string().uuid()).optional().default([]),
+      is_discount_enabled: z.boolean().optional().default(true),
       is_active: z.boolean().default(true)
     }).parse(req.body);
     const discountPaise = Math.round((body.discount_inr ?? 0) * 100);
     const row = await withDbContext({ isSuperAdmin: true }, async (client) => {
       const res = await client.query(
-        `INSERT INTO promo_coupons (code, description, coupon_kind, discount_percent, discount_paise, validity_days, max_redemptions, expires_at, plan_id, is_active)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
-        [body.code, body.description, body.coupon_kind, body.discount_percent, discountPaise, body.validity_days, body.max_redemptions, body.expires_at ?? null, body.plan_id ?? null, body.is_active]
+        `INSERT INTO promo_coupons (code, description, coupon_kind, discount_percent, discount_paise, validity_days, max_redemptions, expires_at, plan_id, assigned_tenant_ids, is_discount_enabled, is_active)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11,$12) RETURNING *`,
+        [body.code, body.description, body.coupon_kind, body.discount_percent, discountPaise, body.validity_days, body.max_redemptions, body.expires_at ?? null, body.plan_id ?? null, JSON.stringify(body.assigned_tenant_ids ?? []), body.is_discount_enabled, body.is_active]
       );
       return res.rows[0];
     });
@@ -1136,17 +1140,25 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
 
   app.post('/api/v1/coupons/validate', { preHandler: [authenticate] }, async (req, reply) => {
     const { code } = z.object({ code: z.string().trim().min(2).max(40) }).parse(req.body ?? {});
+    const u = req.authUser!;
     const row = await withDbContext({ isSuperAdmin: true }, async (client) => {
       const res = await client.query('SELECT * FROM promo_coupons WHERE upper(code) = upper($1) LIMIT 1', [code]);
       return res.rows[0] ?? null;
     });
     if (!row || !row.is_active) return reply.code(404).send({ error: 'COUPON_INVALID', message: 'Promo coupon not found or inactive.' });
+    if (row.coupon_kind === 'DISCOUNT' && row.is_discount_enabled === false) {
+      return reply.code(400).send({ error: 'COUPON_DISABLED', message: 'Discount is disabled for this coupon by Super Admin.' });
+    }
+    const assigned: string[] = Array.isArray(row.assigned_tenant_ids) ? row.assigned_tenant_ids : [];
+    if (assigned.length > 0 && u.tenantId && !assigned.includes(u.tenantId)) {
+      return reply.code(403).send({ error: 'COUPON_NOT_ASSIGNED', message: 'This coupon code is restricted to specific organizations.' });
+    }
     if (row.expires_at && new Date(row.expires_at).getTime() < Date.now()) return reply.code(400).send({ error: 'COUPON_EXPIRED', message: 'Coupon expired.' });
     if (Number(row.redeemed_count) >= Number(row.max_redemptions)) return reply.code(400).send({ error: 'COUPON_LIMIT', message: 'Coupon redemption limit reached.' });
     return reply.send({
       ok: true,
       code: row.code,
-      coupon_kind: row.coupon_kind || 'TRIAL_EXTENSION',
+      coupon_kind: row.coupon_kind || 'DISCOUNT',
       discount_percent: Number(row.discount_percent ?? 0),
       discount_paise: Number(row.discount_paise ?? 0),
       validity_days: Number(row.validity_days ?? 14),
@@ -1156,9 +1168,24 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
 
   app.patch('/api/v1/super/coupons/:id', { preHandler: superOnly }, async (req, reply) => {
     const { id } = req.params as { id: string };
-    const body = z.object({ is_active: z.boolean() }).parse(req.body);
+    const body = z.object({
+      is_active: z.boolean().optional(),
+      is_discount_enabled: z.boolean().optional(),
+      assigned_tenant_ids: z.array(z.string().uuid()).optional()
+    }).parse(req.body ?? {});
     const row = await withDbContext({ isSuperAdmin: true }, async (client) => {
-      const res = await client.query('UPDATE promo_coupons SET is_active=$1 WHERE id=$2 RETURNING *', [body.is_active, id]);
+      const cur = await client.query('SELECT * FROM promo_coupons WHERE id = $1 LIMIT 1', [id]);
+      if (!cur.rowCount) return null;
+      const old = cur.rows[0];
+      const res = await client.query(
+        `UPDATE promo_coupons SET is_active=$1, is_discount_enabled=$2, assigned_tenant_ids=$3::jsonb WHERE id=$4 RETURNING *`,
+        [
+          body.is_active ?? old.is_active,
+          body.is_discount_enabled ?? old.is_discount_enabled ?? true,
+          JSON.stringify(body.assigned_tenant_ids ?? old.assigned_tenant_ids ?? []),
+          id
+        ]
+      );
       return res.rows[0] ?? null;
     });
     if (!row) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Coupon not found' });
@@ -1844,6 +1871,7 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
       .object({
         provider: z.enum(['RAZORPAY', 'CASHFREE']).default('RAZORPAY'),
         is_enabled: z.boolean().default(false),
+        mode: z.enum(['TEST', 'LIVE']).optional(),
         merchant_key_id: z.string().trim().max(200).optional().default(''),
         merchant_key_secret: z.string().trim().max(200).optional().default(''),
         webhook_secret: z.string().trim().max(200).optional().default('')
@@ -1853,7 +1881,7 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
     return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
       const existing = (await client.query(`SELECT * FROM tenant_payment_settings WHERE tenant_id = $1 LIMIT 1`, [u.tenantId])).rows[0];
       const nextKeyId = body.merchant_key_id || existing?.merchant_key_id || '';
-      const nextMode = detectGatewayMode(nextKeyId, existing?.mode || 'TEST');
+      const nextMode = detectGatewayMode(nextKeyId, body.mode ?? existing?.mode ?? 'TEST');
       const nextSecEnc = body.merchant_key_secret ? encryptSecretAes256Gcm(body.merchant_key_secret) : existing?.merchant_key_secret_enc ?? null;
       const nextSecHint = body.merchant_key_secret ? `••••••••${body.merchant_key_secret.slice(-4)}` : existing?.merchant_key_secret_hint ?? null;
       const nextWhEnc = body.webhook_secret ? encryptSecretAes256Gcm(body.webhook_secret) : existing?.webhook_secret_enc ?? null;

@@ -4,12 +4,15 @@ import { evaluatePasswordStrength } from '@campus/shared';
 import { apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { PasswordStrengthMeter } from '@/components/PasswordStrengthMeter';
+import { PhoneField } from '@/components/PhoneField';
 import { Badge, Banner, Button, Card, FormField, LoadingView, Toast } from '@/components/ui';
 import { useTheme } from '@/theme/ThemeContext';
 
 export default function SuperOwnerScreen() {
   const { theme } = useTheme();
   const [owner, setOwner] = useState<any | null>(null);
+  const [profileForm, setProfileForm] = useState({ full_name: '', email: '', phone: '' });
+  const [savingProfile, setSavingProfile] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -22,10 +25,49 @@ export default function SuperOwnerScreen() {
 
   useEffect(() => {
     apiRequest<{ items: any[] }>('/api/v1/super/owners')
-      .then((res) => setOwner(res.items[0] ?? null))
+      .then((res) => {
+        const o = res.items[0] ?? null;
+        setOwner(o);
+        if (o) {
+          setProfileForm({
+            full_name: o.full_name || '',
+            email: o.email || '',
+            phone: o.phone || ''
+          });
+        }
+      })
       .catch((e) => setErr(e.message))
       .finally(() => setLoading(false));
   }, []);
+
+  const saveProfile = async () => {
+    setErr(null);
+    if (profileForm.full_name.trim().length < 2) {
+      setErr('Full Name must be at least 2 characters.');
+      return;
+    }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(profileForm.email.trim())) {
+      setErr('Enter a valid Platform Owner email address.');
+      return;
+    }
+    setSavingProfile(true);
+    try {
+      const res = await apiRequest<{ ok: boolean; owner: any }>('/api/v1/super/owners/me', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          full_name: profileForm.full_name.trim(),
+          email: profileForm.email.trim().toLowerCase(),
+          phone: profileForm.phone.trim() || null
+        })
+      });
+      setOwner(res.owner);
+      setToast('Platform Owner Name, Email & Phone updated cleanly!');
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setSavingProfile(false);
+    }
+  };
 
   const changePassword = async () => {
     setErr(null);
@@ -67,7 +109,7 @@ export default function SuperOwnerScreen() {
   return (
     <AppShell
       title="Platform Owner (Single SUPER_ADMIN)"
-      subtitle="Only one SUPER_ADMIN account exists on this platform — manage your password securely here"
+      subtitle="Manage your Platform Owner Email, Phone Number, Name & Password"
     >
       {err ? <Banner message={err} tone="error" /> : null}
       {loading ? (
@@ -81,22 +123,50 @@ export default function SuperOwnerScreen() {
 
           <View style={styles.columns}>
             {owner ? (
-              <Card style={{ flex: 1, minWidth: 240 }}>
+              <Card style={{ flex: 1, minWidth: 260 }}>
                 <Text style={{ fontSize: 11, fontWeight: '800', color: '#0D9488', letterSpacing: 1, marginBottom: 6 }}>
                   ACTIVE OWNER ACCOUNT
                 </Text>
                 <Text style={{ fontSize: 22, fontWeight: '900', color: theme.primary }}>{owner.full_name}</Text>
                 <Text style={{ color: theme.mutedText, fontSize: 14, marginTop: 4 }}>{owner.email}</Text>
-                <Text style={{ color: theme.mutedText, fontSize: 12, marginTop: 8 }}>
+                <Text style={{ color: theme.mutedText, fontSize: 13, marginTop: 2 }}>
+                  Phone: {owner.phone || 'Not set'}
+                </Text>
+                <Text style={{ color: theme.mutedText, fontSize: 12, marginTop: 6, marginBottom: 12 }}>
                   Last login: {owner.last_login_at ? new Date(owner.last_login_at).toLocaleString() : 'Never'}
                 </Text>
-                <View style={{ marginTop: 12 }}>
+                <View style={{ marginBottom: 14 }}>
                   <Badge label="SINGLE SUPER_ADMIN" color={theme.accent} />
+                </View>
+
+                <View style={{ paddingTop: 12, borderTopWidth: 1, borderColor: '#E2E8F0', gap: 4 }}>
+                  <Text style={{ fontSize: 15, fontWeight: '900', color: theme.text, marginBottom: 4 }}>
+                    Edit Email, Phone &amp; Name
+                  </Text>
+                  <FormField
+                    label="Full Name"
+                    required
+                    value={profileForm.full_name}
+                    onChangeText={(v) => setProfileForm((c) => ({ ...c, full_name: v }))}
+                  />
+                  <FormField
+                    label="Platform Owner Email"
+                    required
+                    autoCapitalize="none"
+                    value={profileForm.email}
+                    onChangeText={(v) => setProfileForm((c) => ({ ...c, email: v }))}
+                  />
+                  <PhoneField
+                    label="Owner Mobile Number (10 digits)"
+                    value={profileForm.phone}
+                    onChangeDigits={(d) => setProfileForm((c) => ({ ...c, phone: d }))}
+                  />
+                  <Button label="Save Owner Profile" variant="primary" loading={savingProfile} onPress={saveProfile} />
                 </View>
               </Card>
             ) : null}
 
-            <Card style={{ flex: 1.2, minWidth: 240 }}>
+            <Card style={{ flex: 1.1, minWidth: 260 }}>
               <Text style={{ fontSize: 18, fontWeight: '900', color: theme.text, marginBottom: 4 }}>
                 Change My Password
               </Text>

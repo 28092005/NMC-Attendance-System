@@ -265,23 +265,66 @@ export const PRODUCT_SKU_OPTIONS: Array<{
   {
     key: 'ATTENDANCE_ONLY',
     label: 'Attendance Only',
-    description: 'Schools & PU Colleges: gate entry/exit QR scans, classroom roll confirmation, gate passes & parent alerts. Hostel/Mess stays off.',
-    coreProfile: 'Academic Campus (Gate Scan + Class Roll + Passes)',
-    lockedModules: ['dashboard', 'timings_rules', 'institutions', 'branding', 'roles', 'users', 'payment_settings', 'scanner', 'attendance', 'passes', 'reports']
+    description:
+      'Schools & PU Colleges: Gate QR entry/exit scans, student admissions, classroom roll calls, gate passes, leaves, custom fields & notices (Hostel/Mess & m-Wallet stay off).',
+    coreProfile: 'Academic Campus (Gate Scans + Admissions + Class Roll + Gate Passes + Reports)',
+    lockedModules: [
+      'dashboard',
+      'timings_rules',
+      'institutions',
+      'branding',
+      'roles',
+      'users',
+      'payment_settings',
+      'scanner',
+      'attendance',
+      'passes',
+      'reports'
+    ]
   },
   {
     key: 'HOSTEL_MESS_ONLY',
-    label: 'Hostel & Mess Only',
-    description: 'Residential wings, dining halls & canteens: curfew check-in/out, meal QR scans, wallet & warden dashboards.',
-    coreProfile: 'Residential & Dining (Hostel Curfew + Mess & Canteen)',
-    lockedModules: ['dashboard', 'institutions', 'branding', 'roles', 'users', 'payment_settings', 'scanner', 'mess_canteen', 'reports']
+    label: 'Hostel, Mess & m-Wallet Only',
+    description:
+      'Residential hostels, PGs, dining halls & canteens: Curfew check-in/out, meal plans, Student ID QR + PIN m-Wallet POS, parent gateway top-ups & vendor settlements.',
+    coreProfile: 'Residential & Dining (Hostel Curfew + Meal Plans + m-Wallet POS + Parent Top-Ups)',
+    lockedModules: [
+      'dashboard',
+      'institutions',
+      'branding',
+      'roles',
+      'users',
+      'payment_settings',
+      'scanner',
+      'mess_canteen',
+      'reports'
+    ]
   },
   {
     key: 'FULL_CAMPUS',
-    label: 'Full Campus Suite (Attendance + Hostel & Mess)',
-    description: 'Complete school, PU college, hostel, canteen & mess operations on one unified platform.',
-    coreProfile: 'Full Campus (Attendance + Hostel + Mess + Canteen)',
-    lockedModules: ['dashboard', 'timings_rules', 'institutions', 'branding', 'roles', 'users', 'payment_settings', 'scanner', 'attendance', 'passes', 'mess_canteen', 'reports']
+    label: 'Full Campus Suite (Attendance + Hostel/Mess/Wallet + Bus & Transport GPS)',
+    description:
+      'Complete campus suite: Gate & Classroom Attendance, Student Admissions, ID Card Designer, Gate Passes, m-Wallet POS, Bus & Transport Live GPS & Boarding Scans, Dynamic Role Builder, Approval Routing, Plans & Audit Logs.',
+    coreProfile: 'Full Campus (Attendance + Admissions + Hostel/Mess/m-Wallet + Bus & Transport GPS + Reports)',
+    lockedModules: [
+      'dashboard',
+      'timings_rules',
+      'institutions',
+      'branding',
+      'roles',
+      'users',
+      'payment_settings',
+      'scanner',
+      'attendance',
+      'passes',
+      'mess_canteen',
+      'transport',
+      'reports',
+      'routing',
+      'custom_fields',
+      'plans',
+      'audit'
+    ]
   }
 ];
 

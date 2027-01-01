@@ -3,7 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions
 import { apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
-import { Badge, Banner, Button, Card, FormField, LoadingView, Toast, ToggleRow } from '@/components/ui';
+import { Badge, Banner, Button, Card, FormField, LoadingView, TimePickerField, Toast, ToggleRow } from '@/components/ui';
 import { useAuth } from '@/state/AuthContext';
 import { useTheme } from '@/theme/ThemeContext';
 
@@ -80,6 +80,7 @@ export default function EventCalendarScreen() {
   const [eventDate, setEventDate] = useState('');
   const [eventName, setEventName] = useState('');
   const [eventType, setEventType] = useState<string>('PUBLIC');
+  const [halfDayEndTime, setHalfDayEndTime] = useState<string>('12:30');
   const [disableScan, setDisableScan] = useState(true);
   const [disableAlerts, setDisableAlerts] = useState(true);
   const [isEditingExisting, setIsEditingExisting] = useState(false);
@@ -146,6 +147,7 @@ export default function EventCalendarScreen() {
     setEventDate('');
     setEventName('');
     setEventType('PUBLIC');
+    setHalfDayEndTime('12:30');
     setDisableScan(true);
     setDisableAlerts(true);
     setIsEditingExisting(false);
@@ -184,6 +186,7 @@ export default function EventCalendarScreen() {
     setEventDate(iso);
     setEventName(ev.name || '');
     setEventType(String(ev.holiday_type || 'INSTITUTION').toUpperCase());
+    setHalfDayEndTime(ev.half_day_end_time ? String(ev.half_day_end_time).slice(0, 5) : '12:30');
     setDisableScan(Boolean(ev.disable_scanning));
     setDisableAlerts(Boolean(ev.disable_parent_notifications));
     setIsEditingExisting(true);
@@ -229,6 +232,7 @@ export default function EventCalendarScreen() {
           holiday_date: savedDate,
           name: eventName.trim(),
           holiday_type: eventType,
+          half_day_end_time: eventType === 'HALF_DAY' ? halfDayEndTime : null,
           disable_scanning: disableScan,
           disable_parent_notifications: disableAlerts
         })
@@ -427,6 +431,16 @@ export default function EventCalendarScreen() {
                   </View>
                   <Button label="Add Type" variant="accent" onPress={handleAddCustomType} />
                 </View>
+              </View>
+            ) : null}
+
+            {eventType === 'HALF_DAY' ? (
+              <View style={{ marginBottom: 12, maxWidth: 260 }}>
+                <TimePickerField
+                  label="Half-Day Dismissal / Exit Time"
+                  value={halfDayEndTime}
+                  onChange={setHalfDayEndTime}
+                />
               </View>
             ) : null}
 

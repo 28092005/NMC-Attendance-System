@@ -11,7 +11,7 @@ import {
 import { env } from '../../config/env.js';
 import { withDbContext } from '../../db/pool.js';
 import { authenticate, requirePermission } from '../../plugins/auth.js';
-import { isSmtpConfigured, notificationProvider } from '../../providers/notifications.js';
+import { isSmtpConfigured, notificationProvider, sendWithTenantOrPlatformSmtp } from '../../providers/notifications.js';
 import { writeAuditLog } from '../../utils/audit.js';
 import {
   generateOpaqueToken,
@@ -20,7 +20,7 @@ import {
   signAccessToken,
   verifySecret
 } from '../../utils/crypto.js';
-import { generateSixDigitOtp, validatePasswordStrength } from '../../utils/passwordPolicy.js';
+import { generateSixDigitOtp, generateTemporaryPassword, validatePasswordStrength } from '../../utils/passwordPolicy.js';
 
 export function registerAuthRoutes(app: FastifyInstance): void {
   // Unified Login (works for Platform Owners AND Tenant Users from ONE screen on Phone + Web)
@@ -1085,7 +1085,29 @@ export function registerAuthRoutes(app: FastifyInstance): void {
       const body = adminResetPasswordSchema.parse(req.body);
       const u = req.authUser!;
 
-      const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const out = await withDbContext({ isSuperAdmin: true, userId: u.id }, async (client) => {
+        const tRes = await client.query<{ auth_delivery_mode: string; status: string }>(
+          'SELECT auth_delivery_mode, status FROM tenants WHERE id = $1 LIMIT 1',
+          [u.tenantId]
+        );
+        const deliveryRaw = String(tRes.rows[0]?.auth_delivery_mode || 'INHERIT_PLATFORM');
+        const chRes = await client.query<{ channel: string }>(
+          `SELECT channel FROM platform_notification_channels WHERE enabled = TRUE`
+        );
+        const enabledSet = new Set(chRes.rows.map((r) => String(r.channel).toUpperCase()));
+        let resolvedMode = deliveryRaw;
+        if (deliveryRaw === 'INHERIT_PLATFORM') {
+          resolvedMode = (enabledSet.has('SMTP') || isSmtpConfigured()) ? 'SMTP' : 'ADMIN_ASSISTED';
+        }
+
+        if (body.mode === 'SET_TEMP_PASSWORD' && resolvedMode !== 'ADMIN_ASSISTED') {
+          return {
+            code: 403 as const,
+            error: 'RESET_MODE_RESTRICTED',
+            message: `This organization is configured for ${resolvedMode} password reset. Admin manual temporary password reset is allowed only when onboarding/org setting uses Admin Assisted mode — use Email/SMTP Reset Link instead.`
+          };
+        }
+
         const targetRes = await client.query<{ id: string; username: string; email: string | null; phone: string | null }>(
           'SELECT id, username, email, phone FROM users WHERE id = $1 AND tenant_id = $2',
           [id, u.tenantId]
@@ -1094,12 +1116,10 @@ export function registerAuthRoutes(app: FastifyInstance): void {
         const target = targetRes.rows[0];
 
         if (body.mode === 'SET_TEMP_PASSWORD') {
-          if (!body.temporaryPassword) {
-            throw Object.assign(new Error('temporaryPassword is required'), { statusCode: 400 });
-          }
-          const newHash = await hashSecret(body.temporaryPassword);
+          const plainTemp = body.temporaryPassword?.trim() || generateTemporaryPassword(12);
+          const newHash = await hashSecret(plainTemp);
           await client.query(
-            'UPDATE users SET password_hash = $1, must_change_password = TRUE, failed_login_attempts = 0, locked_until = NULL WHERE id = $2',
+            `UPDATE users SET password_hash = $1, must_change_password = TRUE, temp_password_expires_at = now() + interval '72 hours', failed_login_attempts = 0, locked_until = NULL WHERE id = $2`,
             [newHash, target.id]
           );
           await client.query('UPDATE refresh_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [
@@ -1116,7 +1136,13 @@ export function registerAuthRoutes(app: FastifyInstance): void {
             newValue: { sendVia: body.sendVia, mustChangePassword: true },
             ipAddress: req.ip
           });
-          return { mode: 'SET_TEMP_PASSWORD', username: target.username, mustChangePassword: true };
+          return {
+            code: 200 as const,
+            mode: 'SET_TEMP_PASSWORD',
+            username: target.username,
+            temporaryPassword: plainTemp,
+            mustChangePassword: true
+          };
         }
 
         const rawToken = generateOpaqueToken(24);
@@ -1125,12 +1151,25 @@ export function registerAuthRoutes(app: FastifyInstance): void {
            VALUES ($1, $2, $3, 'ADMIN', $4, $5, now() + interval '24 hours')`,
           [u.tenantId, target.id, sha256Hex(rawToken), u.id, body.sendVia]
         );
-        await notificationProvider.send({
-          channel: body.sendVia === 'SMS' ? 'SMS' : 'EMAIL',
-          recipient: target.email ?? target.phone ?? target.username,
-          subject: 'Admin Reset Your Campus Password',
-          body: 'An administrator generated a one-time password reset token for your account.'
-        });
+        let emailSent = false;
+        if (body.sendVia === 'EMAIL' || resolvedMode === 'SMTP') {
+          if (target.email) {
+            const sentRes = await sendWithTenantOrPlatformSmtp(
+              u.tenantId,
+              target.email,
+              'Password Reset Token — Campus Portal',
+              `An administrator sent a one-time password reset token for ${target.username}.\nReset Token: ${rawToken}\nValid for 24 hours.`
+            );
+            emailSent = Boolean(sentRes?.delivered);
+          }
+        } else {
+          await notificationProvider.send({
+            channel: body.sendVia === 'SMS' ? 'SMS' : 'EMAIL',
+            recipient: target.email ?? target.phone ?? target.username,
+            subject: 'Admin Reset Your Campus Password',
+            body: `One-time reset token: ${rawToken}`
+          });
+        }
         await writeAuditLog(client, {
           tenantId: u.tenantId,
           actorType: 'USER',
@@ -1139,13 +1178,22 @@ export function registerAuthRoutes(app: FastifyInstance): void {
           action: 'ADMIN_GENERATED_RESET_TOKEN',
           entityType: 'users',
           entityId: target.id,
-          newValue: { sendVia: body.sendVia },
+          newValue: { sendVia: body.sendVia, emailSent },
           ipAddress: req.ip
         });
-        return { mode: 'GENERATE_TOKEN', username: target.username, resetToken: rawToken, expiresInHours: 24 };
+        return {
+          code: 200 as const,
+          mode: 'GENERATE_TOKEN',
+          username: target.username,
+          resetToken: rawToken,
+          emailSent,
+          message: emailSent ? `Password reset token emailed to ${target.email}` : `Reset token generated for ${target.username}`,
+          expiresInHours: 24
+        };
       });
 
       if (!out) return reply.code(404).send({ error: 'NOT_FOUND', message: 'User not found' });
+      if ('error' in out) return reply.code(out.code).send({ error: out.error, message: out.message });
       return reply.send(out);
     }
   );

@@ -73,10 +73,14 @@ export default function AdminPaymentAndEmailSettingsScreen() {
     Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.origin : API_BASE_URL.replace(/\/api.*$/, '');
   const fullWebhookUrl = webhookPath ? `${origin}${webhookPath}` : '';
 
-  const detectedMode =
-    String(gw.merchant_key_id || '').startsWith('rzp_live_') || String(gw.merchant_key_id || '').startsWith('CF_LIVE_')
-      ? 'LIVE'
-      : 'TEST';
+  const detectedMode: 'TEST' | 'LIVE' = String(gw.merchant_key_id || '').startsWith('rzp_live_') ||
+    String(gw.merchant_key_id || '').startsWith('CF_LIVE_')
+    ? 'LIVE'
+    : String(gw.merchant_key_id || '').startsWith('rzp_test_') || String(gw.merchant_key_id || '').startsWith('CF_TEST_')
+      ? 'TEST'
+      : gw.mode === 'LIVE'
+        ? 'LIVE'
+        : 'TEST';
 
   const load = async () => {
     setLoading(true);
@@ -140,6 +144,7 @@ export default function AdminPaymentAndEmailSettingsScreen() {
         body: JSON.stringify({
           provider: gw.provider,
           is_enabled: Boolean(gw.is_enabled),
+          mode: detectedMode,
           merchant_key_id: gw.merchant_key_id?.trim() || '',
           merchant_key_secret: merchantSecret.trim() || '',
           webhook_secret: webhookSecret.trim() || ''
@@ -319,16 +324,65 @@ export default function AdminPaymentAndEmailSettingsScreen() {
               onChange={(v) => setGw((cur: any) => ({ ...cur, is_enabled: v }))}
             />
 
+            <Text style={styles.fieldLbl}>Environment Mode</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+              {(['TEST', 'LIVE'] as const).map((m) => {
+                const active = detectedMode === m;
+                return (
+                  <Pressable
+                    key={m}
+                    onPress={() => setGw((cur: any) => ({ ...cur, mode: m }))}
+                    style={[
+                      styles.chip,
+                      active && {
+                        backgroundColor: m === 'LIVE' ? '#16A34A' : '#D97706',
+                        borderColor: m === 'LIVE' ? '#16A34A' : '#D97706'
+                      }
+                    ]}
+                  >
+                    <Text style={{ fontSize: 12.5, fontWeight: '800', color: active ? '#FFFFFF' : '#334155' }}>
+                      {m === 'LIVE' ? 'Live Production' : 'Test / Sandbox'}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {gw.verification_status === 'FAILED' && gw.last_error ? (
+              <Banner tone="error" message={`Verification Failed: ${gw.last_error}`} />
+            ) : null}
+            {String(gw.merchant_key_id || '').includes('@') ? (
+              <Banner
+                tone="warning"
+                message="It looks like your browser autofilled an email address into Merchant Key ID. Replace it with your Razorpay Key ID (rzp_live_... or rzp_test_...) or Cashfree App ID, then re-enter Key Secret and click Save & Verify."
+              />
+            ) : null}
+
             <View style={styles.grid}>
               <FormField
                 label="Merchant Key ID / App ID"
+                autoComplete="off"
+                autoCapitalize="none"
                 value={gw.merchant_key_id || ''}
-                onChangeText={(v) => setGw((cur: any) => ({ ...cur, merchant_key_id: v }))}
+                onChangeText={(v) => {
+                  const trimmed = v.trim();
+                  const nextMode = trimmed.startsWith('rzp_live_') || trimmed.startsWith('CF_LIVE_')
+                    ? 'LIVE'
+                    : trimmed.startsWith('rzp_test_') || trimmed.startsWith('CF_TEST_')
+                      ? 'TEST'
+                      : gw.mode;
+                  setGw((cur: any) => ({ ...cur, merchant_key_id: v, mode: nextMode }));
+                }}
                 placeholder={gw.provider === 'RAZORPAY' ? 'rzp_live_... or rzp_test_...' : 'CF_TEST_... or App ID'}
-                helper={`Auto-detected from prefix: ${detectedMode === 'LIVE' ? 'Live Production' : 'Test Mode'}`}
+                helper={
+                  String(gw.merchant_key_id || '').startsWith('rzp_live_') || String(gw.merchant_key_id || '').startsWith('CF_LIVE_')
+                    ? 'Auto-detected from key prefix: Live Production'
+                    : `Current mode: ${detectedMode === 'LIVE' ? 'Live Production' : 'Test Mode (switch above for Live Cashfree App IDs or enter rzp_live_...)'}`
+                }
               />
               <FormField
                 label={`Merchant Key Secret ${gw.merchant_key_secret_hint ? `(Saved: ${gw.merchant_key_secret_hint})` : '(AES-256 Encrypted)'}`}
+                autoComplete="new-password"
                 secureTextEntry
                 value={merchantSecret}
                 onChangeText={setMerchantSecret}
@@ -336,6 +390,7 @@ export default function AdminPaymentAndEmailSettingsScreen() {
               />
               <FormField
                 label={`Webhook Secret ${gw.webhook_secret_hint ? `(Saved: ${gw.webhook_secret_hint})` : '(For UPI / Closed-Browser Verification)'}`}
+                autoComplete="new-password"
                 secureTextEntry
                 value={webhookSecret}
                 onChangeText={setWebhookSecret}
@@ -351,6 +406,9 @@ export default function AdminPaymentAndEmailSettingsScreen() {
                   </Text>
                   <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#0F2747', marginTop: 2 }} selectable>
                     {fullWebhookUrl}
+                  </Text>
+                  <Text style={{ fontSize: 11, color: '#475569', marginTop: 3 }}>
+                    Receives signed POST webhooks automatically. For live Razorpay/Cashfree delivery, deploy or tunnel over public HTTPS (localhost is only reachable from this machine).
                   </Text>
                 </View>
                 <Button label="Copy Webhook URL" variant="outline" onPress={copyWebhook} />
@@ -387,12 +445,12 @@ export default function AdminPaymentAndEmailSettingsScreen() {
             {!smtp.use_platform_default ? (
               <>
                 <View style={styles.grid}>
-                  <FormField label="SMTP Host" value={smtp.host || ''} onChangeText={(v) => setSmtp((c: any) => ({ ...c, host: v }))} placeholder="smtp.gmail.com" />
+                  <FormField label="SMTP Host" autoComplete="off" autoCapitalize="none" value={smtp.host || ''} onChangeText={(v) => setSmtp((c: any) => ({ ...c, host: v }))} placeholder="smtp.gmail.com" />
                   <NumberField label="Port" allowDecimal={false} value={Number(smtp.port ?? 587)} onChange={(v) => setSmtp((c: any) => ({ ...c, port: v ?? 587 }))} />
-                  <FormField label="Username" value={smtp.username || ''} onChangeText={(v) => setSmtp((c: any) => ({ ...c, username: v }))} placeholder="noreply@school.edu" />
-                  <FormField label={`App Password / Secret ${smtp.secret_hint ? `(Saved: ${smtp.secret_hint})` : ''}`} secureTextEntry value={smtpSecret} onChangeText={setSmtpSecret} placeholder="Enter SMTP password" />
+                  <FormField label="Username" autoComplete="off" autoCapitalize="none" value={smtp.username || ''} onChangeText={(v) => setSmtp((c: any) => ({ ...c, username: v }))} placeholder="noreply@school.edu" />
+                  <FormField label={`App Password / Secret ${smtp.secret_hint ? `(Saved: ${smtp.secret_hint})` : ''}`} autoComplete="new-password" secureTextEntry value={smtpSecret} onChangeText={setSmtpSecret} placeholder="Enter SMTP password" />
                   <FormField label="From Name" value={smtp.from_name || ''} onChangeText={(v) => setSmtp((c: any) => ({ ...c, from_name: v }))} placeholder="KLE Campus Portal" />
-                  <FormField label="From Email" value={smtp.from_email || ''} onChangeText={(v) => setSmtp((c: any) => ({ ...c, from_email: v }))} placeholder="noreply@school.edu" />
+                  <FormField label="From Email" autoComplete="off" autoCapitalize="none" value={smtp.from_email || ''} onChangeText={(v) => setSmtp((c: any) => ({ ...c, from_email: v }))} placeholder="noreply@school.edu" />
                 </View>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
                   {ENCRYPTIONS.map((enc) => (

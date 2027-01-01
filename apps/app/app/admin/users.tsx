@@ -306,16 +306,34 @@ export default function UsersScreen() {
     }
   };
 
-  const generateReset = async (u: any) => {
+  const [resetTarget, setResetTarget] = useState<any | null>(null);
+  const [resetBusy, setResetBusy] = useState(false);
+
+  const generateReset = async (u: any, mode: 'GENERATE_TOKEN' | 'SET_TEMP_PASSWORD') => {
+    setResetBusy(true);
+    setErr(null);
     try {
       const res = await apiRequest<any>(`/api/v1/admin/users/${u.id}/reset-password`, {
         method: 'POST',
-        body: JSON.stringify({ mode: 'GENERATE_TOKEN', sendVia: 'MANUAL_DISPLAY' })
+        body: JSON.stringify({
+          mode,
+          sendVia: mode === 'GENERATE_TOKEN' ? 'EMAIL' : 'MANUAL_DISPLAY'
+        })
       });
-      setResetPreview({ username: res.username, token: res.resetToken });
-      setToast(`Reset token generated for ${res.username}`);
+      setResetTarget(null);
+      if (res.temporaryPassword) {
+        setResetPreview({ username: res.username, token: `TEMP PASS: ${res.temporaryPassword}` });
+        setToast(`Admin-Assisted Temp Password generated for @${res.username}`);
+      } else if (res.emailSent) {
+        setToast(res.message || `Password reset link emailed to ${u.email || res.username}`);
+      } else {
+        setResetPreview({ username: res.username, token: res.resetToken });
+        setToast(res.message || `Reset token generated for ${res.username}`);
+      }
     } catch (e: any) {
       setErr(e.message);
+    } finally {
+      setResetBusy(false);
     }
   };
 
@@ -521,7 +539,7 @@ export default function UsersScreen() {
                     </View>
                     <View style={{ width: 240, flexDirection: 'row', alignItems: 'center', flexWrap: 'nowrap', gap: 6 }}>
                       <Button label="Edit" variant="outline" onPress={() => openEditModal(u)} />
-                      <Button label="Reset PW" variant="outline" onPress={() => generateReset(u)} />
+                      <Button label="Reset PW" variant="outline" onPress={() => setResetTarget(u)} />
                       {!isSelf && !u.is_tenant_admin ? <Button label="Delete" variant="danger" onPress={() => deleteUser(u)} /> : null}
                     </View>
                   </View>
@@ -736,6 +754,34 @@ export default function UsersScreen() {
               <View style={{ flex: 1 }}>
                 <Button label="Cancel" variant="outline" size="lg" onPress={() => setModalOpen(false)} />
               </View>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
+      <Modal visible={Boolean(resetTarget)} transparent animationType="fade" onRequestClose={() => setResetTarget(null)}>
+        <Pressable style={styles.modalBackdrop} onPress={() => setResetTarget(null)}>
+          <Pressable style={[styles.modalCard, { maxWidth: 480, padding: 20, gap: 10 }]} onPress={() => {}}>
+            <Text style={{ fontSize: 17, fontWeight: '900', color: '#0F2747' }}>
+              Reset Password — {resetTarget?.full_name} (@{resetTarget?.username})
+            </Text>
+            <Text style={{ fontSize: 12.5, color: '#475569', lineHeight: 18 }}>
+              Choose how to issue the reset. Manual Temporary Password is only permitted when your organization&apos;s Recovery Delivery Mode is set to Admin Assisted (configured during onboarding / by Super Admin); otherwise the built-in ₹0 SMTP Email link is used.
+            </Text>
+            <View style={{ gap: 8, marginTop: 4 }}>
+              <Button
+                label="Send Password Reset Link via Email / Org SMTP"
+                variant="primary"
+                loading={resetBusy}
+                onPress={() => resetTarget && void generateReset(resetTarget, 'GENERATE_TOKEN')}
+              />
+              <Button
+                label="Issue Temp Password (Admin-Assisted Mode Only)"
+                variant="accent"
+                loading={resetBusy}
+                onPress={() => resetTarget && void generateReset(resetTarget, 'SET_TEMP_PASSWORD')}
+              />
+              <Button label="Cancel" variant="outline" onPress={() => setResetTarget(null)} />
             </View>
           </Pressable>
         </Pressable>

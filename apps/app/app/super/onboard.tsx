@@ -411,7 +411,15 @@ export default function SuperOnboardOrganizationPage() {
             reminder_daily_from_13: subConfig.reminder_daily_from_13
           },
           product_sku: subConfig.product_sku,
-          addon_packs: subConfig.addon_packs,
+          addon_packs: {
+            ...subConfig.addon_packs,
+            sms: selectedAddonCodes.includes('SMS'),
+            whatsapp: selectedAddonCodes.includes('WHATSAPP'),
+            gps_bus: selectedAddonCodes.includes('GPS_BUS') || selectedAddonCodes.includes('GPS'),
+            email_smtp: true,
+            parent_push: true,
+            offline_kiosk: true
+          },
           selected_addon_codes: selectedAddonCodes,
           enabled_modules: {
             web_app: subConfig.web_app,
@@ -488,7 +496,17 @@ export default function SuperOnboardOrganizationPage() {
                   <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#3730A3' }}>
                     FREE TRIAL · ONE-TIME FIRST-LOGIN ACCESS CODE (Asked ONLY once on first sign-in):
                   </Text>
-                  <Text style={{ fontSize: 18, fontWeight: '900', color: '#0F2747', letterSpacing: 1.5, marginTop: 2 }} selectable>
+                  <Text
+                    style={{
+                      fontSize: 18,
+                      fontWeight: '900',
+                      color: '#0F2747',
+                      letterSpacing: 1.5,
+                      marginTop: 2,
+                      fontFamily: Platform.OS === 'web' ? 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' : undefined
+                    }}
+                    selectable
+                  >
                     {createdResult.firstTimeAccessCode}
                   </Text>
                 </View>
@@ -499,8 +517,19 @@ export default function SuperOnboardOrganizationPage() {
                   {createdResult.addonsCount ? ` (incl. ${createdResult.addonsCount} add-on${createdResult.addonsCount === 1 ? '' : 's'})` : ''}
                 </Text>
               ) : null}
-              <Text style={styles.credLine}>Admin Login: {createdResult.adminEmail}</Text>
-              <Text style={[styles.credLine, { fontSize: 17, fontWeight: '900', color: '#0D9488' }]}>
+              <Text style={styles.credLine}>Admin Login: {String(createdResult.adminEmail || '').toLowerCase()}</Text>
+              <Text
+                style={[
+                  styles.credLine,
+                  {
+                    fontSize: 17,
+                    fontWeight: '900',
+                    color: '#0D9488',
+                    fontFamily: Platform.OS === 'web' ? 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' : undefined
+                  }
+                ]}
+                selectable
+              >
                 Temp Password: {createdResult.tempPassword}
               </Text>
               <Text style={{ fontSize: 12, color: '#64748B', marginTop: 4 }}>

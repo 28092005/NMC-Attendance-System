@@ -11,6 +11,7 @@ import {
   onboardTenantSchema,
   platformFieldRuleUpdateSchema,
   platformOwnerChangePasswordSchema,
+  platformOwnerUpdateProfileSchema,
   updateTenantDetailsSchema,
   updateTenantSubscriptionSchema
 } from '@campus/shared';
@@ -29,11 +30,42 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
   app.get('/api/v1/super/owners', { preHandler }, async () => {
     return withDbContext({ isSuperAdmin: true }, async (client) => {
       const res = await client.query(
-        `SELECT id, email, full_name, is_active, last_login_at, created_at
+        `SELECT id, email, phone, full_name, is_active, last_login_at, created_at
          FROM platform_users ORDER BY created_at ASC LIMIT 1`
       );
       return { items: res.rows };
     });
+  });
+
+  app.patch('/api/v1/super/owners/me', { preHandler }, async (req, reply) => {
+    const body = platformOwnerUpdateProfileSchema.parse(req.body ?? {});
+    const u = req.authUser!;
+    const updated = await withDbContext({ isSuperAdmin: true, userId: u.id }, async (client) => {
+      const oldRes = await client.query(`SELECT id, email, phone, full_name FROM platform_users WHERE id = $1 LIMIT 1`, [u.id]);
+      if (!oldRes.rowCount) return null;
+      const old = oldRes.rows[0];
+      const nextEmail = body.email ? body.email.trim().toLowerCase() : old.email;
+      const nextPhone = body.phone !== undefined ? (body.phone ? body.phone.trim() : null) : old.phone;
+      const nextName = body.full_name ? body.full_name.trim() : old.full_name;
+      const res = await client.query(
+        `UPDATE platform_users SET email = $1, phone = $2, full_name = $3 WHERE id = $4
+         RETURNING id, email, phone, full_name, is_active, last_login_at, created_at`,
+        [nextEmail, nextPhone, nextName, u.id]
+      );
+      await writeAuditLog(client, {
+        actorType: 'SUPER_ADMIN',
+        actorId: u.id,
+        actorLabel: nextEmail,
+        action: 'PLATFORM_OWNER_PROFILE_UPDATED',
+        entityType: 'platform_users',
+        entityId: u.id,
+        oldValue: old,
+        newValue: { email: nextEmail, phone: nextPhone, full_name: nextName }
+      });
+      return res.rows[0];
+    });
+    if (!updated) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Platform owner not found' });
+    return reply.send({ ok: true, owner: updated });
   });
 
   app.post('/api/v1/super/owners/me/change-password', { preHandler }, async (req, reply) => {
@@ -778,9 +810,9 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
          VALUES ($1,$2,$3,$4,$5,$6,'ADMIN',TRUE,$7,$8) RETURNING id, username, email, full_name`,
         [
           tenant.id,
-          body.admin_email || null,
+          body.admin_email ? body.admin_email.trim().toLowerCase() : null,
           body.primary_contact_phone || null,
-          body.admin_username,
+          body.admin_username.trim().toLowerCase(),
           adminPasswordHash,
           body.admin_full_name,
           body.require_first_login_pw_change ?? true,
@@ -1125,18 +1157,64 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
     return reply.send(out);
   });
 
+  // Permanently delete a demo / test organization & all its data (requires exact slug confirmation)
+  app.delete('/api/v1/super/tenants/:id', { preHandler }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = z.object({ confirm_slug: z.string().trim().min(1) }).parse(req.body ?? {});
+    const u = req.authUser!;
+
+    const out = await withDbContext({ isSuperAdmin: true, userId: u.id }, async (client) => {
+      const tRes = await client.query(`SELECT id, slug, display_name FROM tenants WHERE id = $1 LIMIT 1`, [id]);
+      if (!tRes.rowCount) return null;
+      const t = tRes.rows[0];
+      if (t.slug.toLowerCase() !== body.confirm_slug.toLowerCase()) {
+        return { error: 'SLUG_MISMATCH' as const, expected: t.slug };
+      }
+      await client.query(`SET LOCAL app.allow_tenant_purge = 'on'`);
+      await client.query(`DELETE FROM super_notifications WHERE tenant_id = $1`, [id]);
+      await client.query(`DELETE FROM payment_transactions WHERE tenant_id = $1`, [id]);
+      await client.query(`DELETE FROM invoices WHERE tenant_id = $1`, [id]);
+      await client.query(`DELETE FROM tenants WHERE id = $1`, [id]);
+      await writeAuditLog(client, {
+        actorType: 'SUPER_ADMIN',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: 'TENANT_DELETED_PERMANENTLY',
+        entityType: 'tenants',
+        entityId: id,
+        oldValue: t
+      });
+      return { deleted: true, id, slug: t.slug, display_name: t.display_name };
+    });
+
+    if (!out) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Organization not found' });
+    if ('error' in out) {
+      return reply.code(400).send({ error: 'CONFIRMATION_MISMATCH', message: `Type exact slug "${out.expected}" to permanently delete.` });
+    }
+    return reply.send({ ok: true, ...out });
+  });
+
   app.get('/api/v1/super/audit-logs', { preHandler }, async (req) => {
-    const { limit = '100', tenantId } = req.query as { limit?: string; tenantId?: string };
-    const maxRows = Math.min(Math.max(Number(limit) || 100, 1), 500);
+    const { limit = '150', tenantId, action } = req.query as { limit?: string; tenantId?: string; action?: string };
+    const maxRows = Math.min(Math.max(Number(limit) || 150, 1), 500);
     return withDbContext({ isSuperAdmin: true }, async (client) => {
       const params: unknown[] = [maxRows];
-      let where = '';
+      const conds: string[] = [];
       if (tenantId) {
         params.push(tenantId);
-        where = 'WHERE tenant_id = $2';
+        conds.push(`al.tenant_id = $${params.length}`);
       }
+      if (action?.trim()) {
+        params.push(`%${action.trim().toLowerCase()}%`);
+        conds.push(`(lower(al.action) LIKE $${params.length} OR lower(COALESCE(al.actor_label,'')) LIKE $${params.length} OR lower(COALESCE(al.ip_address,'')) LIKE $${params.length} OR lower(COALESCE(al.device_summary,'')) LIKE $${params.length})`);
+      }
+      const where = conds.length ? `WHERE ${conds.join(' AND ')}` : '';
       const res = await client.query(
-        `SELECT * FROM audit_logs ${where} ORDER BY created_at DESC LIMIT $1`,
+        `SELECT al.*, t.display_name AS tenant_name, t.slug AS tenant_slug
+         FROM audit_logs al
+         LEFT JOIN tenants t ON t.id = al.tenant_id
+         ${where}
+         ORDER BY al.created_at DESC LIMIT $1`,
         params
       );
       return { items: res.rows };

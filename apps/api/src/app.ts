@@ -25,10 +25,30 @@ import { registerSuperConsoleRoutes } from './modules/super-console/routes.js';
 import { registerWorkflowRoutes } from './modules/workflows/routes.js';
 import { registerWorkspaceRoutes } from './modules/workspaces/routes.js';
 import { registerWebSocketHub } from './ws/hub.js';
+import { writeAuditLog, parseDeviceSummary, runWithAuditContext } from './utils/audit.js';
 
 export async function buildApp() {
   const app = Fastify({
+    trustProxy: true,
+    ignoreTrailingSlash: true,
     logger: process.env.NODE_ENV !== 'test'
+  });
+
+  app.addHook('onRequest', (req, _reply, done) => {
+    const fwd = String(req.headers['x-forwarded-for'] ?? '').split(',')[0].trim();
+    const realIp = fwd || String(req.headers['cf-connecting-ip'] ?? '').trim() || req.ip;
+    const ua = String(req.headers['user-agent'] ?? '');
+    const devId = String(req.headers['x-device-id'] ?? '').trim() || null;
+    const plat = String(req.headers['x-client-platform'] ?? '').trim() || null;
+    runWithAuditContext(
+      {
+        ipAddress: realIp,
+        userAgent: ua || null,
+        deviceId: devId,
+        deviceSummary: parseDeviceSummary(ua, plat)
+      },
+      done
+    );
   });
 
   app.decorateRequest('authUser', null);

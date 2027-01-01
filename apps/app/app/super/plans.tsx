@@ -1,7 +1,6 @@
 import { useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { computeGatewayFeeBreakdown } from '@campus/shared';
 import { apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { SuperFlowGuide } from '@/components/SuperFlowGuide';
@@ -66,23 +65,20 @@ export default function SuperPlansScreen() {
   const [showAddonForm, setShowAddonForm] = useState(false);
   const [savingAddon, setSavingAddon] = useState(false);
 
-  // Payment Gateways Configuration state
-  const [gateways, setGateways] = useState<any[]>([]);
-  const [gwSecrets, setGwSecrets] = useState<Record<string, string>>({});
-  const [editingGwProvider, setEditingGwProvider] = useState<string | null>(null);
-  const [savingGw, setSavingGw] = useState<string | null>(null);
-
   // Dynamic Trial Settings & Promo Coupons state (DB-backed)
   const [trialDays, setTrialDays] = useState<number | null>(14);
   const [eligiblePlanIds, setEligiblePlanIds] = useState<string[]>([]);
   const [savingTrial, setSavingTrial] = useState(false);
   const [coupons, setCoupons] = useState<any[]>([]);
+  const [allTenants, setAllTenants] = useState<any[]>([]);
   const [showCouponForm, setShowCouponForm] = useState(false);
   const [cpnCode, setCpnCode] = useState('');
   const [cpnDesc, setCpnDesc] = useState('');
   const [cpnKind, setCpnKind] = useState<'DISCOUNT' | 'TRIAL_EXTENSION'>('DISCOUNT');
   const [cpnDiscountPercent, setCpnDiscountPercent] = useState<number | null>(10);
   const [cpnDiscountInr, setCpnDiscountInr] = useState<number | null>(0);
+  const [cpnDiscountEnabled, setCpnDiscountEnabled] = useState(true);
+  const [cpnTenantIds, setCpnTenantIds] = useState<string[]>([]);
   const [cpnDays, setCpnDays] = useState<number | null>(14);
   const [cpnMaxUses, setCpnMaxUses] = useState<number | null>(100);
   const [cpnPlanId, setCpnPlanId] = useState<string>('');
@@ -91,16 +87,16 @@ export default function SuperPlansScreen() {
   const load = async (keepSelectedId?: string | null) => {
     setLoading(true);
     try {
-      const [res, addonRes, trialRes, cpnRes, gwRes] = await Promise.all([
+      const [res, addonRes, trialRes, cpnRes, tenantsRes] = await Promise.all([
         apiRequest<{ items: any[] }>('/api/v1/super/plans'),
         apiRequest<{ items: any[] }>('/api/v1/super/addons').catch(() => ({ items: [] })),
         apiRequest<{ settings: any }>('/api/v1/super/trial-settings').catch(() => ({ settings: { default_trial_days: 14, post_trial_eligible_plan_ids: [] } })),
         apiRequest<{ items: any[] }>('/api/v1/super/coupons').catch(() => ({ items: [] })),
-        apiRequest<{ items: any[] }>('/api/v1/super/payment-gateways').catch(() => ({ items: [] }))
+        apiRequest<{ items: any[] }>('/api/v1/super/tenants').catch(() => ({ items: [] }))
       ]);
       setPlans(res.items);
       setAddons(addonRes.items ?? []);
-      setGateways(gwRes.items ?? []);
+      setAllTenants(tenantsRes.items ?? []);
       setTrialDays(Number(trialRes.settings?.default_trial_days ?? 14));
       setEligiblePlanIds(Array.isArray(trialRes.settings?.post_trial_eligible_plan_ids) ? trialRes.settings.post_trial_eligible_plan_ids : []);
       setCoupons(cpnRes.items ?? []);
@@ -162,36 +158,6 @@ export default function SuperPlansScreen() {
       setErr(e.message);
     } finally {
       setAnalyzingDoc(false);
-    }
-  };
-
-  const saveGateway = async (gw: any) => {
-    setSavingGw(gw.provider);
-    setErr(null);
-    try {
-      await apiRequest(`/api/v1/super/payment-gateways/${gw.provider}`, {
-        method: 'PUT',
-        body: JSON.stringify({
-          is_active: Boolean(gw.is_active),
-          mode: gw.mode,
-          public_key: gw.public_key ?? null,
-          ...(gwSecrets[gw.provider]?.trim() ? { secret_key: gwSecrets[gw.provider].trim() } : {}),
-          webhook_url: gw.webhook_url ?? null,
-          webhook_status: gw.webhook_status,
-          routing_note: gw.routing_note ?? '',
-          platform_fee_percent: Number(gw.platform_fee_percent ?? 0),
-          gateway_fee_percent: Number(gw.gateway_fee_percent ?? 0),
-          gateway_fixed_paise: Math.round(Number(gw.gateway_fixed_paise ?? 0)),
-          pass_fee_to_payer: gw.pass_fee_to_payer !== false
-        })
-      });
-      setGwSecrets((cur) => ({ ...cur, [gw.provider]: '' }));
-      setToast(`Saved ${gw.display_name} gateway settings (secrets encrypted/masked).`);
-      await load(selectedPlanId);
-    } catch (e: any) {
-      setErr(e.message);
-    } finally {
-      setSavingGw(null);
     }
   };
 
@@ -296,6 +262,11 @@ export default function SuperPlansScreen() {
     }
   };
 
+  const generateNumericCoupon = () => {
+    const digits = String(Math.floor(100000 + Math.random() * 900000));
+    setCpnCode(`DSC-${digits}`);
+  };
+
   const createCoupon = async () => {
     if (cpnCode.trim().length < 3 || (cpnKind === 'TRIAL_EXTENSION' && (!cpnDays || cpnDays < 1))) {
       setErr('Enter a promo code (min 3 chars) and valid discount or days.');
@@ -312,6 +283,8 @@ export default function SuperPlansScreen() {
           coupon_kind: cpnKind,
           discount_percent: cpnKind === 'DISCOUNT' ? Math.max(0, Math.min(100, Math.round(cpnDiscountPercent ?? 0))) : 0,
           discount_inr: cpnKind === 'DISCOUNT' ? Math.max(0, Number(cpnDiscountInr ?? 0)) : 0,
+          is_discount_enabled: cpnKind === 'DISCOUNT' ? cpnDiscountEnabled : false,
+          assigned_tenant_ids: cpnTenantIds,
           validity_days: Math.max(1, Math.round(cpnDays ?? 14)),
           max_redemptions: Math.round(cpnMaxUses ?? 100),
           plan_id: cpnPlanId || null,
@@ -322,6 +295,8 @@ export default function SuperPlansScreen() {
       setCpnDesc('');
       setCpnDiscountPercent(10);
       setCpnDiscountInr(0);
+      setCpnDiscountEnabled(true);
+      setCpnTenantIds([]);
       setCpnDays(14);
       setCpnMaxUses(100);
       setCpnPlanId('');
@@ -340,6 +315,18 @@ export default function SuperPlansScreen() {
       await apiRequest(`/api/v1/super/coupons/${c.id}`, {
         method: 'PATCH',
         body: JSON.stringify({ is_active: !c.is_active })
+      });
+      await load(selectedPlanId);
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  };
+
+  const toggleCouponDiscount = async (c: any) => {
+    try {
+      await apiRequest(`/api/v1/super/coupons/${c.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_discount_enabled: !(c.is_discount_enabled !== false) })
       });
       await load(selectedPlanId);
     } catch (e: any) {
@@ -828,84 +815,28 @@ export default function SuperPlansScreen() {
             ) : null}
           </Card>
 
-          {/* PAYMENT GATEWAY CONFIGURATION + FEE GROSS-UP RULES */}
-          <Card style={{ borderColor: '#4F46E5', borderWidth: 1.5 }}>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 8 }}>
-              <View style={{ flex: 1, minWidth: 220 }}>
-                <Text style={{ fontSize: 18, fontWeight: '900', color: theme.primary, marginBottom: 2 }}>
-                  Payment Gateway &amp; Convenience Fee Configuration
+          {/* PAYMENT GATEWAY SETTINGS REDIRECT CARD (SINGLE SOURCE OF TRUTH ON /super/payment-settings) */}
+          <Card style={{ borderColor: '#4F46E5', borderWidth: 1.5, backgroundColor: '#F8FAFF' }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 12 }}>
+              <View style={{ flex: 1, minWidth: 240 }}>
+                <Text style={{ fontSize: 17, fontWeight: '900', color: theme.primary, marginBottom: 4 }}>
+                  Payment Gateways &amp; Platform Fee Configuration
                 </Text>
-                <Text style={{ fontSize: 12.5, color: theme.mutedText }}>
-                  Configure Razorpay, Cashfree, Stripe, 0% UPI &amp; Bank Transfer. For Webhook secrets &amp; Tenant Fallback controls, open Dedicated Payment Settings.
+                <Text style={{ fontSize: 13, color: '#475569', lineHeight: 19 }}>
+                  Configure Razorpay, Cashfree, Stripe, 0% Fee UPI &amp; Bank Transfer, API keys, webhook secrets, fee gross-up percentages, and the Tenant Fallback Gateway from the dedicated Payment Settings page.
                 </Text>
               </View>
-              <Button label="Open Payment Settings →" variant="primary" onPress={() => router.push('/super/payment-settings' as any)} />
-            </View>
-            <View style={{ gap: 10 }}>
-              {gateways.map((gw) => {
-                const sample = computeGatewayFeeBreakdown(1_000_000, {
-                  platformFeePercent: Number(gw.platform_fee_percent ?? 0),
-                  gatewayFeePercent: Number(gw.gateway_fee_percent ?? 0),
-                  gatewayFixedPaise: Number(gw.gateway_fixed_paise ?? 0),
-                  passFeeToPayer: gw.pass_fee_to_payer !== false
-                });
-                const isExpanded = editingGwProvider === gw.provider;
-                return (
-                  <View key={gw.provider} style={{ padding: 12, borderRadius: 10, borderWidth: 1, borderColor: sample.isZeroFee ? '#16A34A' : gw.is_active ? '#4F46E5' : '#CBD5E1', backgroundColor: sample.isZeroFee && gw.is_active ? '#F0FDF4' : gw.is_active ? '#EEF2FF' : '#F8FAFC', gap: 6 }}>
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                        <Text style={{ fontSize: 14.5, fontWeight: '900', color: '#0F2747' }}>{gw.display_name}</Text>
-                        {sample.isZeroFee ? <Badge label="₹0 PLATFORM & GATEWAY FEE" color="#16A34A" /> : <Badge label={`${sample.totalFeePercent}% Fee`} color="#D97706" />}
-                        <Badge label={gw.mode} color={gw.mode === 'LIVE' ? '#16A34A' : '#D97706'} />
-                        <Badge label={`Webhook: ${gw.webhook_status}`} color="#475569" />
-                      </View>
-                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                        <Button label={isExpanded ? 'Hide Config' : 'Configure Keys & Fees'} variant="outline" onPress={() => setEditingGwProvider(isExpanded ? null : gw.provider)} />
-                        <Button label={gw.is_active ? 'Enabled' : 'Disabled'} variant={gw.is_active ? 'accent' : 'outline'} onPress={() => {
-                          const next = { ...gw, is_active: !gw.is_active };
-                          setGateways((cur) => cur.map((x) => x.provider === gw.provider ? next : x));
-                          void saveGateway(next);
-                        }} />
-                      </View>
-                    </View>
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: sample.isZeroFee ? '#166534' : '#334155' }}>
-                      Example ₹10,000 bill: Client pays ₹{formatNumber(Math.round(sample.grossPaise / 100))} (incl. ₹{formatNumber(Math.round(sample.feePaise / 100))} fee) → Platform receives exact ₹10,000 net.
-                    </Text>
-                    {isExpanded ? (
-                      <>
-                        <View style={styles.grid}>
-                          <FormField label="Public Key / Merchant ID" value={gw.public_key ?? ''} onChangeText={(v) => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, public_key: v } : x))} placeholder="rzp_test_..." />
-                          <FormField label={`Secret Key ${gw.secret_hint ? `(Saved: ${gw.secret_hint})` : '(Write-only)'}`} secureTextEntry value={gwSecrets[gw.provider] ?? ''} onChangeText={(v) => setGwSecrets((cur) => ({ ...cur, [gw.provider]: v }))} placeholder="Enter new key to rotate" />
-                          <NumberField label="Platform Fee (%)" value={Number(gw.platform_fee_percent ?? 0)} onChange={(v) => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, platform_fee_percent: v ?? 0 } : x))} />
-                          <NumberField label="Gateway Fee (%)" value={Number(gw.gateway_fee_percent ?? 0)} onChange={(v) => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, gateway_fee_percent: v ?? 0 } : x))} />
-                        </View>
-                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
-                          <Button label={`Mode: ${gw.mode} (Tap to Switch)`} variant="outline" onPress={() => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, mode: x.mode === 'LIVE' ? 'TEST' : 'LIVE' } : x))} />
-                        </View>
-                        <ToggleRow
-                          label="Auto-add fee on Client Pay Link (Org pays grossed-up total; platform settles 100% net bill)"
-                          value={gw.pass_fee_to_payer !== false}
-                          onChange={(v) => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, pass_fee_to_payer: v } : x))}
-                        />
-                        <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
-                          <Button label={`Save ${gw.provider}`} variant="primary" loading={savingGw === gw.provider} onPress={() => void saveGateway(gw)} />
-                          <Button label="Close" variant="outline" onPress={() => setEditingGwProvider(null)} />
-                        </View>
-                      </>
-                    ) : null}
-                  </View>
-                );
-              })}
+              <Button label="Go to Payment Settings →" variant="primary" onPress={() => router.push('/super/payment-settings' as any)} />
             </View>
           </Card>
 
-          {/* DYNAMIC FREE TRIAL & PROMO COUPON CODES */}
+          {/* DYNAMIC FREE TRIAL VALIDITY & ORG-LINKED PROMO / DISCOUNT COUPONS */}
           <Card>
             <Text style={{ fontSize: 18, fontWeight: '900', color: theme.primary, marginBottom: 4 }}>
-              Free Trial Duration &amp; Promo / Discount Coupon Codes
+              Free Trial Validity &amp; Org-Linked Discount Coupons
             </Text>
             <Text style={{ fontSize: 12.5, color: theme.mutedText, marginBottom: 12 }}>
-              Control default trial days, eligible post-trial plans, and Promo Coupons (Discount % / ₹ off at checkout OR Trial Extension days). Note: One-time Free Trial First-Login Access Codes are issued per organization in Organizations → Configure.
+              Set platform-wide trial validity days, eligible post-trial upgrade plans, and organization-linked Discount Coupons (optional checkout discounts controlled by Super Admin). One-time Free Trial First-Login Access Codes are issued per organization on Organizations → Configure.
             </Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: 12, marginBottom: 10 }}>
               <View style={{ width: 200 }}>
@@ -937,7 +868,7 @@ export default function SuperPlansScreen() {
                 <Button label={showCouponForm ? 'Cancel' : '+ Create Promo Coupon'} variant="accent" onPress={() => setShowCouponForm((v) => !v)} />
               </View>
               {showCouponForm ? (
-                <View style={{ padding: 12, borderRadius: 10, backgroundColor: '#F0FDFA', borderWidth: 1, borderColor: '#99F6E4', marginBottom: 10, gap: 8 }}>
+                <View style={{ padding: 12, borderRadius: 10, backgroundColor: '#F0FDFA', borderWidth: 1, borderColor: '#99F6E4', marginBottom: 10, gap: 10 }}>
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                     {(['DISCOUNT', 'TRIAL_EXTENSION'] as const).map((k) => (
                       <Button
@@ -948,8 +879,15 @@ export default function SuperPlansScreen() {
                       />
                     ))}
                   </View>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: 10 }}>
+                    <View style={{ flex: 1, minWidth: 200 }}>
+                      <FormField label="Coupon Number / Code" required value={cpnCode} onChangeText={(v) => setCpnCode(v.toUpperCase())} placeholder="e.g. DSC-482910 or SAVE20" />
+                    </View>
+                    <View style={{ marginBottom: 14 }}>
+                      <Button label="Generate Code" variant="outline" onPress={generateNumericCoupon} />
+                    </View>
+                  </View>
                   <View style={styles.grid}>
-                    <FormField label="Coupon Code" required value={cpnCode} onChangeText={(v) => setCpnCode(v.toUpperCase())} placeholder="e.g. SAVE20 or LAUNCH30" />
                     <FormField label="Description" value={cpnDesc} onChangeText={setCpnDesc} placeholder="e.g. 20% off Annual upgrade" />
                     {cpnKind === 'DISCOUNT' ? (
                       <>
@@ -961,12 +899,49 @@ export default function SuperPlansScreen() {
                     )}
                     <NumberField label="Max Uses" allowDecimal={false} value={cpnMaxUses} onChange={setCpnMaxUses} />
                   </View>
+                  {cpnKind === 'DISCOUNT' ? (
+                    <ToggleRow
+                      label="Enable Discount Redemption at Checkout"
+                      description="Turn OFF to temporarily pause discount application while keeping the coupon record."
+                      value={cpnDiscountEnabled}
+                      onChange={setCpnDiscountEnabled}
+                    />
+                  ) : null}
+                  <View style={{ gap: 6 }}>
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: '#0F2747' }}>
+                      Link Coupon to Specific Organizations (Leave empty to allow ALL organizations):
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                      <Pressable
+                        onPress={() => setCpnTenantIds([])}
+                        style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, borderWidth: 1, borderColor: cpnTenantIds.length === 0 ? '#0F2747' : '#CBD5E1', backgroundColor: cpnTenantIds.length === 0 ? '#0F2747' : '#FFFFFF' }}
+                      >
+                        <Text style={{ fontSize: 11.5, fontWeight: '700', color: cpnTenantIds.length === 0 ? '#FFFFFF' : '#334155' }}>All Organizations</Text>
+                      </Pressable>
+                      {allTenants.map((t) => {
+                        const on = cpnTenantIds.includes(t.id);
+                        return (
+                          <Pressable
+                            key={`cpn-org-${t.id}`}
+                            onPress={() => setCpnTenantIds((cur) => (on ? cur.filter((x) => x !== t.id) : [...cur, t.id]))}
+                            style={{ paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, borderWidth: 1, borderColor: on ? '#0D9488' : '#CBD5E1', backgroundColor: on ? '#CCFBF1' : '#FFFFFF' }}
+                          >
+                            <Text style={{ fontSize: 11.5, fontWeight: '700', color: on ? '#0F766E' : '#334155' }}>
+                              {on ? '✓ ' : ''}{t.display_name} ({t.slug})
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  </View>
                   <Button label="Create Coupon" variant="accent" loading={savingCpn} onPress={() => void createCoupon()} />
                 </View>
               ) : null}
               <View style={{ gap: 8, marginTop: 12 }}>
                 {coupons.map((c) => {
                   const isDisc = c.coupon_kind === 'DISCOUNT' || Number(c.discount_percent) > 0 || Number(c.discount_paise) > 0;
+                  const discEnabled = c.is_discount_enabled !== false;
+                  const linkedCount = Array.isArray(c.assigned_tenant_ids) ? c.assigned_tenant_ids.length : 0;
                   const benefitTxt = isDisc
                     ? Number(c.discount_percent) > 0
                       ? `${c.discount_percent}% OFF`
@@ -979,9 +954,16 @@ export default function SuperPlansScreen() {
                         {c.code} · {benefitTxt}
                       </Text>
                       <Text style={{ fontSize: 12, color: '#64748B' }}>
-                        {c.description || (isDisc ? 'Checkout discount coupon' : 'Trial extension coupon')} · Used {c.redeemed_count}/{c.max_redemptions}
+                        {c.description || (isDisc ? 'Checkout discount coupon' : 'Trial extension coupon')} · Used {c.redeemed_count}/{c.max_redemptions} · {linkedCount > 0 ? `Linked to ${plural(linkedCount, 'org')}` : 'All orgs'}
                       </Text>
                     </View>
+                    {isDisc ? (
+                      <Button
+                        label={discEnabled ? 'Discount: ON' : 'Discount: OFF'}
+                        variant={discEnabled ? 'accent' : 'outline'}
+                        onPress={() => void toggleCouponDiscount(c)}
+                      />
+                    ) : null}
                     <Badge label={c.is_active ? 'ACTIVE' : 'PAUSED'} color={c.is_active ? '#16A34A' : '#64748B'} />
                     <Button label={c.is_active ? 'Pause' : 'Resume'} variant="outline" onPress={() => void toggleCoupon(c)} />
                     <Button label="Delete" variant="danger" onPress={() => void deleteCoupon(c)} />

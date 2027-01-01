@@ -200,6 +200,13 @@ export function registerBillingRoutes(app: FastifyInstance): void {
             return { error: 'COUPON_INVALID' as const, message: 'Promo coupon redemption limit reached.' };
           }
           if (c.coupon_kind === 'DISCOUNT' || Number(c.discount_percent) > 0 || Number(c.discount_paise) > 0) {
+            if (c.is_discount_enabled === false) {
+              return { error: 'COUPON_DISABLED' as const, message: 'Discount redemption for this coupon is currently paused by Super Admin.' };
+            }
+            const assigned: string[] = Array.isArray(c.assigned_tenant_ids) ? c.assigned_tenant_ids : [];
+            if (assigned.length > 0 && !assigned.includes(u.tenantId!)) {
+              return { error: 'COUPON_NOT_ASSIGNED' as const, message: 'This coupon code is not linked to your organization.' };
+            }
             if (Number(c.discount_percent) > 0) {
               discountPaise = Math.round((subtotalPaise * Number(c.discount_percent)) / 100);
             } else {
@@ -337,6 +344,17 @@ export function registerBillingRoutes(app: FastifyInstance): void {
       return reply.code(201).send(result);
     }
   );
+
+  // Informational GET handler (opening webhook URL in a browser won't throw 404)
+  app.get('/api/v1/billing/webhooks/:provider', async (req) => {
+    const { provider } = req.params as { provider: string };
+    return {
+      ok: true,
+      provider: String(provider).toUpperCase(),
+      method: 'POST required for signed gateway callbacks',
+      status: 'Webhook listener active & ready'
+    };
+  });
 
   // Webhook endpoint (idempotent, HMAC signature verified)
   app.post('/api/v1/billing/webhooks/:provider', async (req, reply) => {
@@ -614,6 +632,13 @@ export function registerBillingRoutes(app: FastifyInstance): void {
         ]
       );
 
+      const prevSubRes = await client.query(
+        `SELECT s.plan_id, p.name AS plan_name, p.price_paise
+         FROM subscriptions s JOIN plans p ON p.id = s.plan_id
+         WHERE s.tenant_id = $1 AND s.id IS DISTINCT FROM $2
+         ORDER BY s.created_at DESC LIMIT 1`,
+        [inv.tenant_id, inv.subscription_id ?? null]
+      );
       if (inv.subscription_id) {
         await client.query(
           `UPDATE subscriptions SET status='SUPERSEDED' WHERE tenant_id=$1 AND id <> $2 AND status IN ('ACTIVE','TRIAL','GRACE','EXPIRED','PENDING')`,
@@ -624,6 +649,35 @@ export function registerBillingRoutes(app: FastifyInstance): void {
 
       // Apply purchased add-ons + coupon usage from checkout_metadata
       const meta = (inv.checkout_metadata && typeof inv.checkout_metadata === 'object' ? inv.checkout_metadata : {}) as any;
+      if (meta.plan_id && meta.action_type !== 'ADDONS') {
+        const oldPlan = prevSubRes.rows[0] ?? null;
+        const newPlanRes = await client.query(`SELECT id, name, price_paise FROM plans WHERE id=$1 LIMIT 1`, [meta.plan_id]);
+        const newPlan = newPlanRes.rows[0] ?? null;
+        if (newPlan) {
+          const oldPaise = Number(oldPlan?.price_paise ?? 0);
+          const newPaise = Number(newPlan.price_paise ?? 0);
+          const changeType =
+            oldPlan && oldPlan.plan_id === newPlan.id
+              ? 'renewal'
+              : newPaise >= oldPaise
+                ? 'upgrade'
+                : 'downgrade';
+          await client.query(
+            `INSERT INTO plan_change_events (tenant_id, tenant_name, from_plan_id, from_plan_name, to_plan_id, to_plan_name, change_type, mrr_delta_paise)
+             VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+            [
+              inv.tenant_id,
+              inv.org_name,
+              oldPlan?.plan_id ?? null,
+              oldPlan?.plan_name ?? null,
+              newPlan.id,
+              newPlan.name,
+              changeType,
+              newPaise - oldPaise
+            ]
+          );
+        }
+      }
       if (Array.isArray(meta.selected_addon_codes) && meta.selected_addon_codes.length > 0) {
         const curT = await client.query('SELECT addon_packs, selected_addons FROM tenants WHERE id=$1', [inv.tenant_id]);
         const oldPacks = curT.rows[0]?.addon_packs ?? {};

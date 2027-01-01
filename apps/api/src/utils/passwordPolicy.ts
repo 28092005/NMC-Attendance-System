@@ -9,14 +9,18 @@ export function validatePasswordStrength(
   return { ok: res.ok, message: res.message };
 }
 
+/**
+ * Generates temporary passwords without visually ambiguous glyphs (no I/l/1/O/0)
+ * so recipients reading credentials in email/screen never misread characters.
+ */
 export function generateTemporaryPassword(length = 12): string {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789!@#$%';
+  const chars = 'ABCDEFGHJKMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789@#%';
   const bytes = crypto.randomBytes(length);
   let out = '';
   for (let i = 0; i < length; i++) {
     out += chars[bytes[i] % chars.length];
   }
-  return `Tmp@${out.slice(0, Math.max(8, length - 4))}${bytes[0] % 10}a`;
+  return `Pwd@${out.slice(0, Math.max(7, length - 5))}${(bytes[0] % 8) + 2}k`;
 }
 
 export function generateSixDigitOtp(): string {

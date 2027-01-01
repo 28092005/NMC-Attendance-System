@@ -11,35 +11,36 @@ interface NavItemDef {
   href: string;
   icon?: string;
   screenKeys?: string[];
+  moduleKey?: string;
 }
 
 const buildTenantNav = (slug: string | null): NavItemDef[] => {
   const base = slug ? `/${slug}` : '/admin';
   return [
-    { label: 'Dashboard', href: `${base}/dashboard`, icon: '🏠', screenKeys: ['admin.dashboard'] },
-    { label: 'Principal Home', href: `${base}/principal`, icon: '🎓', screenKeys: ['principal.home'] },
-    { label: 'Teacher & Roll', href: `${base}/teacher`, icon: '👩‍🏫', screenKeys: ['teacher.home', 'attendance.roll'] },
-    { label: 'Student Admissions', href: `${base}/admissions`, icon: '🎓', screenKeys: ['admin.admissions', 'admin.users'] },
-    { label: 'Gate Passes', href: `${base}/passes`, icon: '🎫', screenKeys: ['passes.manage'] },
-    { label: 'Leave & Subs', href: `${base}/leave`, icon: '🗓', screenKeys: ['leave.manage'] },
-    { label: 'm-Wallet & Mess', href: `${base}/wallet`, icon: '🍽', screenKeys: ['wallet.manage'] },
-    { label: 'Bus & Transport', href: `${base}/transport`, icon: '🚌', screenKeys: ['transport.home'] },
-    { label: 'Reports & Notices', href: `${base}/reports`, icon: '📊', screenKeys: ['reports.hub'] },
+    { label: 'Dashboard', href: `${base}/dashboard`, icon: '🏠', screenKeys: ['admin.dashboard'], moduleKey: 'dashboard' },
+    { label: 'Principal Home', href: `${base}/principal`, icon: '🎓', screenKeys: ['principal.home'], moduleKey: 'attendance' },
+    { label: 'Teacher & Roll', href: `${base}/teacher`, icon: '👩‍🏫', screenKeys: ['teacher.home', 'attendance.roll'], moduleKey: 'attendance' },
+    { label: 'Student Admissions', href: `${base}/admissions`, icon: '🎓', screenKeys: ['admin.admissions', 'admin.users'], moduleKey: 'attendance' },
+    { label: 'Gate Passes', href: `${base}/passes`, icon: '🎫', screenKeys: ['passes.manage'], moduleKey: 'passes' },
+    { label: 'Leave & Subs', href: `${base}/leave`, icon: '🗓', screenKeys: ['leave.manage'], moduleKey: 'passes' },
+    { label: 'm-Wallet & Mess', href: `${base}/wallet`, icon: '🍽', screenKeys: ['wallet.manage'], moduleKey: 'mess_canteen' },
+    { label: 'Bus & Transport', href: `${base}/transport`, icon: '🚌', screenKeys: ['transport.home'], moduleKey: 'transport' },
+    { label: 'Reports & Notices', href: `${base}/reports`, icon: '📊', screenKeys: ['reports.hub'], moduleKey: 'reports' },
     { label: 'Inbox / Alerts', href: `${base}/notifications`, icon: '🔔' }, // Visible to ALL authenticated roles
     { label: 'Parent / Student', href: `${base}/parent`, icon: '👨‍👩‍👧', screenKeys: ['parent.home'] },
-    { label: 'QR Scanner', href: `${base}/scanner`, icon: '📷', screenKeys: ['scanner.main'] },
-    { label: 'ID Cards & QR', href: `${base}/id-cards`, icon: '🪪', screenKeys: ['cards.designer'] },
-    { label: 'Timings & Rules', href: `${base}/settings/timings-rules`, icon: '⏰', screenKeys: ['admin.settings.timings_rules'] },
-    { label: 'Payment & Email Setup', href: `${base}/payment-settings`, icon: '🏦', screenKeys: ['admin.settings.timings_rules'] },
-    { label: 'Event Calendar', href: `${base}/event-calendar`, icon: '📅', screenKeys: ['admin.settings.timings_rules'] },
-    { label: 'Institutions / Units', href: `${base}/institutions`, icon: '🏫', screenKeys: ['admin.institutions'] },
-    { label: 'Branding & Preview', href: `${base}/branding`, icon: '🎨', screenKeys: ['admin.branding'] },
-    { label: 'Role Builder', href: `${base}/roles`, icon: '🛡', screenKeys: ['admin.roles'] },
-    { label: 'Users & Resets', href: `${base}/users`, icon: '👥', screenKeys: ['admin.users'] },
-    { label: 'Approval & Alerts', href: `${base}/routing`, icon: '🔔', screenKeys: ['admin.routing'] },
-    { label: 'Custom Fields & DPDP', href: `${base}/custom-fields`, icon: '📝', screenKeys: ['admin.custom_fields'] },
-    { label: 'Plans & Billing', href: `${base}/plans`, icon: '💳', screenKeys: ['admin.plans'] },
-    { label: 'Audit Logs', href: `${base}/audit`, icon: '📋', screenKeys: ['admin.audit'] }
+    { label: 'QR Scanner', href: `${base}/scanner`, icon: '📷', screenKeys: ['scanner.main'], moduleKey: 'scanner' },
+    { label: 'ID Cards & QR', href: `${base}/id-cards`, icon: '🪪', screenKeys: ['cards.designer'], moduleKey: 'scanner' },
+    { label: 'Timings & Rules', href: `${base}/settings/timings-rules`, icon: '⏰', screenKeys: ['admin.settings.timings_rules'], moduleKey: 'timings_rules' },
+    { label: 'Payment & Email Setup', href: `${base}/payment-settings`, icon: '🏦', screenKeys: ['admin.settings.timings_rules'], moduleKey: 'payment_settings' },
+    { label: 'Event Calendar', href: `${base}/event-calendar`, icon: '📅', screenKeys: ['admin.settings.timings_rules'], moduleKey: 'timings_rules' },
+    { label: 'Institutions / Units', href: `${base}/institutions`, icon: '🏫', screenKeys: ['admin.institutions'], moduleKey: 'institutions' },
+    { label: 'Branding & Preview', href: `${base}/branding`, icon: '🎨', screenKeys: ['admin.branding'], moduleKey: 'branding' },
+    { label: 'Role Builder', href: `${base}/roles`, icon: '🛡', screenKeys: ['admin.roles'], moduleKey: 'roles' },
+    { label: 'Users & Resets', href: `${base}/users`, icon: '👥', screenKeys: ['admin.users'], moduleKey: 'users' },
+    { label: 'Approval & Alerts', href: `${base}/routing`, icon: '🔔', screenKeys: ['admin.routing'], moduleKey: 'routing' },
+    { label: 'Custom Fields & DPDP', href: `${base}/custom-fields`, icon: '📝', screenKeys: ['admin.custom_fields'], moduleKey: 'custom_fields' },
+    { label: 'Plans & Billing', href: `${base}/plans`, icon: '💳', screenKeys: ['admin.plans'], moduleKey: 'plans' },
+    { label: 'Audit Logs', href: `${base}/audit`, icon: '📋', screenKeys: ['admin.audit'], moduleKey: 'audit' }
   ];
 };
 
@@ -123,8 +124,18 @@ export function AppShell({
     }
   };
 
+  const enabledTenantPages: string[] | null = Array.isArray((tenant as any)?.enabled_modules?.pages)
+    ? (tenant as any).enabled_modules.pages
+    : null;
+
   const canSeeNav = (item: NavItemDef) => {
-    if (user?.isSuperAdmin || user?.isTenantAdmin) return true;
+    if (user?.isSuperAdmin) return true;
+    // Always keep Dashboard, Plans & Billing, and Payment & Email Setup visible for Org Admin so they can manage upgrades/settings
+    const isAdminCore = item.moduleKey === 'dashboard' || item.moduleKey === 'plans' || item.moduleKey === 'payment_settings';
+    if (enabledTenantPages && item.moduleKey && !isAdminCore) {
+      if (!enabledTenantPages.includes(item.moduleKey)) return false;
+    }
+    if (user?.isTenantAdmin) return true;
     if (!item.screenKeys || item.screenKeys.length === 0) return true;
     return item.screenKeys.some((k) => hasScreen(k));
   };

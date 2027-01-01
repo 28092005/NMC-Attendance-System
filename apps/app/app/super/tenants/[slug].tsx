@@ -590,7 +590,17 @@ export default function SuperTenantDetailScreen() {
                       <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#166534' }}>
                         One-Time First-Login Access Code (copy or email now):
                       </Text>
-                      <Text style={{ fontSize: 20, fontWeight: '900', color: '#0F2747', letterSpacing: 2, marginTop: 2 }} selectable>
+                      <Text
+                        style={{
+                          fontSize: 20,
+                          fontWeight: '900',
+                          color: '#0F2747',
+                          letterSpacing: 2,
+                          marginTop: 2,
+                          fontFamily: Platform.OS === 'web' ? 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' : undefined
+                        }}
+                        selectable
+                      >
                         {issuedCodeOnce}
                       </Text>
                     </View>
@@ -634,7 +644,16 @@ export default function SuperTenantDetailScreen() {
                       <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#92400E' }}>
                         New Temp Password for {resetAdminPass.admin_email} (expires 72h):
                       </Text>
-                      <Text style={{ fontSize: 18, fontWeight: '900', color: '#0F2747', marginTop: 2 }} selectable>
+                      <Text
+                        style={{
+                          fontSize: 18,
+                          fontWeight: '900',
+                          color: '#0F2747',
+                          marginTop: 2,
+                          fontFamily: Platform.OS === 'web' ? 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' : undefined
+                        }}
+                        selectable
+                      >
                         {resetAdminPass.temporary_password}
                       </Text>
                     </View>

@@ -22,6 +22,8 @@ export default function PlansScreen() {
   const [selectedAddonCodes, setSelectedAddonCodes] = useState<string[]>([]);
   const [billingCycle, setBillingCycle] = useState<'MONTHLY' | 'YEARLY'>('MONTHLY');
   const [checkoutCoupon, setCheckoutCoupon] = useState('');
+  const [couponPreview, setCouponPreview] = useState<{ valid: boolean; label: string } | null>(null);
+  const [checkingCoupon, setCheckingCoupon] = useState(false);
   const [checkingOut, setCheckingOut] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -154,6 +156,35 @@ export default function PlansScreen() {
       setErr(e.message);
     } finally {
       setCheckingOut(null);
+    }
+  };
+
+  const checkDiscountCoupon = async () => {
+    const code = checkoutCoupon.trim().toUpperCase();
+    if (!code) {
+      setCouponPreview(null);
+      return;
+    }
+    setCheckingCoupon(true);
+    setErr(null);
+    try {
+      const res = await apiRequest<any>('/api/v1/coupons/validate', {
+        method: 'POST',
+        body: JSON.stringify({ code })
+      });
+      const pct = Number(res.discount_percent ?? 0);
+      const flatInr = Math.round(Number(res.discount_paise ?? 0) / 100);
+      const label =
+        pct > 0
+          ? `✓ ${code} valid: ${pct}% OFF checkout total`
+          : flatInr > 0
+            ? `✓ ${code} valid: ₹${formatNumber(flatInr)} OFF checkout total`
+            : `✓ ${code} valid: +${res.validity_days} trial days`;
+      setCouponPreview({ valid: true, label });
+    } catch (e: any) {
+      setCouponPreview({ valid: false, label: e.message || 'Invalid coupon for this organization' });
+    } finally {
+      setCheckingCoupon(false);
     }
   };
 
@@ -348,9 +379,15 @@ export default function PlansScreen() {
                 <FormField
                   label="Discount Coupon (optional)"
                   value={checkoutCoupon}
-                  onChangeText={(v) => setCheckoutCoupon(v.toUpperCase())}
-                  placeholder="e.g. SAVE20"
+                  onChangeText={(v) => {
+                    setCheckoutCoupon(v.toUpperCase());
+                    setCouponPreview(null);
+                  }}
+                  placeholder="e.g. DSC-482910"
                 />
+              </View>
+              <View style={{ marginBottom: 14 }}>
+                <Button label="Check Coupon" variant="outline" loading={checkingCoupon} onPress={() => void checkDiscountCoupon()} />
               </View>
               {selectedAddonCodes.length > 0 ? (
                 <View style={{ marginBottom: 14 }}>
@@ -370,6 +407,11 @@ export default function PlansScreen() {
                 />
               </View>
             </View>
+            {couponPreview ? (
+              <Text style={{ fontSize: 12.5, fontWeight: '800', color: couponPreview.valid ? '#15803D' : '#DC2626', marginTop: -4, marginBottom: 8 }}>
+                {couponPreview.label}
+              </Text>
+            ) : null}
           </Card>
 
           <Text style={styles.plansHeading}>Available Plans (Tap to View Features · Real-Time Checkout)</Text>
@@ -476,6 +518,11 @@ export default function PlansScreen() {
                 <Button label="Decline Renewal (Keep Data Safe)" variant="outline" loading={declining} onPress={() => void declineTrial()} />
               </View>
             </View>
+            {couponPreview ? (
+              <Text style={{ fontSize: 12.5, fontWeight: '800', color: couponPreview.valid ? '#15803D' : '#DC2626', marginTop: -4, marginBottom: 8 }}>
+                {couponPreview.label}
+              </Text>
+            ) : null}
           </Card>
 
           {/* Org Admin Workspace Takeout (Strict 4-Month Server Cap, Complete Lifecycle) */}
@@ -499,6 +546,11 @@ export default function PlansScreen() {
                 <Button label="Export Combined CSV" variant="outline" loading={exportingTakeout} onPress={() => void downloadOrgTakeout('csv')} />
               </View>
             </View>
+            {couponPreview ? (
+              <Text style={{ fontSize: 12.5, fontWeight: '800', color: couponPreview.valid ? '#15803D' : '#DC2626', marginTop: -4, marginBottom: 8 }}>
+                {couponPreview.label}
+              </Text>
+            ) : null}
           </Card>
         </>
       )}

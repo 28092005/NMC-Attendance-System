@@ -12,18 +12,18 @@ export default function TenantAuditScreen() {
 
   useEffect(() => {
     apiRequest<any>('/api/v1/audit-logs?limit=100')
-      .then((res) => setLogs(res.items))
+      .then((res) => setLogs(res.items ?? []))
       .finally(() => setLoading(false));
   }, []);
 
   return (
-    <AppShell title="Tenant Audit Logs" subtitle="Immutable append-only record of settings, roles, resets & changes">
+    <AppShell title="Tenant Audit Logs" subtitle="Immutable append-only record of settings, roles, resets & device/IP trails">
       {loading ? (
         <LoadingView />
       ) : (
         <Card>
           {logs.map((l) => (
-            <View key={l.id} style={{ paddingVertical: 10, borderBottomWidth: 1, borderColor: '#E2E8F0' }}>
+            <View key={l.id} style={{ paddingVertical: 10, borderBottomWidth: 1, borderColor: '#E2E8F0', gap: 4 }}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <Badge label={l.action} color={theme.primary} />
                 <Text style={{ fontWeight: '600', color: theme.text }}>{l.actor_label ?? l.actor_type}</Text>
@@ -31,7 +31,11 @@ export default function TenantAuditScreen() {
                   {new Date(l.created_at).toLocaleString()}
                 </Text>
               </View>
-              <Text style={{ color: theme.mutedText, fontSize: 12, marginTop: 4 }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                <Badge label={`🌐 IP: ${l.ip_address || 'Local'}`} color="#475569" />
+                <Badge label={`💻 Device: ${l.device_summary || 'Web / App'}`} color="#4F46E5" />
+              </View>
+              <Text style={{ color: theme.mutedText, fontSize: 12 }}>
                 Entity: {l.entity_type} · ID: {l.entity_id ?? '-'}
               </Text>
             </View>

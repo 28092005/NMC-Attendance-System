@@ -483,41 +483,11 @@ export function SubscriptionSkuModulesSection({
           })}
         </View>
 
-        <Text style={[styles.fieldLabel, { marginTop: 16, marginBottom: 8 }]}>Add-on packs</Text>
-        <View style={styles.addonGrid}>
-          {ADDON_PACK_OPTIONS.map((addon) => {
-            const checked = Boolean(value.addon_packs[addon.key]);
-            return (
-              <Pressable
-                key={addon.key}
-                onPress={() =>
-                  onChange({
-                    ...value,
-                    addon_packs: { ...value.addon_packs, [addon.key]: !checked }
-                  })
-                }
-                style={[
-                  styles.addonCard,
-                  checked && { borderColor: '#0D9488', borderWidth: 1.5, backgroundColor: '#F0FDFA' }
-                ]}
-              >
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                  <View style={[styles.checkbox, checked && { backgroundColor: '#0D9488', borderColor: '#0D9488' }]}>
-                    {checked ? <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 11 }}>✓</Text> : null}
-                  </View>
-                  <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F172A', flex: 1 }}>{addon.label}</Text>
-                </View>
-                <Text style={{ fontSize: 11, color: '#64748B', marginTop: 5 }}>{addon.description}</Text>
-              </Pressable>
-            );
-          })}
-        </View>
-
-        <Text style={[styles.fieldLabel, { marginTop: 16, marginBottom: 6 }]}>Core profile</Text>
+        <Text style={[styles.fieldLabel, { marginTop: 16, marginBottom: 6 }]}>Core profile (auto-enabled by SKU &amp; paid add-ons above)</Text>
         <View style={styles.corePill}>
           <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F2747' }}>{selectedSku.coreProfile}</Text>
           <Text style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>
-            Automatically configured by the selected Product SKU.
+            Built-in Email / SMTP (₹0), Parent Live Push, and Offline Scan Queue are automatically included. Optional paid SMS, WhatsApp, and Bus GPS add-ons are controlled in Section 3 above.
           </Text>
         </View>
       </Card>

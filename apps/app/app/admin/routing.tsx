@@ -116,7 +116,7 @@ export default function RoutingScreen() {
       await apiRequest(`/api/v1/institutions/${activeInstitution.id}/approval-routes`, {
         method: 'PUT',
         body: JSON.stringify({
-          routes: approvals.map((r) => ({
+          items: approvals.map((r) => ({
             workflow_type: r.workflow_type,
             step_order: r.step_order,
             approver_mode: r.approver_mode,

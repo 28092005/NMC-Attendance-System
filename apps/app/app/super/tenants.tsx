@@ -386,6 +386,10 @@ export default function SuperOrganizationsConsole() {
     paymentUrl: string;
     status: string;
   } | null>(null);
+  const [allTenants, setAllTenants] = useState<{ id: string; slug: string; display_name: string; status: string }[]>([]);
+  const [deleteTarget, setDeleteTarget] = useState<any | null>(null);
+  const [deleteConfirmSlug, setDeleteConfirmSlug] = useState('');
+  const [deletingOrg, setDeletingOrg] = useState(false);
 
   const loadAll = useCallback(async (page = 1) => {
     setLoading(true);
@@ -398,11 +402,12 @@ export default function SuperOrganizationsConsole() {
         ...(search.trim() ? { search: search.trim() } : {}),
         ...(moduleFilter !== 'all' ? { module: moduleFilter } : {})
       });
-      const [k, o, n, pc] = await Promise.all([
+      const [k, o, n, pc, allT] = await Promise.all([
         apiRequest<any>('/api/v1/super/kpis'),
         apiRequest<any>(`/api/v1/super/organizations?${qs.toString()}`),
         apiRequest<any>('/api/v1/super/notifications'),
-        apiRequest<any>('/api/v1/super/plan-changes').catch(() => ({ summary: null, items: [] }))
+        apiRequest<any>('/api/v1/super/plan-changes').catch(() => ({ summary: null, items: [] })),
+        apiRequest<any>('/api/v1/super/tenants').catch(() => ({ items: [] }))
       ]);
       setKpis(k);
       setOrgs(o.items);
@@ -410,6 +415,7 @@ export default function SuperOrganizationsConsole() {
       setNotifs(n.items);
       setUnreadCount(n.unreadCount);
       setPlanChanges({ summary: pc.summary ?? null, items: pc.items ?? [] });
+      setAllTenants(allT.items ?? []);
       setSelectedOrgIds((prev) => {
         const visibleIds = new Set((o.items ?? []).map((item: any) => String(item.id)));
         const next = new Set<string>();
@@ -557,6 +563,31 @@ export default function SuperOrganizationsConsole() {
       setErr(e.message);
     } finally {
       setBulkBusy(false);
+    }
+  };
+
+  const confirmDeleteOrg = async () => {
+    if (!deleteTarget) return;
+    if (deleteConfirmSlug.trim().toLowerCase() !== String(deleteTarget.slug).toLowerCase()) {
+      setErr(`Type "${deleteTarget.slug}" exactly to permanently delete this organization.`);
+      return;
+    }
+    setDeletingOrg(true);
+    setErr(null);
+    try {
+      await apiRequest(`/api/v1/super/tenants/${deleteTarget.id}`, {
+        method: 'DELETE',
+        body: JSON.stringify({ confirm_slug: deleteConfirmSlug.trim() })
+      });
+      setToast(`Permanently deleted "${deleteTarget.display_name}" (${deleteTarget.slug}).`);
+      if (takeoutTenantId === deleteTarget.id) setTakeoutTenantId('ALL');
+      setDeleteTarget(null);
+      setDeleteConfirmSlug('');
+      await loadAll(pagination.page);
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setDeletingOrg(false);
     }
   };
 
@@ -849,22 +880,57 @@ export default function SuperOrganizationsConsole() {
               </View>
             </View>
           ) : null}
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-            <Pressable
-              onPress={() => setTakeoutTenantId('ALL')}
-              style={[styles.filterPill, takeoutTenantId === 'ALL' && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}
-            >
-              <Text style={{ fontSize: 11.5, fontWeight: '700', color: takeoutTenantId === 'ALL' ? '#FFF' : '#334155' }}>All Orgs</Text>
-            </Pressable>
-            {orgs.slice(0, 4).map((o) => (
-              <Pressable
-                key={`tk-${o.id}`}
-                onPress={() => setTakeoutTenantId(o.id)}
-                style={[styles.filterPill, takeoutTenantId === o.id && { backgroundColor: '#0D9488', borderColor: '#0D9488' }]}
+          <View style={{ marginTop: 8, gap: 6 }}>
+            <Text style={{ fontSize: 12, fontWeight: '800', color: '#0F2747' }}>
+              Select Organization ({allTenants.length || orgs.length} registered)
+            </Text>
+            {Platform.OS === 'web' ? (
+              <select
+                value={takeoutTenantId}
+                onChange={(e: any) => setTakeoutTenantId(e.target.value || 'ALL')}
+                aria-label="Select organization for takeout export"
+                style={{
+                  width: '100%',
+                  maxWidth: 460,
+                  height: 42,
+                  paddingLeft: 12,
+                  paddingRight: 12,
+                  borderRadius: 8,
+                  border: '1.5px solid #0D9488',
+                  backgroundColor: '#FFFFFF',
+                  color: '#0F172A',
+                  fontSize: 13.5,
+                  fontWeight: 700
+                }}
               >
-                <Text style={{ fontSize: 11.5, fontWeight: '700', color: takeoutTenantId === o.id ? '#FFF' : '#334155' }}>{o.slug}</Text>
-              </Pressable>
-            ))}
+                <option value="ALL">All Registered Organizations ({allTenants.length || orgs.length})</option>
+                {(allTenants.length > 0 ? allTenants : orgs).map((o: any) => (
+                  <option key={`tk-${o.id}`} value={o.id}>
+                    {o.display_name} ({o.slug}) — {o.status}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                <Pressable
+                  onPress={() => setTakeoutTenantId('ALL')}
+                  style={[styles.filterPill, takeoutTenantId === 'ALL' && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}
+                >
+                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: takeoutTenantId === 'ALL' ? '#FFF' : '#334155' }}>
+                    All Orgs ({allTenants.length || orgs.length})
+                  </Text>
+                </Pressable>
+                {(allTenants.length > 0 ? allTenants : orgs).map((o: any) => (
+                  <Pressable
+                    key={`tk-${o.id}`}
+                    onPress={() => setTakeoutTenantId(o.id)}
+                    style={[styles.filterPill, takeoutTenantId === o.id && { backgroundColor: '#0D9488', borderColor: '#0D9488' }]}
+                  >
+                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: takeoutTenantId === o.id ? '#FFF' : '#334155' }}>{o.slug}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            )}
           </View>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
             <Button label="Export ZIP (Multi-CSV + Manifest)" variant="accent" loading={exportingTakeout} onPress={() => void downloadSuperTakeout('zip')} />
@@ -1253,6 +1319,15 @@ export default function SuperOrganizationsConsole() {
                     >
                       <Text style={[styles.actText, { color: '#FFFFFF' }]}>Mark paid</Text>
                     </Pressable>
+                    <Pressable
+                      style={[styles.actBtn, { backgroundColor: '#FEF2F2', borderColor: '#FCA5A5' }]}
+                      onPress={() => {
+                        setDeleteTarget(org);
+                        setDeleteConfirmSlug('');
+                      }}
+                    >
+                      <Text style={[styles.actText, { color: '#B91C1C' }]}>Delete</Text>
+                    </Pressable>
                   </View>
                 </View>
               );
@@ -1576,6 +1651,37 @@ export default function SuperOrganizationsConsole() {
                 }}
               />
               <Button label="Close" variant="outline" onPress={() => setPayLinkModal(null)} />
+            </View>
+          </Card>
+        </View>
+      </Modal>
+
+      <Modal visible={Boolean(deleteTarget)} transparent animationType="fade" onRequestClose={() => setDeleteTarget(null)}>
+        <View style={styles.modalBackdrop}>
+          <Card style={{ width: '100%', maxWidth: 480, borderColor: '#DC2626', borderWidth: 2 }}>
+            <Text style={{ fontSize: 11, fontWeight: '900', color: '#DC2626', letterSpacing: 1 }}>PERMANENT TENANT REMOVAL</Text>
+            <Text style={{ fontSize: 18, fontWeight: '900', color: '#0F2747', marginTop: 4 }}>
+              Delete {deleteTarget?.display_name}?
+            </Text>
+            <Text style={{ fontSize: 13, color: '#334155', marginTop: 6, marginBottom: 10, lineHeight: 19 }}>
+              This permanently removes this demo/test organization and ALL its institutions, staff logins, students, attendance logs, wallets, invoices, and alerts. Export a Takeout Archive first if you need a backup.
+            </Text>
+            <FormField
+              label={`Type "${deleteTarget?.slug ?? ''}" to confirm`}
+              required
+              autoCapitalize="none"
+              value={deleteConfirmSlug}
+              onChangeText={setDeleteConfirmSlug}
+              placeholder={deleteTarget?.slug ?? ''}
+            />
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
+              <Button
+                label={deletingOrg ? 'Deleting...' : 'Permanently Delete Org'}
+                variant="danger"
+                loading={deletingOrg}
+                onPress={() => void confirmDeleteOrg()}
+              />
+              <Button label="Cancel" variant="outline" onPress={() => setDeleteTarget(null)} />
             </View>
           </Card>
         </View>

@@ -598,20 +598,36 @@ export async function processScanEvent(
           } else {
             const isGateMode = input.scanMode === 'GATE_ENTRY' || input.scanMode === 'GATE_EXIT';
 
-            // 6. Holiday & working-day check (Gate modes only, if configured)
+            // 6. Holiday, Half-Day & working-day check (Gate modes only, if configured)
             let blockedByCalendar = false;
+            const holRes = await client.query<{ name: string; holiday_type: string; half_day_end_time: string | null; disable_scanning: boolean }>(
+              `SELECT name, holiday_type, half_day_end_time, disable_scanning FROM holiday_calendar
+               WHERE tenant_id=$1 AND institution_id=$2 AND holiday_date=$3 LIMIT 1`,
+              [input.tenantId, input.institutionId, localDate]
+            );
+            const calRow = holRes.rows[0] ?? null;
+            const isHalfDayByCal = Boolean(calRow && calRow.holiday_type === 'HALF_DAY');
+            const isHalfDayByWeekday = Boolean(
+              timings.half_day_enabled &&
+                Array.isArray(timings.half_day_weekdays) &&
+                timings.half_day_weekdays.includes(weekday)
+            );
+            const isHalfDayToday = isHalfDayByCal || isHalfDayByWeekday;
+            const halfDayExitHHMM = calRow?.half_day_end_time || timings.half_day_end_time || '12:30';
+            if (isHalfDayToday) {
+              meta.is_half_day = true;
+              meta.effective_exit_time = halfDayExitHHMM;
+              if (calRow?.name) meta.half_day_reason = calRow.name;
+            }
+
             if (isGateMode && timings.block_scans_on_holidays !== false && cardRow.pass_category !== 'EVENT_FAMILY') {
-              const holRes = await client.query(
-                `SELECT name, disable_scanning FROM holiday_calendar
-                 WHERE tenant_id=$1 AND institution_id=$2 AND holiday_date=$3 LIMIT 1`,
-                [input.tenantId, input.institutionId, localDate]
-              );
-              if (holRes.rowCount && holRes.rows[0].disable_scanning && !input.overrideReason) {
+              if (calRow && calRow.disable_scanning && !input.overrideReason) {
                 outcome = 'BLOCKED_HOLIDAY';
                 displayColor = FIXED_SCAN_COLORS.blocked;
-                reasonMessage = `Scanning paused for holiday: ${holRes.rows[0].name}.`;
+                reasonMessage = `Scanning paused for holiday: ${calRow.name}.`;
                 blockedByCalendar = true;
               } else if (
+                !isHalfDayByCal &&
                 Array.isArray(timings.working_days) &&
                 timings.working_days.length > 0 &&
                 !timings.working_days.includes(weekday) &&
@@ -727,7 +743,9 @@ export async function processScanEvent(
                   outcome = 'VALID_EXIT';
                   isAllowed = true;
                   displayColor = FIXED_SCAN_COLORS.valid;
-                  reasonMessage = `Exit recorded at ${gateName}.`;
+                  reasonMessage = meta.is_half_day
+                    ? `Half-day exit recorded at ${gateName} (dismissal ${meta.effective_exit_time}).`
+                    : `Exit recorded at ${gateName}.`;
                 }
 
                 // Real-time sync back to Module 2 Temp Pass Hub!
