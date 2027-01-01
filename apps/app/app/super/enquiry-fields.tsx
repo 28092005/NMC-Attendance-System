@@ -14,6 +14,7 @@ export default function SuperEnquiryFieldsScreen() {
   const [err, setErr] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [showAddForm, setShowAddForm] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
 
   const [form, setForm] = useState({
@@ -51,6 +52,7 @@ export default function SuperEnquiryFieldsScreen() {
   const resetForm = (list = fields) => {
     const nextOrder = list.reduce((m, f) => Math.max(m, Number(f.sort_order ?? 0)), 0) + 1;
     setEditingId(null);
+    setShowAddForm(false);
     setFieldErrors({});
     setForm({
       field_key: '',
@@ -143,10 +145,21 @@ export default function SuperEnquiryFieldsScreen() {
         <LoadingView />
       ) : (
         <>
-          <Card>
-            <Text style={{ fontSize: 17, fontWeight: '800', color: theme.primary, marginBottom: 12 }}>
-              {editingId ? `Edit Field (${form.field_key})` : 'New Enquiry Field'}
-            </Text>
+          <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginBottom: 10 }}>
+            <Button
+              label={showAddForm || editingId ? 'Close Field Editor' : '+ Add Enquiry Field'}
+              variant={showAddForm || editingId ? 'outline' : 'accent'}
+              onPress={() => {
+                if (showAddForm || editingId) resetForm();
+                else setShowAddForm(true);
+              }}
+            />
+          </View>
+          {(showAddForm || editingId) ? (
+            <Card>
+              <Text style={{ fontSize: 17, fontWeight: '800', color: theme.primary, marginBottom: 12 }}>
+                {editingId ? `Edit Field (${form.field_key})` : 'New Enquiry Field'}
+              </Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
               <FormField
                 label="Key"
@@ -210,11 +223,10 @@ export default function SuperEnquiryFieldsScreen() {
             <ToggleRow label="Active (shown on /enquiry)" value={form.is_active} onChange={(v) => setForm({ ...form, is_active: v })} />
             <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
               <Button label="Save Field" variant="accent" size="lg" onPress={saveField} />
-              {editingId ? (
-                <Button label="Cancel" variant="outline" onPress={() => resetForm()} />
-              ) : null}
+              <Button label="Cancel" variant="outline" onPress={() => resetForm()} />
             </View>
           </Card>
+          ) : null}
 
           <Card>
             <Text style={{ fontSize: 17, fontWeight: '800', color: theme.primary, marginBottom: 10 }}>

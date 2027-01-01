@@ -129,8 +129,27 @@ export function registerSuperConsoleRoutes(app: FastifyInstance): void {
         );
       }
       if (q.status && q.status !== 'ALL') {
-        params.push(q.status.toUpperCase());
-        conditions.push(`t.status = $${params.length}`);
+        const st = q.status.toUpperCase();
+        if (st === 'FREE_TRIAL') {
+          conditions.push(
+            `t.status = 'TRIAL' AND COALESCE((
+              SELECT p.price_paise FROM subscriptions s JOIN plans p ON p.id = s.plan_id
+              WHERE s.tenant_id = t.id ORDER BY s.created_at DESC LIMIT 1
+            ), 0) = 0 AND COALESCE(jsonb_array_length(t.selected_addons), 0) = 0`
+          );
+        } else if (st === 'PAYMENT_PENDING' || st === 'ONBOARDING') {
+          conditions.push(
+            `(t.status = 'ONBOARDING' OR (t.status = 'TRIAL' AND (
+              COALESCE((
+                SELECT p.price_paise FROM subscriptions s JOIN plans p ON p.id = s.plan_id
+                WHERE s.tenant_id = t.id ORDER BY s.created_at DESC LIMIT 1
+              ), 0) > 0 OR COALESCE(jsonb_array_length(t.selected_addons), 0) > 0
+            )))`
+          );
+        } else {
+          params.push(st);
+          conditions.push(`t.status = $${params.length}`);
+        }
       }
       if (q.plan && q.plan !== 'ALL') {
         params.push(q.plan);

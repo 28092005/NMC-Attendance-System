@@ -209,6 +209,7 @@ export function validateWorkspaceSlug(slug: string): { valid: boolean; message?:
 // ==========================================
 export const SUBSCRIPTION_STATUS_OPTIONS = [
   { value: 'TRIAL', label: 'Trial' },
+  { value: 'PENDING', label: 'Awaiting Client Payment (Lock Login Until Paid)' },
   { value: 'ACTIVE', label: 'Active (Live)' },
   { value: 'GRACE', label: 'Grace Period' },
   { value: 'EXPIRED', label: 'Expired' },

@@ -18,7 +18,7 @@ import { Card, FormField } from '@/components/ui';
 
 export interface SubscriptionSkuModulesValue {
   plan_id: string;
-  status: 'TRIAL' | 'ACTIVE' | 'GRACE' | 'EXPIRED' | 'CANCELLED';
+  status: 'PENDING' | 'TRIAL' | 'ACTIVE' | 'GRACE' | 'EXPIRED' | 'CANCELLED';
   billing_cycle: 'MONTHLY' | 'QUARTERLY' | 'YEARLY' | 'CUSTOM';
   coupon_code: string;
   start_date: string;
@@ -277,7 +277,7 @@ export function SubscriptionSkuModulesSection({
 
         <View style={styles.row3}>
           <SelectBox
-            label="Status"
+            label="Activation / Billing Status"
             value={value.status}
             options={SUBSCRIPTION_STATUS_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
             onChange={(v) => onChange({ ...value, status: v as SubscriptionSkuModulesValue['status'] })}
@@ -296,17 +296,14 @@ export function SubscriptionSkuModulesSection({
               });
             }}
           />
-          <View style={{ flex: 1, minWidth: 190 }}>
-            <FormField
-              label="Coupon code"
-              autoComplete="off"
-              autoCapitalize="characters"
-              placeholder="Optional coupon"
-              value={value.coupon_code}
-              onChangeText={(v) => onChange({ ...value, coupon_code: v.toUpperCase() })}
-            />
-          </View>
         </View>
+        <Text style={{ fontSize: 11.5, color: '#0F766E', fontWeight: '600', marginBottom: 10 }}>
+          {totalPaise === 0
+            ? 'Free Trial selected: Workspace starts in Trial with an automatic one-time First-Login Access Code (asked only once).'
+            : value.status === 'ACTIVE'
+              ? 'Active (Already Paid): Workspace unlocks immediately upon creation.'
+              : 'Payment Pending: Workspace stays locked until the organization completes checkout using the generated Payment Link (or you mark Paid).'}
+        </Text>
 
         <View style={styles.row2}>
           <DateInputBox

@@ -26,6 +26,7 @@ export default function OrganizationPortalPage() {
   const [showAccessCodeField, setShowAccessCodeField] = useState(false);
   const [platformBgKey, setPlatformBgKey] = useState<string | null>(null);
   const [loginErr, setLoginErr] = useState<string | null>(null);
+  const [pendingPayUrl, setPendingPayUrl] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
 
   useEffect(() => {
@@ -47,9 +48,8 @@ export default function OrganizationPortalPage() {
     )
       .then((res) => {
         setData(res);
-        if (res.organization?.status === 'TRIAL' || res.organization?.require_access_code) {
-          setShowAccessCodeField(true);
-        }
+        // Only show the Access Code box automatically on FIRST sign-in for un-unlocked Free Trial / code-gated workspaces
+        setShowAccessCodeField(Boolean(res.organization?.require_access_code));
         // Dynamically set browser tab title & favicon for this organization
         if (Platform.OS === 'web' && typeof document !== 'undefined') {
           document.title = `${res.organization.display_name} — Smart QR Attendance`;
@@ -71,6 +71,7 @@ export default function OrganizationPortalPage() {
 
   const handlePortalLogin = async () => {
     setLoginErr(null);
+    setPendingPayUrl(null);
     setSigningIn(true);
     try {
       const res = await login({
@@ -97,6 +98,9 @@ export default function OrganizationPortalPage() {
     } catch (e: any) {
       if (e.code === 'ACCESS_CODE_REQUIRED' || e.code === 'INVALID_ACCESS_CODE') {
         setShowAccessCodeField(true);
+      }
+      if (e.code === 'PAYMENT_REQUIRED' && e.data?.paymentUrl) {
+        setPendingPayUrl(String(e.data.paymentUrl));
       }
       setLoginErr(e.message ?? 'Sign-in failed');
     } finally {
@@ -230,6 +234,15 @@ export default function OrganizationPortalPage() {
               Authorized staff, teachers, guards & administrators only.
             </Text>
             {loginErr ? <Banner message={loginErr} tone="error" /> : null}
+            {pendingPayUrl ? (
+              <View style={{ marginBottom: 12 }}>
+                <Button
+                  label="Pay Plan Invoice & Activate Portal →"
+                  variant="primary"
+                  onPress={() => router.push(pendingPayUrl as any)}
+                />
+              </View>
+            ) : null}
             <FormField
               label="Email or Username"
               required
@@ -256,8 +269,8 @@ export default function OrganizationPortalPage() {
             </Pressable>
             {showAccessCodeField ? (
               <FormField
-                label="Access Code (Issued by Platform Admin)"
-                helper="Required once to unlock your approved Free Trial or newly onboarded workspace."
+                label="First-Login Free Trial Access Code"
+                helper="Required ONLY on your first sign-in to unlock the portal. Afterward use your password."
                 value={accessCode}
                 onChangeText={(v) => setAccessCode(v.toUpperCase())}
                 autoCapitalize="characters"

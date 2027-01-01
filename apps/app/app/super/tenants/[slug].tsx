@@ -60,23 +60,63 @@ export default function SuperTenantDetailScreen() {
   const [deliveryInfo, setDeliveryInfo] = useState<{ resolved_default: string; trial_default: string } | null>(null);
   const [issuedCodeOnce, setIssuedCodeOnce] = useState<string | null>(null);
   const [issuingCode, setIssuingCode] = useState(false);
+  const [resetAdminPass, setResetAdminPass] = useState<{ admin_email: string; temporary_password: string } | null>(null);
+  const [resettingAdminPass, setResettingAdminPass] = useState(false);
 
-  const issueAccessCode = async () => {
+  const issueAccessCode = async (sendEmail = false) => {
     if (!tenant) return;
     setIssuingCode(true);
     setErr(null);
     try {
-      const res = await apiRequest<{ access_code: string; hint: string }>(`/api/v1/super/organizations/${tenant.id}/issue-access-code`, {
+      const res = await apiRequest<{
+        access_code: string;
+        hint: string;
+        emailed_to?: string | null;
+        email_error?: string | null;
+      }>(`/api/v1/super/organizations/${tenant.id}/issue-access-code`, {
         method: 'POST',
-        body: '{}'
+        body: JSON.stringify({ send_email: sendEmail })
       });
       setIssuedCodeOnce(res.access_code);
       setTenant({ ...tenant, require_access_code: true, access_code_hint: res.hint, access_code_unlocked_at: null });
-      setToast('New Access Code generated — copy & share it securely!');
+      if (sendEmail && res.emailed_to) {
+        setToast(`Access Code generated & emailed to ${res.emailed_to}!`);
+      } else if (sendEmail && res.email_error) {
+        setToast(`Code generated — copy below (${res.email_error})`);
+      } else {
+        setToast('New First-Login Access Code generated — copy or email it!');
+      }
     } catch (e: any) {
       setErr(e.message);
     } finally {
       setIssuingCode(false);
+    }
+  };
+
+  const resetOrgAdminPassword = async (sendEmail = false) => {
+    if (!tenant) return;
+    setResettingAdminPass(true);
+    setErr(null);
+    try {
+      const res = await apiRequest<{
+        admin_email: string;
+        temporary_password: string;
+        emailed_to?: string | null;
+        email_error?: string | null;
+      }>(`/api/v1/super/organizations/${tenant.id}/reset-admin-password`, {
+        method: 'POST',
+        body: JSON.stringify({ send_email: sendEmail })
+      });
+      setResetAdminPass({ admin_email: res.admin_email, temporary_password: res.temporary_password });
+      setToast(
+        sendEmail && res.emailed_to
+          ? `Temporary password emailed to ${res.emailed_to}`
+          : 'Temporary Admin Password generated — share once below!'
+      );
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setResettingAdminPass(false);
     }
   };
 
@@ -491,9 +531,7 @@ export default function SuperTenantDetailScreen() {
                 <Text style={{ fontSize: 12, fontWeight: '700', color: '#0F766E' }}>
                   Resolved Active Channel:{' '}
                   {(tenant.auth_delivery_mode || 'INHERIT_PLATFORM') === 'INHERIT_PLATFORM'
-                    ? tenant.status === 'TRIAL'
-                      ? (deliveryInfo?.trial_default ?? 'Admin Assisted (No external service)')
-                      : (deliveryInfo?.resolved_default ?? 'Checking platform Notification Channels...')
+                    ? (deliveryInfo?.resolved_default ?? 'Checking platform Notification Channels...')
                     : String(tenant.auth_delivery_mode).replace(/_/g, ' ')}
                 </Text>
               </View>
@@ -507,33 +545,87 @@ export default function SuperTenantDetailScreen() {
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                   <View style={{ flex: 1, minWidth: 200 }}>
                     <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F2747' }}>
-                      Code-Gated Portal Access (Free Trial / New Org)
+                      Free Trial First-Login Access Code (Asked ONCE on 1st login)
                     </Text>
                     <Text style={{ fontSize: 11.5, color: '#64748B' }}>
                       {tenant.require_access_code
                         ? tenant.access_code_unlocked_at
-                          ? `Unlocked on ${new Date(tenant.access_code_unlocked_at).toLocaleDateString()} (${tenant.access_code_hint || 'code used'})`
-                          : `LOCKED — awaiting Access Code ${tenant.access_code_hint || '(not issued yet)'}`
+                          ? `Unlocked on ${new Date(tenant.access_code_unlocked_at).toLocaleDateString()} — subsequent logins only need password.`
+                          : `LOCKED — awaiting 1st-login Access Code ${tenant.access_code_hint || '(not issued yet)'}`
                         : 'Gate disabled — credentials alone can sign in.'}
                     </Text>
                   </View>
-                  <Button label={issuedCodeOnce ? 'Regenerate Access Code' : 'Issue Access Code'} variant="accent" loading={issuingCode} onPress={() => void issueAccessCode()} />
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    <Button label={issuedCodeOnce ? 'Regenerate Code' : '+ Generate Code'} variant="accent" loading={issuingCode} onPress={() => void issueAccessCode(false)} />
+                    <Button label="Generate & Email Code" variant="primary" loading={issuingCode} onPress={() => void issueAccessCode(true)} />
+                  </View>
                 </View>
                 {issuedCodeOnce ? (
-                  <View style={{ padding: 10, borderRadius: 8, backgroundColor: '#DCFCE7', borderWidth: 1.5, borderColor: '#16A34A' }}>
-                    <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#166534' }}>
-                      One-Time Access Code (copy now — stored hashed, never shown again):
-                    </Text>
-                    <Text style={{ fontSize: 20, fontWeight: '900', color: '#0F2747', letterSpacing: 2, marginTop: 2 }}>
-                      {issuedCodeOnce}
-                    </Text>
+                  <View style={{ padding: 10, borderRadius: 8, backgroundColor: '#DCFCE7', borderWidth: 1.5, borderColor: '#16A34A', flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <View>
+                      <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#166534' }}>
+                        One-Time First-Login Access Code (copy or email now):
+                      </Text>
+                      <Text style={{ fontSize: 20, fontWeight: '900', color: '#0F2747', letterSpacing: 2, marginTop: 2 }} selectable>
+                        {issuedCodeOnce}
+                      </Text>
+                    </View>
+                    <Button
+                      label="Copy Code"
+                      variant="outline"
+                      onPress={() => {
+                        if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
+                          void navigator.clipboard.writeText(issuedCodeOnce);
+                        }
+                        setToast('Access Code copied!');
+                      }}
+                    />
                   </View>
                 ) : null}
                 <ToggleRow
-                  label="Require Access Code on First Sign-In"
+                  label="Require First-Login Access Code (Free Trial Gate)"
                   value={Boolean(tenant.require_access_code)}
                   onChange={(v) => void toggleAccessCodeGate(v)}
                 />
+              </View>
+
+              <View style={{ marginTop: 10, padding: 12, borderRadius: 10, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#F8FAFC', gap: 8 }}>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <View style={{ flex: 1, minWidth: 200 }}>
+                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F2747' }}>
+                      Org Admin Password Reset (Admin-Assisted Support)
+                    </Text>
+                    <Text style={{ fontSize: 11.5, color: '#64748B' }}>
+                      When an Organization Admin uses Forgot Password with Admin-Assisted delivery, reset their temporary password here.
+                    </Text>
+                  </View>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    <Button label="Reset Admin Password" variant="outline" loading={resettingAdminPass} onPress={() => void resetOrgAdminPassword(false)} />
+                    <Button label="Reset & Email Admin" variant="primary" loading={resettingAdminPass} onPress={() => void resetOrgAdminPassword(true)} />
+                  </View>
+                </View>
+                {resetAdminPass ? (
+                  <View style={{ padding: 10, borderRadius: 8, backgroundColor: '#FEF3C7', borderWidth: 1.5, borderColor: '#F59E0B', flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <View>
+                      <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#92400E' }}>
+                        New Temp Password for {resetAdminPass.admin_email} (expires 72h):
+                      </Text>
+                      <Text style={{ fontSize: 18, fontWeight: '900', color: '#0F2747', marginTop: 2 }} selectable>
+                        {resetAdminPass.temporary_password}
+                      </Text>
+                    </View>
+                    <Button
+                      label="Copy Password"
+                      variant="outline"
+                      onPress={() => {
+                        if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
+                          void navigator.clipboard.writeText(`Login: ${resetAdminPass.admin_email}\nTemp Password: ${resetAdminPass.temporary_password}`);
+                        }
+                        setToast('Temporary Admin Password copied!');
+                      }}
+                    />
+                  </View>
+                ) : null}
               </View>
             </View>
 

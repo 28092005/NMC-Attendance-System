@@ -5,7 +5,8 @@ import { DEFAULT_INSTITUTION_SETTINGS } from '@campus/shared';
 import { withDbContext } from '../../db/pool.js';
 import { authenticate, requireSuperAdmin } from '../../plugins/auth.js';
 import { writeAuditLog } from '../../utils/audit.js';
-import { encryptTempQrPayload, decryptTempQrPayload, sha256Hex } from '../../utils/crypto.js';
+import { encryptTempQrPayload, decryptTempQrPayload, sha256Hex, hashSecret } from '../../utils/crypto.js';
+import { isSmtpConfigured, notificationProvider } from '../../providers/notifications.js';
 import { generateCardQrToken, renderQrDataUrl } from '../../utils/qr.js';
 import { storageProvider } from '../../providers/storage.js';
 import { validateUploadByMagicBytes } from '../../utils/uploads.js';
@@ -330,10 +331,13 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
       const res = await client.query(
         `SELECT channel, enabled, config_json FROM platform_notification_channels ORDER BY channel ASC`
       );
-      const enabled = res.rows.filter((r: any) => Boolean(r.enabled)).map((r: any) => r.channel);
+      const enabled = res.rows.filter((r: any) => Boolean(r.enabled)).map((r: any) => String(r.channel).toUpperCase());
+      if (isSmtpConfigured() && !enabled.includes('SMTP') && !enabled.includes('EMAIL')) {
+        enabled.unshift('SMTP');
+      }
       return {
         enabled_channels: enabled,
-        resolved_default: enabled.length > 0 ? enabled.join(', ') : 'Admin Assisted (No external service configured)',
+        resolved_default: enabled.length > 0 ? `${enabled.join(', ')} (Active Platform Channel)` : 'Admin Assisted (No external service configured)',
         trial_default: 'Admin Assisted (No external service)'
       };
     });
@@ -341,19 +345,24 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
 
   app.post('/api/v1/super/organizations/:id/issue-access-code', { preHandler: superOnly }, async (req, reply) => {
     const { id } = req.params as { id: string };
+    const body = z.object({ send_email: z.boolean().optional().default(false) }).parse(req.body ?? {});
     const u = req.authUser!;
     const rawCode = `OSID-${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
     const codeHash = sha256Hex(`${id}:${rawCode}`);
     const hint = `••••-${rawCode.slice(-4)}`;
-    const updated = await withDbContext({ isSuperAdmin: true }, async (client) => {
+    const updated = await withDbContext({ isSuperAdmin: true, userId: u.id }, async (client) => {
       const res = await client.query(
         `UPDATE tenants
          SET require_access_code = TRUE, access_code_hash = $1, access_code_hint = $2,
              access_code_issued_at = now(), access_code_unlocked_at = NULL
-         WHERE id = $3 RETURNING id, slug, display_name, access_code_hint`,
+         WHERE id = $3 RETURNING id, slug, display_name, access_code_hint, primary_contact_email`,
         [codeHash, hint, id]
       );
       if (!res.rowCount) return null;
+      const adminRes = await client.query(
+        `SELECT email FROM users WHERE tenant_id = $1 AND (is_tenant_admin = TRUE OR user_category = 'ADMIN') AND is_active = TRUE ORDER BY is_tenant_admin DESC, created_at ASC LIMIT 1`,
+        [id]
+      );
       await writeAuditLog(client, {
         tenantId: id,
         actorType: 'SUPER_ADMIN',
@@ -362,13 +371,112 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
         action: 'ACCESS_CODE_ISSUED',
         entityType: 'tenants',
         entityId: id,
-        newValue: { hint },
+        newValue: { hint, send_email: body.send_email },
         ipAddress: req.ip
       });
-      return res.rows[0];
+      return {
+        ...res.rows[0],
+        recipient_email: adminRes.rows[0]?.email || res.rows[0].primary_contact_email || null
+      };
     });
     if (!updated) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Organization not found' });
-    return reply.send({ ok: true, access_code: rawCode, hint, message: 'Share this code securely with the organization — it is shown only once.' });
+
+    let emailedTo: string | null = null;
+    let emailError: string | null = null;
+    if (body.send_email) {
+      if (!updated.recipient_email) {
+        emailError = 'No admin or contact email is saved for this organization.';
+      } else {
+        const res = await notificationProvider.send({
+          channel: 'EMAIL',
+          recipient: updated.recipient_email,
+          subject: `${updated.display_name} — One-Time First-Login Access Code`,
+          body: `Welcome to One Smart ID QR!\n\nPortal URL: /${updated.slug}/portal\nFirst-Login Access Code (asked ONCE on first sign-in): ${rawCode}\n\nAfter your first sign-in, only your password is required for future logins.`
+        });
+        if (res.delivered) emailedTo = updated.recipient_email;
+        else emailError = res.error || 'Email delivery failed';
+      }
+    }
+
+    return reply.send({
+      ok: true,
+      access_code: rawCode,
+      hint,
+      emailed_to: emailedTo,
+      email_error: emailError,
+      message: 'Share this code securely with the organization — it is shown only once.'
+    });
+  });
+
+  app.post('/api/v1/super/organizations/:id/reset-admin-password', { preHandler: superOnly }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = z.object({ send_email: z.boolean().optional().default(false) }).parse(req.body ?? {});
+    const u = req.authUser!;
+    const tempPassword = `OsId@${crypto.randomBytes(3).toString('hex')}`;
+    const newHash = await hashSecret(tempPassword);
+
+    const out = await withDbContext({ isSuperAdmin: true, userId: u.id }, async (client) => {
+      const tRes = await client.query(
+        `SELECT id, slug, display_name, primary_contact_email FROM tenants WHERE id = $1`,
+        [id]
+      );
+      if (!tRes.rowCount) return null;
+      const tenant = tRes.rows[0];
+      const uRes = await client.query(
+        `UPDATE users
+         SET password_hash = $1, must_change_password = TRUE, failed_login_attempts = 0, locked_until = NULL
+         WHERE id = (
+           SELECT id FROM users
+           WHERE tenant_id = $2 AND (is_tenant_admin = TRUE OR user_category = 'ADMIN') AND is_active = TRUE
+           ORDER BY is_tenant_admin DESC, created_at ASC LIMIT 1
+         )
+         RETURNING id, email, username, full_name`,
+        [newHash, id]
+      );
+      if (!uRes.rowCount) {
+        return { error: 'NO_ADMIN' as const };
+      }
+      const adminUser = uRes.rows[0];
+      await writeAuditLog(client, {
+        tenantId: id,
+        actorType: 'SUPER_ADMIN',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: 'ADMIN_PASSWORD_RESET_BY_SUPER',
+        entityType: 'users',
+        entityId: adminUser.id,
+        newValue: { admin_email: adminUser.email || adminUser.username, emailed: body.send_email },
+        ipAddress: req.ip
+      });
+      return { tenant, adminUser };
+    });
+
+    if (!out) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Organization not found' });
+    if ('error' in out) {
+      return reply.code(404).send({ error: 'NO_ADMIN_FOUND', message: 'No active Organization Admin user found for this tenant.' });
+    }
+
+    const adminEmail = out.adminUser.email || out.tenant.primary_contact_email || out.adminUser.username;
+    let emailedTo: string | null = null;
+    let emailError: string | null = null;
+    if (body.send_email && adminEmail) {
+      const sendRes = await notificationProvider.send({
+        channel: 'EMAIL',
+        recipient: adminEmail,
+        subject: `${out.tenant.display_name} — Temporary Admin Password`,
+        body: `Hello ${out.adminUser.full_name || 'Admin'},\n\nA Platform Super Admin has reset your One Smart ID QR password.\nPortal: /${out.tenant.slug}/portal\nLogin: ${adminEmail}\nTemporary Password: ${tempPassword}\n\nPlease sign in and set a new personal password immediately.`
+      });
+      if (sendRes.delivered) emailedTo = adminEmail;
+      else emailError = sendRes.error || 'Email delivery failed';
+    }
+
+    return reply.send({
+      ok: true,
+      admin_email: adminEmail,
+      temporary_password: tempPassword,
+      emailed_to: emailedTo,
+      email_error: emailError
+    });
   });
 
   app.post('/api/v1/super/organizations/:id/toggle-access-code', { preHandler: superOnly }, async (req, reply) => {

@@ -17,7 +17,7 @@ import {
 import { withDbContext } from '../../db/pool.js';
 import { requireSuperAdmin } from '../../plugins/auth.js';
 import { writeAuditLog } from '../../utils/audit.js';
-import { hashSecret, verifySecret } from '../../utils/crypto.js';
+import { hashSecret, sha256Hex, verifySecret } from '../../utils/crypto.js';
 import { generateTemporaryPassword, tempPasswordExpiryDate, validatePasswordStrength } from '../../utils/passwordPolicy.js';
 
 export function registerSuperAdminRoutes(app: FastifyInstance): void {
@@ -609,14 +609,6 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
       const sku = body.product_sku ?? 'FULL_CAMPUS';
       const addons = { ...DEFAULT_ADDON_PACKS, ...(body.addon_packs ?? {}) };
       const enforcedPages = enforceSkuModules(sku, body.enabled_modules?.pages ?? []);
-      const subCfg = body.subscription;
-      const subStatus = subCfg?.status ?? (Number(plan.price_paise ?? 0) === 0 ? 'TRIAL' : 'ACTIVE');
-      const tenantInitialStatus = subStatus === 'TRIAL' ? 'TRIAL' : 'ACTIVE';
-      const rawCycle = String(subCfg?.billing_cycle || plan.billing_cycle || 'MONTHLY').trim().toUpperCase();
-      const billingCycle = ['MONTHLY', 'QUARTERLY', 'YEARLY', 'CUSTOM'].includes(rawCycle) ? rawCycle : String(plan.billing_cycle || 'MONTHLY').toUpperCase();
-      const reminderDays = subCfg?.reminder_days ?? [...DEFAULT_REMINDER_DAYS];
-      const reminderDaily = subCfg?.reminder_daily_from_13 ?? true;
-
       // Authoritative backend pricing recalculation: Base plan + active DB add-on services
       const requestedAddonCodes = Array.from(new Set((body.selected_addon_codes ?? []).map((c) => c.trim().toUpperCase()).filter(Boolean)));
       let resolvedAddons: Array<{ code: string; name: string; price_paise: number; billing_unit: string; billing_cycle: string }> = [];
@@ -646,6 +638,19 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
       const addonsPaise = resolvedAddons.reduce((sum, a) => sum + a.price_paise, 0);
       const totalPaise = basePaise + addonsPaise;
 
+      const subCfg = body.subscription;
+      // Paid packages stay in ONBOARDING (Payment Pending) until the client completes payment or Admin marks Paid upfront.
+      // ₹0 Free Trial starts in TRIAL with a one-time first-login Access Code!
+      const isZeroCostTrial = totalPaise === 0;
+      const isMarkedPaidUpfront = subCfg?.status === 'ACTIVE' && !isZeroCostTrial;
+      const subStatus = isZeroCostTrial ? 'TRIAL' : isMarkedPaidUpfront ? 'ACTIVE' : 'PENDING';
+      const tenantInitialStatus = isZeroCostTrial ? 'TRIAL' : isMarkedPaidUpfront ? 'ACTIVE' : 'ONBOARDING';
+
+      const rawCycle = String(subCfg?.billing_cycle || plan.billing_cycle || 'MONTHLY').trim().toUpperCase();
+      const billingCycle = ['MONTHLY', 'QUARTERLY', 'YEARLY', 'CUSTOM'].includes(rawCycle) ? rawCycle : String(plan.billing_cycle || 'MONTHLY').toUpperCase();
+      const reminderDays = subCfg?.reminder_days ?? [...DEFAULT_REMINDER_DAYS];
+      const reminderDaily = subCfg?.reminder_daily_from_13 ?? true;
+
       const tRes = await client.query(
         `INSERT INTO tenants (slug, legal_name, display_name, short_name, tagline, status, primary_contact_email, primary_contact_phone, onboarded_at, product_sku, addon_packs, selected_addons, enabled_modules, custom_fields, auth_delivery_mode, require_first_login_pw_change)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,now(),$9,$10::jsonb,$11::jsonb,$12::jsonb,$13::jsonb,$14,$15)
@@ -674,6 +679,19 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
         ]
       );
       const tenant = tRes.rows[0];
+
+      // Auto-issue a one-time First-Login Access Code for ₹0 Free Trial workspaces
+      let firstTimeAccessCode: string | null = null;
+      if (isZeroCostTrial) {
+        firstTimeAccessCode = `OSID-${crypto.randomBytes(2).toString('hex').toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+        await client.query(
+          `UPDATE tenants
+           SET require_access_code = TRUE, access_code_hash = $1, access_code_hint = $2,
+               access_code_issued_at = now(), access_code_unlocked_at = NULL
+           WHERE id = $3`,
+          [sha256Hex(`${tenant.id}:${firstTimeAccessCode}`), `••••-${firstTimeAccessCode.slice(-4)}`, tenant.id]
+        );
+      }
 
       const startsAt = subCfg?.start_date ? new Date(`${subCfg.start_date}T00:00:00.000Z`) : new Date();
       const expiresAt = subCfg?.end_date
@@ -820,6 +838,8 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
         adminUser: adminRes.rows[0],
         temporaryPassword: tempPassword,
         tempPasswordExpiresAt: tempExpiresAt.toISOString(),
+        firstTimeAccessCode,
+        requiresPaymentBeforeLogin: tenantInitialStatus === 'ONBOARDING',
         pricing: {
           base_price_paise: basePaise,
           addons_total_paise: addonsPaise,

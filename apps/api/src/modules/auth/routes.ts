@@ -219,6 +219,27 @@ export function registerAuthRoutes(app: FastifyInstance): void {
     if (tenantLookup.status === 'SUSPENDED') {
       return reply.code(403).send({ error: 'TENANT_SUSPENDED', message: 'Workspace is suspended. Contact platform support.' });
     }
+    if (tenantLookup.status === 'ONBOARDING') {
+      const unpaidInv = await withDbContext({ isSuperAdmin: true }, async (client) => {
+        const inv = await client.query<{ invoice_number: string; payment_link_token: string | null; amount_paise: number }>(
+          `SELECT invoice_number, payment_link_token, amount_paise
+           FROM invoices
+           WHERE tenant_id = $1 AND status IN ('ISSUED', 'OVERDUE')
+           ORDER BY created_at DESC LIMIT 1`,
+          [tenantLookup.id]
+        );
+        return inv.rows[0] ?? null;
+      });
+      return reply.code(403).send({
+        error: 'PAYMENT_REQUIRED',
+        paymentUrl: unpaidInv?.payment_link_token ? `/pay?token=${unpaidInv.payment_link_token}` : null,
+        invoiceNumber: unpaidInv?.invoice_number ?? null,
+        amountInr: unpaidInv ? Math.round(Number(unpaidInv.amount_paise ?? 0) / 100) : null,
+        message: unpaidInv?.payment_link_token
+          ? `Payment required (${unpaidInv.invoice_number} — ₹${Math.round(Number(unpaidInv.amount_paise ?? 0) / 100).toLocaleString('en-IN')}) to unlock portal access.`
+          : 'Workspace is awaiting initial plan payment. Please complete checkout via your Payment Link or contact Platform Admin.'
+      });
+    }
 
     // Code-gated Free Trial / New Organization portal unlock check
     if (tenantLookup.require_access_code && !tenantLookup.access_code_unlocked_at) {
@@ -721,14 +742,33 @@ export function registerAuthRoutes(app: FastifyInstance): void {
         };
       }
       const rawDeliveryMode = tRes.rows[0]?.auth_delivery_mode || 'INHERIT_PLATFORM';
-      // Zero-external-service default for TRIAL orgs using "Use Platform Default"
-      const deliveryMode =
-        rawDeliveryMode === 'INHERIT_PLATFORM' && tRes.rows[0]?.status === 'TRIAL'
-          ? 'ADMIN_ASSISTED'
-          : rawDeliveryMode;
+      let deliveryMode = rawDeliveryMode;
+      if (rawDeliveryMode === 'INHERIT_PLATFORM') {
+        const chRes = await client.query<{ channel: string }>(
+          `SELECT channel FROM platform_notification_channels WHERE enabled = TRUE ORDER BY channel ASC`
+        );
+        const enabledSet = new Set(chRes.rows.map((r) => String(r.channel).toUpperCase()));
+        if (enabledSet.has('SMTP') || enabledSet.has('EMAIL') || isSmtpConfigured()) {
+          deliveryMode = 'SMTP';
+        } else if (enabledSet.has('WHATSAPP')) {
+          deliveryMode = 'WHATSAPP';
+        } else if (enabledSet.has('SMS')) {
+          deliveryMode = 'SMS';
+        } else {
+          deliveryMode = 'ADMIN_ASSISTED';
+        }
+      }
 
-      const u = await client.query<{ id: string; email: string | null; phone: string | null; username: string }>(
-        `SELECT id, email, phone, username FROM users
+      const u = await client.query<{
+        id: string;
+        email: string | null;
+        phone: string | null;
+        username: string;
+        full_name: string;
+        is_tenant_admin: boolean;
+        institution_id: string | null;
+      }>(
+        `SELECT id, email, phone, username, full_name, is_tenant_admin, institution_id FROM users
          WHERE tenant_id = $1 AND (lower(username) = lower($2) OR lower(email) = lower($2)) AND is_active = TRUE
          LIMIT 1`,
         [tenant!.id, trimmedIdentifier]
@@ -748,10 +788,71 @@ export function registerAuthRoutes(app: FastifyInstance): void {
       }
 
       if (deliveryMode === 'ADMIN_ASSISTED') {
+        if (user.is_tenant_admin) {
+          await client.query(
+            `INSERT INTO super_notifications (category, title, body, tenant_id)
+             VALUES ('SYSTEM', $1, $2, $3)`,
+            [
+              `Admin Password Reset Requested (${user.full_name})`,
+              `Organization Admin "${user.email || user.username}" clicked Forgot Password while Admin-Assisted reset is active. Reset their password in Organization Details -> Reset Admin Password.`,
+              tenant!.id
+            ]
+          );
+          await writeAuditLog(client, {
+            tenantId: tenant!.id,
+            actorType: 'USER',
+            actorId: user.id,
+            actorLabel: user.username,
+            action: 'ADMIN_PASSWORD_RESET_TICKET_CREATED',
+            entityType: 'users',
+            entityId: user.id,
+            ipAddress: req.ip
+          });
+          return {
+            ok: true,
+            mode: 'ADMIN_ASSISTED',
+            assistedBy: 'SUPER_ADMIN',
+            message: 'Admin-assisted reset is active. Your password reset request has been sent to the Platform Super Admin.'
+          };
+        }
+
+        let targetInstId = user.institution_id;
+        if (!targetInstId) {
+          const iRes = await client.query<{ id: string }>(
+            'SELECT id FROM institutions WHERE tenant_id = $1 AND is_active = TRUE ORDER BY created_at ASC LIMIT 1',
+            [tenant!.id]
+          );
+          targetInstId = iRes.rows[0]?.id ?? null;
+        }
+        if (targetInstId) {
+          await client.query(
+            `INSERT INTO app_alerts (tenant_id, institution_id, alert_type, severity, title, message, entity_type, entity_id)
+             VALUES ($1,$2,'PASSWORD_RESET_REQUEST','INFO',$3,$4,'users',$5)`,
+            [
+              tenant!.id,
+              targetInstId,
+              `Password Reset Requested — ${user.full_name}`,
+              `${user.full_name} (${user.username}) requested a password reset. Open Users & Password Resets to issue a temporary password.`,
+              user.id
+            ]
+          );
+        }
+        await writeAuditLog(client, {
+          tenantId: tenant!.id,
+          institutionId: targetInstId ?? undefined,
+          actorType: 'USER',
+          actorId: user.id,
+          actorLabel: user.username,
+          action: 'STAFF_PASSWORD_RESET_TICKET_CREATED',
+          entityType: 'users',
+          entityId: user.id,
+          ipAddress: req.ip
+        });
         return {
-          ok: false,
-          status: 400,
-          message: 'Self-service reset is disabled for this organization. Please ask your Organization Admin to reset your password.'
+          ok: true,
+          mode: 'ADMIN_ASSISTED',
+          assistedBy: 'ORG_ADMIN',
+          message: 'Admin-assisted reset is active. Your password reset request has been sent to your Organization Admin.'
         };
       }
 
@@ -818,6 +919,15 @@ export function registerAuthRoutes(app: FastifyInstance): void {
       return reply.code(deliveryOutcome.status ?? 400).send({
         error: 'DELIVERY_BLOCKED',
         message: deliveryOutcome.message
+      });
+    }
+
+    if (deliveryOutcome && 'mode' in deliveryOutcome && deliveryOutcome.mode === 'ADMIN_ASSISTED') {
+      return reply.send({
+        ok: true,
+        mode: 'ADMIN_ASSISTED',
+        assistedBy: (deliveryOutcome as any).assistedBy ?? 'ORG_ADMIN',
+        message: (deliveryOutcome as any).message
       });
     }
 

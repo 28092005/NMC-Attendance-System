@@ -346,10 +346,18 @@ export function registerBillingRoutes(app: FastifyInstance): void {
       });
 
       const idemp = `pl_${inv.id}_${provCode}_${crypto.randomBytes(6).toString('hex')}`;
+      let resolvedSubId: string | null = inv.subscription_id ?? null;
+      if (!resolvedSubId) {
+        const latestSub = await client.query<{ id: string }>(
+          `SELECT id FROM subscriptions WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 1`,
+          [inv.tenant_id]
+        );
+        resolvedSubId = latestSub.rows[0]?.id ?? null;
+      }
       await client.query(
         `INSERT INTO payment_transactions (tenant_id, subscription_id, provider, provider_order_id, amount_paise, currency, status, idempotency_key)
          VALUES ($1,$2,$3,$4,$5,$6,'CREATED',$7)`,
-        [inv.tenant_id, inv.subscription_id ?? null, provCode, order.providerOrderId, breakdown.grossPaise, inv.currency || 'INR', idemp]
+        [inv.tenant_id, resolvedSubId, provCode, order.providerOrderId, breakdown.grossPaise, inv.currency || 'INR', idemp]
       );
 
       return {

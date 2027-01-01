@@ -61,11 +61,13 @@ export default function SuperPlansScreen() {
   const [addonDocSummary, setAddonDocSummary] = useState('');
   const [analyzingDoc, setAnalyzingDoc] = useState(false);
   const [editingAddonId, setEditingAddonId] = useState<string | null>(null);
+  const [showAddonForm, setShowAddonForm] = useState(false);
   const [savingAddon, setSavingAddon] = useState(false);
 
   // Payment Gateways Configuration state
   const [gateways, setGateways] = useState<any[]>([]);
   const [gwSecrets, setGwSecrets] = useState<Record<string, string>>({});
+  const [editingGwProvider, setEditingGwProvider] = useState<string | null>(null);
   const [savingGw, setSavingGw] = useState<string | null>(null);
 
   // Dynamic Trial Settings & Promo Coupons state (DB-backed)
@@ -73,6 +75,7 @@ export default function SuperPlansScreen() {
   const [eligiblePlanIds, setEligiblePlanIds] = useState<string[]>([]);
   const [savingTrial, setSavingTrial] = useState(false);
   const [coupons, setCoupons] = useState<any[]>([]);
+  const [showCouponForm, setShowCouponForm] = useState(false);
   const [cpnCode, setCpnCode] = useState('');
   const [cpnDesc, setCpnDesc] = useState('');
   const [cpnDays, setCpnDays] = useState<number | null>(14);
@@ -115,6 +118,7 @@ export default function SuperPlansScreen() {
 
   const resetAddonForm = () => {
     setEditingAddonId(null);
+    setShowAddonForm(false);
     setAddonCode('');
     setAddonName('');
     setAddonDesc('');
@@ -690,13 +694,29 @@ export default function SuperPlansScreen() {
 
           {/* PAID ADD-ON SERVICES (WhatsApp, SMS, GPS, etc.) */}
           <Card style={{ borderColor: '#0D9488', borderWidth: 1.5 }}>
-            <Text style={{ fontSize: 18, fontWeight: '900', color: theme.primary, marginBottom: 4 }}>
-              Paid Add-On Services (DB-Synced)
-            </Text>
-            <Text style={{ fontSize: 12.5, color: theme.mutedText, marginBottom: 12 }}>
-              Configure separate pricing for WhatsApp, SMS, GPS Tracking &amp; future add-ons. Prices automatically sync to Public Plans &amp; itemized calculators.
-            </Text>
-            <View style={{ gap: 8, marginBottom: 14 }}>
+            <View style={styles.panelHead}>
+              <View style={{ flex: 1, minWidth: 220 }}>
+                <Text style={{ fontSize: 18, fontWeight: '900', color: theme.primary, marginBottom: 2 }}>
+                  Paid Add-On Services (DB-Synced)
+                </Text>
+                <Text style={{ fontSize: 12.5, color: theme.mutedText }}>
+                  Configure separate pricing for WhatsApp, SMS, GPS Tracking &amp; future add-ons. Prices automatically sync to Public Plans &amp; itemized calculators.
+                </Text>
+              </View>
+              <Button
+                label={showAddonForm ? 'Close Add-On Form' : '+ Add Paid Add-On'}
+                variant="accent"
+                onPress={() => {
+                  if (showAddonForm) {
+                    resetAddonForm();
+                  } else {
+                    resetAddonForm();
+                    setShowAddonForm(true);
+                  }
+                }}
+              />
+            </View>
+            <View style={{ gap: 8, marginBottom: showAddonForm ? 14 : 0 }}>
               {addons.map((a) => (
                 <View key={a.id} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: 12, borderRadius: 10, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: a.is_active ? '#FFFFFF' : '#F8FAFC' }}>
                   <View style={{ flex: 1, minWidth: 220 }}>
@@ -728,6 +748,7 @@ export default function SuperPlansScreen() {
                       setAddonRecPlans(Array.isArray(a.recommended_plan_codes) ? a.recommended_plan_codes : []);
                       setAddonDocUrl(a.source_doc_url ?? '');
                       setAddonDocSummary(a.source_doc_summary ?? '');
+                      setShowAddonForm(true);
                     }} />
                     <Button label={a.is_active ? 'Hide' : 'Enable'} variant="outline" onPress={() => void toggleAddonActive(a)} />
                     <Button label="Delete" variant="danger" onPress={() => void deleteAddon(a)} />
@@ -735,6 +756,7 @@ export default function SuperPlansScreen() {
                 </View>
               ))}
             </View>
+            {showAddonForm ? (
             <View style={{ padding: 12, borderRadius: 10, backgroundColor: '#F0FDFA', borderWidth: 1, borderColor: '#99F6E4', gap: 6 }}>
               <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#0F766E', marginBottom: 4 }}>
                 {editingAddonId ? `Edit Add-On (${addonCode})` : '+ Add Paid Add-On Service'}
@@ -789,9 +811,10 @@ export default function SuperPlansScreen() {
               <ToggleRow label="Allow on Free Trial without Override (OFF by default for zero-cost trials)" value={addonAllowTrial} onChange={setAddonAllowTrial} />
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>
                 <Button label={editingAddonId ? 'Save Add-On' : 'Create Add-On'} variant="accent" loading={savingAddon} onPress={() => void saveAddon()} />
-                {editingAddonId ? <Button label="Cancel" variant="outline" onPress={resetAddonForm} /> : null}
+                <Button label="Cancel" variant="outline" onPress={resetAddonForm} />
               </View>
             </View>
+            ) : null}
           </Card>
 
           {/* PAYMENT GATEWAY CONFIGURATION + FEE GROSS-UP RULES */}
@@ -810,6 +833,7 @@ export default function SuperPlansScreen() {
                   gatewayFixedPaise: Number(gw.gateway_fixed_paise ?? 0),
                   passFeeToPayer: gw.pass_fee_to_payer !== false
                 });
+                const isExpanded = editingGwProvider === gw.provider;
                 return (
                   <View key={gw.provider} style={{ padding: 12, borderRadius: 10, borderWidth: 1, borderColor: sample.isZeroFee ? '#16A34A' : gw.is_active ? '#4F46E5' : '#CBD5E1', backgroundColor: sample.isZeroFee && gw.is_active ? '#F0FDF4' : gw.is_active ? '#EEF2FF' : '#F8FAFC', gap: 6 }}>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
@@ -819,28 +843,40 @@ export default function SuperPlansScreen() {
                         <Badge label={gw.mode} color={gw.mode === 'LIVE' ? '#16A34A' : '#D97706'} />
                         <Badge label={`Webhook: ${gw.webhook_status}`} color="#475569" />
                       </View>
-                      <View style={{ flexDirection: 'row', gap: 6 }}>
-                        <Button label={gw.mode === 'LIVE' ? 'Switch to TEST' : 'Switch to LIVE'} variant="outline" onPress={() => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, mode: x.mode === 'LIVE' ? 'TEST' : 'LIVE' } : x))} />
-                        <Button label={gw.is_active ? 'Enabled' : 'Disabled'} variant={gw.is_active ? 'accent' : 'outline'} onPress={() => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, is_active: !x.is_active } : x))} />
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                        <Button label={isExpanded ? 'Hide Config' : 'Configure Keys & Fees'} variant="outline" onPress={() => setEditingGwProvider(isExpanded ? null : gw.provider)} />
+                        <Button label={gw.is_active ? 'Enabled' : 'Disabled'} variant={gw.is_active ? 'accent' : 'outline'} onPress={() => {
+                          const next = { ...gw, is_active: !gw.is_active };
+                          setGateways((cur) => cur.map((x) => x.provider === gw.provider ? next : x));
+                          void saveGateway(next);
+                        }} />
                       </View>
                     </View>
-                    <View style={styles.grid}>
-                      <FormField label="Public Key / Merchant ID" value={gw.public_key ?? ''} onChangeText={(v) => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, public_key: v } : x))} placeholder="rzp_test_..." />
-                      <FormField label={`Secret Key ${gw.secret_hint ? `(Saved: ${gw.secret_hint})` : '(Write-only)'}`} secureTextEntry value={gwSecrets[gw.provider] ?? ''} onChangeText={(v) => setGwSecrets((cur) => ({ ...cur, [gw.provider]: v }))} placeholder="Enter new key to rotate" />
-                      <NumberField label="Platform Fee (%)" value={Number(gw.platform_fee_percent ?? 0)} onChange={(v) => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, platform_fee_percent: v ?? 0 } : x))} />
-                      <NumberField label="Gateway Fee (%)" value={Number(gw.gateway_fee_percent ?? 0)} onChange={(v) => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, gateway_fee_percent: v ?? 0 } : x))} />
-                    </View>
-                    <ToggleRow
-                      label="Auto-add fee on Client Pay Link (Org pays grossed-up total; platform settles 100% net bill)"
-                      value={gw.pass_fee_to_payer !== false}
-                      onChange={(v) => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, pass_fee_to_payer: v } : x))}
-                    />
                     <Text style={{ fontSize: 12, fontWeight: '700', color: sample.isZeroFee ? '#166534' : '#334155' }}>
                       Example ₹10,000 bill: Client pays ₹{formatNumber(Math.round(sample.grossPaise / 100))} (incl. ₹{formatNumber(Math.round(sample.feePaise / 100))} fee) → Platform receives exact ₹10,000 net.
                     </Text>
-                    <View style={{ alignItems: 'flex-start', marginTop: 4 }}>
-                      <Button label={`Save ${gw.provider}`} variant="primary" loading={savingGw === gw.provider} onPress={() => void saveGateway(gw)} />
-                    </View>
+                    {isExpanded ? (
+                      <>
+                        <View style={styles.grid}>
+                          <FormField label="Public Key / Merchant ID" value={gw.public_key ?? ''} onChangeText={(v) => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, public_key: v } : x))} placeholder="rzp_test_..." />
+                          <FormField label={`Secret Key ${gw.secret_hint ? `(Saved: ${gw.secret_hint})` : '(Write-only)'}`} secureTextEntry value={gwSecrets[gw.provider] ?? ''} onChangeText={(v) => setGwSecrets((cur) => ({ ...cur, [gw.provider]: v }))} placeholder="Enter new key to rotate" />
+                          <NumberField label="Platform Fee (%)" value={Number(gw.platform_fee_percent ?? 0)} onChange={(v) => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, platform_fee_percent: v ?? 0 } : x))} />
+                          <NumberField label="Gateway Fee (%)" value={Number(gw.gateway_fee_percent ?? 0)} onChange={(v) => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, gateway_fee_percent: v ?? 0 } : x))} />
+                        </View>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
+                          <Button label={`Mode: ${gw.mode} (Tap to Switch)`} variant="outline" onPress={() => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, mode: x.mode === 'LIVE' ? 'TEST' : 'LIVE' } : x))} />
+                        </View>
+                        <ToggleRow
+                          label="Auto-add fee on Client Pay Link (Org pays grossed-up total; platform settles 100% net bill)"
+                          value={gw.pass_fee_to_payer !== false}
+                          onChange={(v) => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, pass_fee_to_payer: v } : x))}
+                        />
+                        <View style={{ flexDirection: 'row', gap: 8, marginTop: 4 }}>
+                          <Button label={`Save ${gw.provider}`} variant="primary" loading={savingGw === gw.provider} onPress={() => void saveGateway(gw)} />
+                          <Button label="Close" variant="outline" onPress={() => setEditingGwProvider(null)} />
+                        </View>
+                      </>
+                    ) : null}
                   </View>
                 );
               })}
@@ -880,14 +916,21 @@ export default function SuperPlansScreen() {
             </View>
 
             <View style={{ paddingTop: 12, borderTopWidth: 1, borderColor: '#E2E8F0' }}>
-              <Text style={{ fontSize: 14, fontWeight: '800', color: theme.text, marginBottom: 8 }}>+ Create Promo Coupon Code</Text>
-              <View style={styles.grid}>
-                <FormField label="Coupon Code" required value={cpnCode} onChangeText={(v) => setCpnCode(v.toUpperCase())} placeholder="e.g. LAUNCH30" />
-                <FormField label="Description" value={cpnDesc} onChangeText={setCpnDesc} placeholder="e.g. 30-day school pilot" />
-                <NumberField label="Trial Days Granted" required allowDecimal={false} value={cpnDays} onChange={setCpnDays} />
-                <NumberField label="Max Uses" allowDecimal={false} value={cpnMaxUses} onChange={setCpnMaxUses} />
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+                <Text style={{ fontSize: 14, fontWeight: '800', color: theme.text }}>Promo Coupon Codes ({coupons.length})</Text>
+                <Button label={showCouponForm ? 'Cancel' : '+ Create Promo Coupon'} variant="accent" onPress={() => setShowCouponForm((v) => !v)} />
               </View>
-              <Button label="Create Coupon" variant="accent" loading={savingCpn} onPress={() => void createCoupon()} />
+              {showCouponForm ? (
+                <View style={{ padding: 12, borderRadius: 10, backgroundColor: '#F0FDFA', borderWidth: 1, borderColor: '#99F6E4', marginBottom: 10 }}>
+                  <View style={styles.grid}>
+                    <FormField label="Coupon Code" required value={cpnCode} onChangeText={(v) => setCpnCode(v.toUpperCase())} placeholder="e.g. LAUNCH30" />
+                    <FormField label="Description" value={cpnDesc} onChangeText={setCpnDesc} placeholder="e.g. 30-day school pilot" />
+                    <NumberField label="Trial Days Granted" required allowDecimal={false} value={cpnDays} onChange={setCpnDays} />
+                    <NumberField label="Max Uses" allowDecimal={false} value={cpnMaxUses} onChange={setCpnMaxUses} />
+                  </View>
+                  <Button label="Create Coupon" variant="accent" loading={savingCpn} onPress={() => void createCoupon()} />
+                </View>
+              ) : null}
               <View style={{ gap: 8, marginTop: 12 }}>
                 {coupons.map((c) => (
                   <View key={c.id} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#F8FAFC' }}>

@@ -51,7 +51,9 @@ export default function ForgotPasswordScreen() {
         })
       });
       setMsg(res.message);
-      setStep('VERIFY');
+      if (res.mode !== 'ADMIN_ASSISTED') {
+        setStep('VERIFY');
+      }
     } catch (e: any) {
       if (e.code === 'WORKSPACE_REQUIRED') {
         setShowWorkspaceField(true);

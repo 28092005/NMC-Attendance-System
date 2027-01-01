@@ -77,6 +77,8 @@ export default function SuperOnboardOrganizationPage() {
     unitCount: number;
     invoiceNumber?: string | null;
     paymentUrl?: string | null;
+    firstTimeAccessCode?: string | null;
+    requiresPaymentBeforeLogin?: boolean;
     totalAmountInr?: number;
     addonsCount?: number;
   } | null>(null);
@@ -428,6 +430,8 @@ export default function SuperOnboardOrganizationPage() {
         unitCount: res.institutions?.length ?? units.length,
         invoiceNumber: res.pricing?.invoice?.invoice_number ?? null,
         paymentUrl: res.pricing?.invoice?.payment_url ?? null,
+        firstTimeAccessCode: res.firstTimeAccessCode ?? null,
+        requiresPaymentBeforeLogin: Boolean(res.requiresPaymentBeforeLogin),
         totalAmountInr: Math.round(Number(res.pricing?.total_amount_paise ?? 0) / 100),
         addonsCount: res.pricing?.selected_addons?.length ?? 0
       });
@@ -473,6 +477,22 @@ export default function SuperOnboardOrganizationPage() {
             <View style={styles.credBox}>
               <Text style={styles.credLine}>Portal URL: /{createdResult.slug}/portal</Text>
               <Text style={styles.credLine}>Units Created: {createdResult.unitCount}</Text>
+              {createdResult.requiresPaymentBeforeLogin ? (
+                <Banner
+                  tone="warning"
+                  message="Portal login is currently LOCKED until the organization pays this invoice via the Payment Link below (or you mark it Paid in Organizations)."
+                />
+              ) : null}
+              {createdResult.firstTimeAccessCode ? (
+                <View style={{ padding: 10, borderRadius: 8, backgroundColor: '#EEF2FF', borderWidth: 1, borderColor: '#6366F1', marginVertical: 6 }}>
+                  <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#3730A3' }}>
+                    FREE TRIAL · ONE-TIME FIRST-LOGIN ACCESS CODE (Asked ONLY once on first sign-in):
+                  </Text>
+                  <Text style={{ fontSize: 18, fontWeight: '900', color: '#0F2747', letterSpacing: 1.5, marginTop: 2 }} selectable>
+                    {createdResult.firstTimeAccessCode}
+                  </Text>
+                </View>
+              ) : null}
               {createdResult.invoiceNumber ? (
                 <Text style={[styles.credLine, { color: '#0F2747' }]}>
                   Invoice: {createdResult.invoiceNumber} · Total to Collect: ₹{Number(createdResult.totalAmountInr ?? 0).toLocaleString('en-IN')}
@@ -517,6 +537,19 @@ export default function SuperOnboardOrganizationPage() {
                   }}
                 />
               </>
+            ) : null}
+            {createdResult.firstTimeAccessCode ? (
+              <Button
+                label="Copy First-Login Access Code"
+                variant="outline"
+                onPress={() => {
+                  const txt = `Portal: /${createdResult.slug}/portal\nFirst-Login Trial Code (one-time): ${createdResult.firstTimeAccessCode}`;
+                  if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
+                    void navigator.clipboard.writeText(txt);
+                  }
+                  setToast('First-Login Access Code copied!');
+                }}
+              />
             ) : null}
             <Button
               label="Copy Credentials"

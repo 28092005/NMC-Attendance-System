@@ -10,7 +10,16 @@ import { useAuth } from '@/state/AuthContext';
 import { useTheme } from '@/theme/ThemeContext';
 import { formatBillingCycle, formatDate, formatNumber, formatStatusLabel, plural } from '@/utils/format';
 
-const STATUS_OPTS = ['ALL', 'ACTIVE', 'TRIAL', 'OVERDUE', 'HOLD', 'ONBOARDING', 'EXPIRED', 'SUSPENDED'];
+const STATUS_OPTS = [
+  { key: 'ALL', label: 'All' },
+  { key: 'ACTIVE', label: 'Active (Paid)' },
+  { key: 'FREE_TRIAL', label: 'Free Trial (₹0)' },
+  { key: 'PAYMENT_PENDING', label: 'Payment Pending' },
+  { key: 'OVERDUE', label: 'Overdue' },
+  { key: 'HOLD', label: 'Hold' },
+  { key: 'SUSPENDED', label: 'Suspended' },
+  { key: 'EXPIRED', label: 'Expired' }
+];
 
 function escapeHtml(val: unknown): string {
   return String(val ?? '')
@@ -1003,12 +1012,12 @@ export default function SuperOrganizationsConsole() {
           <View style={styles.filterPillsWrap}>
             {STATUS_OPTS.map((s) => (
               <Pressable
-                key={s}
-                onPress={() => setStatusFilter(s)}
-                style={[styles.filterPill, statusFilter === s && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}
+                key={s.key}
+                onPress={() => setStatusFilter(s.key)}
+                style={[styles.filterPill, statusFilter === s.key && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}
               >
-                <Text style={{ fontSize: 12, fontWeight: '700', color: statusFilter === s ? '#FFFFFF' : '#334155' }}>
-                  {s === 'ALL' ? 'All Statuses' : formatStatusLabel(s)}
+                <Text style={{ fontSize: 12, fontWeight: '700', color: statusFilter === s.key ? '#FFFFFF' : '#334155' }}>
+                  {s.label}
                 </Text>
               </Pressable>
             ))}
@@ -1035,9 +1044,10 @@ export default function SuperOrganizationsConsole() {
           />
         </View>
         <Text style={{ fontSize: 11.5, color: '#475569', marginBottom: 10 }}>
-          💡 <Text style={{ fontWeight: '700', color: '#7C3AED' }}>Free Trial (₹0)</Text> = complimentary trial (no invoice) ·{' '}
-          <Text style={{ fontWeight: '700', color: '#D97706' }}>Paid Trial (Unpaid)</Text> = paid plan activated in trial pending invoice payment ·{' '}
-          <Text style={{ fontWeight: '700', color: '#DC2626' }}>Hold</Text> = access paused until Resumed or Paid.
+          💡 <Text style={{ fontWeight: '700', color: '#16A34A' }}>Active (Paid)</Text> = paid plan &amp; portal live ·{' '}
+          <Text style={{ fontWeight: '700', color: '#7C3AED' }}>Free Trial (₹0)</Text> = complimentary trial (1st-login code) ·{' '}
+          <Text style={{ fontWeight: '700', color: '#D97706' }}>Payment Pending</Text> = awaiting client checkout (/pay link) ·{' '}
+          <Text style={{ fontWeight: '700', color: '#DC2626' }}>Hold</Text> = paused until Resumed or Paid.
         </Text>
 
         {loading ? (
@@ -1095,14 +1105,18 @@ export default function SuperOrganizationsConsole() {
                       const isFreeTrial =
                         org.status === 'TRIAL' &&
                         (org.active_subscription?.plan_code === 'FREE_TRIAL' || totalPaise === 0);
+                      const isPaymentPending =
+                        org.status === 'ONBOARDING' || (org.status === 'TRIAL' && totalPaise > 0);
                       const statusLabel = isFreeTrial
                         ? 'Free Trial (₹0)'
-                        : org.status === 'TRIAL'
-                          ? 'Paid Trial (Unpaid)'
-                          : formatStatusLabel(org.status);
+                        : isPaymentPending
+                          ? 'Payment Pending'
+                          : org.status === 'ACTIVE'
+                            ? 'Active (Paid)'
+                            : formatStatusLabel(org.status);
                       const statusColor = isFreeTrial
                         ? '#7C3AED'
-                        : org.status === 'TRIAL'
+                        : isPaymentPending
                           ? '#D97706'
                           : org.status === 'ACTIVE'
                             ? '#16A34A'
@@ -1116,9 +1130,9 @@ export default function SuperOrganizationsConsole() {
                             <Text style={{ fontSize: 11, color: '#991B1B', fontWeight: '700', marginTop: 2 }} numberOfLines={1}>
                               Held: {org.hold_reason}
                             </Text>
-                          ) : org.status === 'TRIAL' && !isFreeTrial ? (
+                          ) : isPaymentPending ? (
                             <Text style={{ fontSize: 11, color: '#B45309', fontWeight: '600', marginTop: 2 }}>
-                              Pending invoice payment
+                              Share Pay Link to activate
                             </Text>
                           ) : null}
                         </>

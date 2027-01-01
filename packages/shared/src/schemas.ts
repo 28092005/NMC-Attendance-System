@@ -375,7 +375,7 @@ export const addonPacksSchema = z.object({
 export const productSkuSchema = z.enum(['ATTENDANCE_ONLY', 'HOSTEL_MESS_ONLY', 'FULL_CAMPUS']);
 
 export const subscriptionConfigSchema = z.object({
-  status: z.enum(['TRIAL', 'ACTIVE', 'GRACE', 'EXPIRED', 'CANCELLED']).default('TRIAL'),
+  status: z.enum(['TRIAL', 'PENDING', 'ACTIVE', 'GRACE', 'EXPIRED', 'CANCELLED']).default('TRIAL'),
   billing_cycle: z.enum(['MONTHLY', 'QUARTERLY', 'YEARLY', 'CUSTOM']).default('MONTHLY'),
   coupon_code: z.string().trim().max(60).optional().nullable(),
   start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
@@ -468,7 +468,7 @@ export const updateTenantDetailsSchema = z.object({
 export const updateTenantSubscriptionSchema = z.object({
   plan_id: z.string().uuid(),
   extend_days: z.number().int().min(0).max(3650).optional(),
-  status: z.enum(['ACTIVE', 'TRIAL', 'GRACE', 'EXPIRED', 'CANCELLED']).default('ACTIVE'),
+  status: z.enum(['PENDING', 'ACTIVE', 'TRIAL', 'GRACE', 'EXPIRED', 'CANCELLED']).default('ACTIVE'),
   billing_cycle: z.enum(['MONTHLY', 'QUARTERLY', 'YEARLY', 'CUSTOM']).optional(),
   coupon_code: z.string().trim().max(60).optional().nullable(),
   start_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),

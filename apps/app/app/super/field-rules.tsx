@@ -34,6 +34,7 @@ export default function SuperFieldRulesScreen() {
   const [newKey, setNewKey] = useState('');
   const [newRequired, setNewRequired] = useState(false);
   const [newVisible, setNewVisible] = useState(true);
+  const [showAddForm, setShowAddForm] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -110,6 +111,7 @@ export default function SuperFieldRulesScreen() {
       setNewKey('');
       setNewRequired(false);
       setNewVisible(true);
+      setShowAddForm(false);
       setToast(`Added field "${cleanLabel}" (${cleanKey})`);
     } catch (e: any) {
       setErr(e.message);
@@ -150,41 +152,51 @@ export default function SuperFieldRulesScreen() {
         <LoadingView />
       ) : (
         <>
-          <Card style={{ borderColor: theme.accent, borderWidth: 2 }}>
-            <Text style={{ fontSize: 17, fontWeight: '800', color: theme.text, marginBottom: 12 }}>
-              + Add New Field
-            </Text>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
-              <FormField
-                label="Display Label"
-                required
-                autoComplete="off"
-                placeholder="e.g. Board Affiliation Number"
-                value={newLabel}
-                onChangeText={setNewLabel}
-              />
-              <FormField
-                label="Field Key (auto-generated if blank)"
-                helper={`Will save as: ${toFieldKey(newKey || newLabel) || '—'}`}
-                autoComplete="off"
-                placeholder="e.g. board_affiliation_no"
-                value={newKey}
-                onChangeText={setNewKey}
-              />
-            </View>
-            <ToggleRow
-              label="Required (*)"
-              value={newRequired}
-              onChange={(v) => {
-                setNewRequired(v);
-                if (v) setNewVisible(true);
-              }}
+          <View style={{ flexDirection: 'row', justifyContent: 'flex-end', marginBottom: 10 }}>
+            <Button
+              label={showAddForm ? 'Close Add Field' : '+ Add New Field'}
+              variant={showAddForm ? 'outline' : 'accent'}
+              onPress={() => setShowAddForm((cur) => !cur)}
             />
-            <ToggleRow label="Visible on form" value={newVisible} onChange={setNewVisible} />
-            <View style={{ marginTop: 12 }}>
-              <Button label="Add Field" variant="accent" size="lg" onPress={addField} />
-            </View>
-          </Card>
+          </View>
+          {showAddForm ? (
+            <Card style={{ borderColor: theme.accent, borderWidth: 2 }}>
+              <Text style={{ fontSize: 17, fontWeight: '800', color: theme.text, marginBottom: 12 }}>
+                + Add New Field
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
+                <FormField
+                  label="Display Label"
+                  required
+                  autoComplete="off"
+                  placeholder="e.g. Board Affiliation Number"
+                  value={newLabel}
+                  onChangeText={setNewLabel}
+                />
+                <FormField
+                  label="Field Key (auto-generated if blank)"
+                  helper={`Will save as: ${toFieldKey(newKey || newLabel) || '—'}`}
+                  autoComplete="off"
+                  placeholder="e.g. board_affiliation_no"
+                  value={newKey}
+                  onChangeText={setNewKey}
+                />
+              </View>
+              <ToggleRow
+                label="Required (*)"
+                value={newRequired}
+                onChange={(v) => {
+                  setNewRequired(v);
+                  if (v) setNewVisible(true);
+                }}
+              />
+              <ToggleRow label="Visible on form" value={newVisible} onChange={setNewVisible} />
+              <View style={{ marginTop: 12, flexDirection: 'row', gap: 8 }}>
+                <Button label="Add Field" variant="accent" size="lg" onPress={addField} />
+                <Button label="Cancel" variant="outline" onPress={() => setShowAddForm(false)} />
+              </View>
+            </Card>
+          ) : null}
 
           <Card>
             <Text style={{ fontSize: 17, fontWeight: '800', color: theme.text, marginBottom: 10 }}>

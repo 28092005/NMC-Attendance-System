@@ -29,6 +29,7 @@ export default function LoginScreen() {
   const [loading, setLoading] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
+  const [pendingPayUrl, setPendingPayUrl] = useState<string | null>(null);
 
   useEffect(() => {
     if (Platform.OS === 'web' && typeof window !== 'undefined') {
@@ -44,6 +45,7 @@ export default function LoginScreen() {
 
   const handleLogin = async () => {
     setError(null);
+    setPendingPayUrl(null);
     const fe: Record<string, string> = {};
     if (!identifier.trim()) fe.identifier = 'Required (*): Please enter your email or username.';
     if (!password) fe.password = 'Required (*): Please enter your password.';
@@ -82,6 +84,9 @@ export default function LoginScreen() {
       }
       if (e.code === 'ACCESS_CODE_REQUIRED' || e.code === 'INVALID_ACCESS_CODE') {
         setShowAccessCodeField(true);
+      }
+      if (e.code === 'PAYMENT_REQUIRED' && e.data?.paymentUrl) {
+        setPendingPayUrl(String(e.data.paymentUrl));
       }
       setError(e.message ?? 'Sign-in failed');
     } finally {
@@ -128,6 +133,15 @@ export default function LoginScreen() {
         Enter your registered email or username and password to open your portal.
       </Text>
       {error ? <Banner message={error} tone="error" /> : null}
+      {pendingPayUrl ? (
+        <View style={{ marginBottom: 12 }}>
+          <Button
+            label="Pay Invoice & Activate Workspace →"
+            variant="accent"
+            onPress={() => router.push(pendingPayUrl as any)}
+          />
+        </View>
+      ) : null}
 
       <View style={{ width: '100%', flexDirection: 'column' }}>
         <FormField
