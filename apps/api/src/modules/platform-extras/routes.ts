@@ -255,7 +255,12 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
     return withDbContext({ isSuperAdmin: true }, async (client) => {
       const res = await client.query(
         `SELECT id, provider, display_name, is_active, mode, public_key, secret_hint,
-                webhook_url, webhook_status, routing_note, sort_order, updated_at
+                webhook_url, webhook_status, routing_note, sort_order,
+                COALESCE(platform_fee_percent, 0)::float AS platform_fee_percent,
+                COALESCE(gateway_fee_percent, 0)::float AS gateway_fee_percent,
+                COALESCE(gateway_fixed_paise, 0)::int AS gateway_fixed_paise,
+                COALESCE(pass_fee_to_payer, TRUE) AS pass_fee_to_payer,
+                updated_at
          FROM payment_gateway_configs ORDER BY sort_order ASC`
       );
       return { items: res.rows };
@@ -271,7 +276,11 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
       secret_key: z.string().max(200).nullable().optional(),
       webhook_url: z.string().max(300).nullable().optional(),
       webhook_status: z.enum(['NOT_CONFIGURED', 'TEST_READY', 'CONNECTED', 'MANUAL_VERIFY']).optional(),
-      routing_note: z.string().max(300).optional()
+      routing_note: z.string().max(300).optional(),
+      platform_fee_percent: z.number().min(0).max(25).optional(),
+      gateway_fee_percent: z.number().min(0).max(25).optional(),
+      gateway_fixed_paise: z.number().int().min(0).max(100000).optional(),
+      pass_fee_to_payer: z.boolean().optional()
     }).parse(req.body);
     const updated = await withDbContext({ isSuperAdmin: true }, async (client) => {
       const cur = await client.query('SELECT * FROM payment_gateway_configs WHERE provider = $1 LIMIT 1', [provider]);
@@ -282,9 +291,15 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
       const res = await client.query(
         `UPDATE payment_gateway_configs
          SET is_active=$1, mode=$2, public_key=$3, secret_key_enc=$4, secret_hint=$5,
-             webhook_url=$6, webhook_status=$7, routing_note=$8, updated_at=now()
-         WHERE provider=$9
-         RETURNING id, provider, display_name, is_active, mode, public_key, secret_hint, webhook_url, webhook_status, routing_note, sort_order, updated_at`,
+             webhook_url=$6, webhook_status=$7, routing_note=$8,
+             platform_fee_percent=$9, gateway_fee_percent=$10, gateway_fixed_paise=$11, pass_fee_to_payer=$12,
+             updated_at=now()
+         WHERE provider=$13
+         RETURNING id, provider, display_name, is_active, mode, public_key, secret_hint, webhook_url, webhook_status, routing_note, sort_order,
+                   COALESCE(platform_fee_percent, 0)::float AS platform_fee_percent,
+                   COALESCE(gateway_fee_percent, 0)::float AS gateway_fee_percent,
+                   COALESCE(gateway_fixed_paise, 0)::int AS gateway_fixed_paise,
+                   COALESCE(pass_fee_to_payer, TRUE) AS pass_fee_to_payer, updated_at`,
         [
           body.is_active ?? old.is_active,
           body.mode ?? old.mode,
@@ -294,6 +309,10 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
           body.webhook_url !== undefined ? body.webhook_url : old.webhook_url,
           body.webhook_status ?? old.webhook_status,
           body.routing_note ?? old.routing_note,
+          body.platform_fee_percent ?? Number(old.platform_fee_percent ?? 0),
+          body.gateway_fee_percent ?? Number(old.gateway_fee_percent ?? 0),
+          body.gateway_fixed_paise ?? Number(old.gateway_fixed_paise ?? 0),
+          body.pass_fee_to_payer ?? Boolean(old.pass_fee_to_payer ?? true),
           provider
         ]
       );

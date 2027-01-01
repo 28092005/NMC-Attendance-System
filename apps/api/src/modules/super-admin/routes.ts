@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
@@ -716,15 +717,17 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
         ...resolvedAddons.map((a) => `Add-On: ${a.name} (${a.billing_unit}) — ₹${(a.price_paise / 100).toLocaleString('en-IN')}`),
         `Total: ₹${(totalPaise / 100).toLocaleString('en-IN')}`
       ];
+      const payToken = totalPaise > 0 ? `pay_${crypto.randomBytes(12).toString('hex')}` : null;
       const invRes = await client.query(
-        `INSERT INTO invoices (tenant_id, subscription_id, invoice_number, amount_paise, currency, status, due_date, notes, paid_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7::date,$8,$9)
-         RETURNING id, invoice_number, amount_paise, status, due_date`,
+        `INSERT INTO invoices (tenant_id, subscription_id, invoice_number, amount_paise, net_amount_paise, payment_link_token, currency, status, due_date, notes, paid_at)
+         VALUES ($1,$2,$3,$4,$4,$5,$6,$7,$8::date,$9,$10)
+         RETURNING id, invoice_number, amount_paise, net_amount_paise, payment_link_token, status, due_date`,
         [
           tenant.id,
           subInsertRes.rows[0].id,
           invNum,
           totalPaise,
+          payToken,
           plan.currency || 'INR',
           totalPaise === 0 ? 'PAID' : 'ISSUED',
           dueDate,
@@ -732,7 +735,10 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
           totalPaise === 0 ? new Date().toISOString() : null
         ]
       );
-      const invoice = invRes.rows[0];
+      const invoice = {
+        ...invRes.rows[0],
+        payment_url: payToken ? `/pay?token=${payToken}` : null
+      };
 
       const createdInstitutions: any[] = [];
       for (const unit of normalizedUnits) {

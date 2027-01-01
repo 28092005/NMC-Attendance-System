@@ -1,9 +1,10 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import React, { useCallback, useEffect, useState } from 'react';
-import { Image, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
 import { apiRequest, API_BASE_URL } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
+import { SuperFlowGuide } from '@/components/SuperFlowGuide';
 import { Badge, Banner, Button, Card, FormField, LoadingView, NumberField, Toast } from '@/components/ui';
 import { useAuth } from '@/state/AuthContext';
 import { useTheme } from '@/theme/ThemeContext';
@@ -369,6 +370,13 @@ export default function SuperOrganizationsConsole() {
   const [paidAmount, setPaidAmount] = useState<number | null>(null);
   const [paidRef, setPaidRef] = useState('');
   const [paidDate, setPaidDate] = useState(new Date().toISOString().slice(0, 10));
+  const [payLinkModal, setPayLinkModal] = useState<{
+    orgName: string;
+    invoiceNumber: string;
+    amountInr: number;
+    paymentUrl: string;
+    status: string;
+  } | null>(null);
 
   const loadAll = useCallback(async (page = 1) => {
     setLoading(true);
@@ -434,9 +442,10 @@ export default function SuperOrganizationsConsole() {
   const allVisibleSelected = visibleOrgIds.length > 0 && selectedVisibleCount === visibleOrgIds.length;
   const someVisibleSelected = selectedVisibleCount > 0 && !allVisibleSelected;
   const selectedOrgs = orgs.filter((o) => selectedOrgIds.has(String(o.id)));
-  const selectedOverdueOrgs = selectedOrgs.filter((o) => Boolean(o.is_overdue_eligible) && o.status !== 'HOLD');
-  const selectedNonOverdueOrgs = selectedOrgs.filter((o) => !o.is_overdue_eligible && o.status !== 'HOLD');
-  const selectedAlreadyHeldOrgs = selectedOrgs.filter((o) => o.status === 'HOLD');
+  const selectedOverdueOrgs = selectedOrgs.filter((o) => Boolean(o.is_overdue_eligible) && o.status !== 'HOLD' && o.status !== 'SUSPENDED');
+  const selectedNonOverdueOrgs = selectedOrgs.filter((o) => !o.is_overdue_eligible && o.status !== 'HOLD' && o.status !== 'SUSPENDED');
+  const selectedAlreadyHeldOrgs = selectedOrgs.filter((o) => o.status === 'HOLD' || o.status === 'SUSPENDED');
+  const selectedNonHeldOrgs = selectedOrgs.filter((o) => o.status !== 'HOLD' && o.status !== 'SUSPENDED');
 
   const toggleSelectOrg = (id: string) => {
     setSelectedOrgIds((prev) => {
@@ -513,6 +522,27 @@ export default function SuperOrganizationsConsole() {
       setShowBulkHoldPanel(false);
       setSelectedOrgIds(new Set());
       setForceNonOverdueHold(false);
+      await loadAll(pagination.page);
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setBulkBusy(false);
+    }
+  };
+
+  const confirmBulkResume = async () => {
+    const heldIds = selectedAlreadyHeldOrgs.map((o) => String(o.id));
+    if (!heldIds.length) return;
+    setBulkBusy(true);
+    setErr(null);
+    try {
+      const res = await apiRequest<any>('/api/v1/super/organizations/bulk-resume', {
+        method: 'POST',
+        body: JSON.stringify({ orgIds: heldIds })
+      });
+      setToast(`Resumed ${plural(res.resumedCount ?? heldIds.length, 'organization')} back to Active!`);
+      setSelectedOrgIds(new Set());
+      setShowBulkHoldPanel(false);
       await loadAll(pagination.page);
     } catch (e: any) {
       setErr(e.message);
@@ -600,10 +630,41 @@ export default function SuperOrganizationsConsole() {
         method: 'POST',
         body: JSON.stringify({ amount_inr: chargeAmount ?? 0, due_date: chargeDue })
       });
+      const urlPath = inv.payment_url || (inv.payment_link_token ? `/pay?token=${inv.payment_link_token}` : null);
       setToast(`Invoice ${inv.invoice_number} created`);
+      if (urlPath) {
+        setPayLinkModal({
+          orgName: chargeTarget.display_name,
+          invoiceNumber: inv.invoice_number,
+          amountInr: Math.round(Number(inv.amount_paise ?? (chargeAmount ?? 0) * 100) / 100),
+          paymentUrl: urlPath,
+          status: inv.status || 'ISSUED'
+        });
+      }
       setChargeTarget(null);
+      await loadAll(pagination.page);
     } catch (e: any) {
       setErr(e.message);
+    }
+  };
+
+  const openOrCreatePayLink = async (org: any) => {
+    setErr(null);
+    try {
+      const inv = await apiRequest<any>(`/api/v1/super/organizations/${org.id}/payment-link`, {
+        method: 'POST',
+        body: '{}'
+      });
+      const urlPath = inv.payment_url || `/pay?token=${inv.payment_link_token}`;
+      setPayLinkModal({
+        orgName: org.display_name,
+        invoiceNumber: inv.invoice_number,
+        amountInr: Math.round(Number(inv.amount_paise ?? 0) / 100),
+        paymentUrl: urlPath,
+        status: inv.status || 'ISSUED'
+      });
+    } catch (e: any) {
+      setErr(e.message || 'Could not generate payment link');
     }
   };
 
@@ -803,6 +864,9 @@ export default function SuperOrganizationsConsole() {
         </Card>
       </View>
 
+      {/* Super Admin Sequential Workflow Guide */}
+      <SuperFlowGuide current="tenants" />
+
       {/* Organizations List Card */}
       <Card>
         <View style={styles.tableHeaderRow}>
@@ -821,11 +885,23 @@ export default function SuperOrganizationsConsole() {
               </View>
             ) : null}
           </View>
-          <Button
-            label={selectedOrgIds.size > 0 ? `Apply overdue holds (${selectedOrgIds.size})` : 'Apply overdue holds'}
-            variant="outline"
-            onPress={openBulkHold}
-          />
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            {selectedAlreadyHeldOrgs.length > 0 ? (
+              <Button
+                label={`Resume Selected (${selectedAlreadyHeldOrgs.length})`}
+                variant="accent"
+                loading={bulkBusy}
+                onPress={confirmBulkResume}
+              />
+            ) : null}
+            {selectedOrgIds.size === 0 || selectedNonHeldOrgs.length > 0 ? (
+              <Button
+                label={selectedNonHeldOrgs.length > 0 ? `Apply holds (${selectedNonHeldOrgs.length})` : 'Apply overdue holds'}
+                variant="outline"
+                onPress={openBulkHold}
+              />
+            ) : null}
+          </View>
         </View>
 
         <View style={styles.selectAllBar}>
@@ -958,6 +1034,11 @@ export default function SuperOrganizationsConsole() {
             }}
           />
         </View>
+        <Text style={{ fontSize: 11.5, color: '#475569', marginBottom: 10 }}>
+          💡 <Text style={{ fontWeight: '700', color: '#7C3AED' }}>Free Trial (₹0)</Text> = complimentary trial (no invoice) ·{' '}
+          <Text style={{ fontWeight: '700', color: '#D97706' }}>Paid Trial (Unpaid)</Text> = paid plan activated in trial pending invoice payment ·{' '}
+          <Text style={{ fontWeight: '700', color: '#DC2626' }}>Hold</Text> = access paused until Resumed or Paid.
+        </Text>
 
         {loading ? (
           <LoadingView />
@@ -1009,16 +1090,40 @@ export default function SuperOrganizationsConsole() {
 
                   {/* Status + Admin */}
                   <View style={[styles.colMeta, isPhone && { width: '100%', minWidth: 0, flexBasis: '100%' }]}>
-                    <Badge
-                      label={formatStatusLabel(org.status)}
-                      color={
-                        org.status === 'ACTIVE'
-                          ? '#16A34A'
-                          : org.status === 'HOLD' || org.status === 'OVERDUE'
-                            ? '#DC2626'
-                            : '#EA580C'
-                      }
-                    />
+                    {(() => {
+                      const totalPaise = Number(org.total_amount_paise ?? org.active_subscription?.price_paise ?? 0);
+                      const isFreeTrial =
+                        org.status === 'TRIAL' &&
+                        (org.active_subscription?.plan_code === 'FREE_TRIAL' || totalPaise === 0);
+                      const statusLabel = isFreeTrial
+                        ? 'Free Trial (₹0)'
+                        : org.status === 'TRIAL'
+                          ? 'Paid Trial (Unpaid)'
+                          : formatStatusLabel(org.status);
+                      const statusColor = isFreeTrial
+                        ? '#7C3AED'
+                        : org.status === 'TRIAL'
+                          ? '#D97706'
+                          : org.status === 'ACTIVE'
+                            ? '#16A34A'
+                            : org.status === 'HOLD' || org.status === 'OVERDUE' || org.status === 'SUSPENDED'
+                              ? '#DC2626'
+                              : '#EA580C';
+                      return (
+                        <>
+                          <Badge label={statusLabel} color={statusColor} />
+                          {org.status === 'HOLD' && org.hold_reason ? (
+                            <Text style={{ fontSize: 11, color: '#991B1B', fontWeight: '700', marginTop: 2 }} numberOfLines={1}>
+                              Held: {org.hold_reason}
+                            </Text>
+                          ) : org.status === 'TRIAL' && !isFreeTrial ? (
+                            <Text style={{ fontSize: 11, color: '#B45309', fontWeight: '600', marginTop: 2 }}>
+                              Pending invoice payment
+                            </Text>
+                          ) : null}
+                        </>
+                      );
+                    })()}
                     <Text style={{ fontSize: 12, color: '#334155', marginTop: 4 }}>
                       {org.admin_email ?? org.primary_contact_email}
                     </Text>
@@ -1085,12 +1190,18 @@ export default function SuperOrganizationsConsole() {
                     <Pressable style={styles.actBtn} onPress={() => handleExportCsv(org)}>
                       <Text style={styles.actText}>Export</Text>
                     </Pressable>
-                    {org.status === 'HOLD' ? (
-                      <Pressable style={[styles.actBtn, { borderColor: '#16A34A' }]} onPress={() => resumeOrg(org)}>
-                        <Text style={[styles.actText, { color: '#166534' }]}>Resume</Text>
+                    {org.status === 'HOLD' || org.status === 'SUSPENDED' ? (
+                      <Pressable style={[styles.actBtn, { borderColor: '#16A34A', backgroundColor: '#DCFCE7' }]} onPress={() => resumeOrg(org)}>
+                        <Text style={[styles.actText, { color: '#166534' }]}>✓ Resume</Text>
                       </Pressable>
                     ) : (
-                      <Pressable style={[styles.actBtn, { borderColor: '#DC2626' }]} onPress={() => setHoldTarget(org)}>
+                      <Pressable
+                        style={[styles.actBtn, { borderColor: '#DC2626' }]}
+                        onPress={() => {
+                          setHoldReason(org.hold_reason || 'Overdue payment');
+                          setHoldTarget(org);
+                        }}
+                      >
                         <Text style={[styles.actText, { color: '#991B1B' }]}>Hold</Text>
                       </Pressable>
                     )}
@@ -1108,6 +1219,14 @@ export default function SuperOrganizationsConsole() {
                     >
                       <Text style={styles.actText}>Charge</Text>
                     </Pressable>
+                    {Number(org.total_amount_paise ?? org.active_subscription?.price_paise ?? 0) > 0 || org.latest_invoice?.status === 'ISSUED' ? (
+                      <Pressable
+                        style={[styles.actBtn, { borderColor: '#0D9488', backgroundColor: '#F0FDFA' }]}
+                        onPress={() => void openOrCreatePayLink(org)}
+                      >
+                        <Text style={[styles.actText, { color: '#0F766E' }]}>Pay Link</Text>
+                      </Pressable>
+                    ) : null}
                     <Pressable
                       style={[styles.actBtn, { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}
                       onPress={() => {
@@ -1328,51 +1447,125 @@ export default function SuperOrganizationsConsole() {
         </View>
       ) : null}
 
-      {holdTarget ? (
-        <Card style={{ borderColor: '#DC2626', borderWidth: 2 }}>
-          <Text style={{ fontSize: 16, fontWeight: '800', color: '#991B1B', marginBottom: 8 }}>
-            Put "{holdTarget.display_name}" on HOLD
-          </Text>
-          <FormField label="Reason for Hold" required value={holdReason} onChangeText={setHoldReason} placeholder="e.g. Overdue payment" />
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            <Button label="Confirm Hold" variant="danger" onPress={confirmHold} />
-            <Button label="Cancel" variant="outline" onPress={() => setHoldTarget(null)} />
-          </View>
-        </Card>
-      ) : null}
+      <Modal visible={Boolean(holdTarget)} transparent animationType="fade" onRequestClose={() => setHoldTarget(null)}>
+        <View style={styles.modalBackdrop}>
+          <Card style={{ width: '100%', maxWidth: 480, borderColor: '#DC2626', borderWidth: 2 }}>
+            <Text style={{ fontSize: 17, fontWeight: '900', color: '#991B1B', marginBottom: 4 }}>
+              Put "{holdTarget?.display_name}" on HOLD
+            </Text>
+            <Text style={{ fontSize: 12.5, color: '#475569', marginBottom: 10 }}>
+              Portal access &amp; logins are paused immediately until you click Resume or record payment.
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+              {['Overdue payment', 'Trial expired', 'Over usage limit', 'Pending KYC verification'].map((preset) => (
+                <Pressable
+                  key={preset}
+                  onPress={() => setHoldReason(preset)}
+                  style={[styles.filterPill, holdReason === preset && { backgroundColor: '#FEE2E2', borderColor: '#DC2626' }]}
+                >
+                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#991B1B' }}>{preset}</Text>
+                </Pressable>
+              ))}
+            </View>
+            <FormField label="Reason for Hold" required value={holdReason} onChangeText={setHoldReason} placeholder="e.g. Overdue payment" />
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+              <Button label="Confirm Hold" variant="danger" onPress={confirmHold} />
+              <Button label="Cancel" variant="outline" onPress={() => setHoldTarget(null)} />
+            </View>
+          </Card>
+        </View>
+      </Modal>
 
-      {chargeTarget ? (
-        <Card style={{ borderColor: '#0F2747', borderWidth: 2 }}>
-          <Text style={{ fontSize: 16, fontWeight: '800', color: '#0F2747', marginBottom: 8 }}>
-            Charge / Create Invoice for {chargeTarget.display_name}
-          </Text>
-          <View style={styles.grid}>
-            <NumberField label="Amount (INR)" required value={chargeAmount} onChange={setChargeAmount} />
-            <CalendarDatePickerField label="Due Date" required value={chargeDue} onChange={setChargeDue} />
-          </View>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            <Button label="Issue Invoice" variant="primary" onPress={submitCharge} />
-            <Button label="Cancel" variant="outline" onPress={() => setChargeTarget(null)} />
-          </View>
-        </Card>
-      ) : null}
+      <Modal visible={Boolean(chargeTarget)} transparent animationType="fade" onRequestClose={() => setChargeTarget(null)}>
+        <View style={styles.modalBackdrop}>
+          <Card style={{ width: '100%', maxWidth: 500, borderColor: '#0F2747', borderWidth: 2 }}>
+            <Text style={{ fontSize: 17, fontWeight: '900', color: '#0F2747', marginBottom: 4 }}>
+              Charge &amp; Create Payment Link — {chargeTarget?.display_name}
+            </Text>
+            <Text style={{ fontSize: 12.5, color: '#475569', marginBottom: 10 }}>
+              Creates a net receivable invoice &amp; shareable checkout link supporting Razorpay, Stripe, 0% UPI &amp; Bank Transfer.
+            </Text>
+            <View style={styles.grid}>
+              <NumberField label="Net Bill Amount (INR)" required value={chargeAmount} onChange={setChargeAmount} />
+              <CalendarDatePickerField label="Due Date" required value={chargeDue} onChange={setChargeDue} />
+            </View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+              <Button label="Issue Invoice & Generate Link" variant="primary" onPress={submitCharge} />
+              <Button label="Cancel" variant="outline" onPress={() => setChargeTarget(null)} />
+            </View>
+          </Card>
+        </View>
+      </Modal>
 
-      {paidTarget ? (
-        <Card style={{ borderColor: '#16A34A', borderWidth: 2 }}>
-          <Text style={{ fontSize: 16, fontWeight: '800', color: '#166534', marginBottom: 8 }}>
-            Mark Paid (Manual Payment) — {paidTarget.display_name}
-          </Text>
-          <View style={styles.grid}>
-            <NumberField label="Amount (INR)" required value={paidAmount} onChange={setPaidAmount} />
-            <FormField label="Reference Number" required value={paidRef} onChangeText={setPaidRef} placeholder="UTR / Cheque / Receipt #" />
-            <CalendarDatePickerField label="Paid On" required value={paidDate} onChange={setPaidDate} />
-          </View>
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            <Button label="Record Payment & Activate" variant="accent" onPress={submitMarkPaid} />
-            <Button label="Cancel" variant="outline" onPress={() => setPaidTarget(null)} />
-          </View>
-        </Card>
-      ) : null}
+      <Modal visible={Boolean(paidTarget)} transparent animationType="fade" onRequestClose={() => setPaidTarget(null)}>
+        <View style={styles.modalBackdrop}>
+          <Card style={{ width: '100%', maxWidth: 520, borderColor: '#16A34A', borderWidth: 2 }}>
+            <Text style={{ fontSize: 17, fontWeight: '900', color: '#166534', marginBottom: 8 }}>
+              Mark Paid (Manual Payment) — {paidTarget?.display_name}
+            </Text>
+            <View style={styles.grid}>
+              <NumberField label="Amount (INR)" required value={paidAmount} onChange={setPaidAmount} />
+              <FormField label="Reference Number" required value={paidRef} onChangeText={setPaidRef} placeholder="UTR / Cheque / Receipt #" />
+              <CalendarDatePickerField label="Paid On" required value={paidDate} onChange={setPaidDate} />
+            </View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+              <Button label="Record Payment & Activate" variant="accent" onPress={submitMarkPaid} />
+              <Button label="Cancel" variant="outline" onPress={() => setPaidTarget(null)} />
+            </View>
+          </Card>
+        </View>
+      </Modal>
+
+      <Modal visible={Boolean(payLinkModal)} transparent animationType="fade" onRequestClose={() => setPayLinkModal(null)}>
+        <View style={styles.modalBackdrop}>
+          <Card style={{ width: '100%', maxWidth: 520, borderColor: '#0D9488', borderWidth: 2 }}>
+            <Text style={{ fontSize: 11, fontWeight: '900', color: '#0D9488', letterSpacing: 1 }}>SHAREABLE CLIENT PAYMENT LINK</Text>
+            <Text style={{ fontSize: 18, fontWeight: '900', color: '#0F2747', marginTop: 4 }}>
+              {payLinkModal?.orgName} — {payLinkModal?.invoiceNumber}
+            </Text>
+            <Text style={{ fontSize: 13, color: '#334155', marginTop: 4, marginBottom: 10 }}>
+              Net Bill: ₹{formatNumber(payLinkModal?.amountInr ?? 0)} ({payLinkModal?.status}) · Client sees 0% Fee UPI/Bank options &amp; auto grossed-up card checkout.
+            </Text>
+            <View style={{ padding: 12, borderRadius: 10, backgroundColor: '#F0FDFA', borderWidth: 1, borderColor: '#99F6E4', marginBottom: 12 }}>
+              <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#0F2747' }} selectable>
+                {Platform.OS === 'web' && typeof window !== 'undefined'
+                  ? `${window.location.origin}${payLinkModal?.paymentUrl ?? ''}`
+                  : payLinkModal?.paymentUrl}
+              </Text>
+            </View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              <Button
+                label="Copy Payment Link"
+                variant="accent"
+                onPress={() => {
+                  const full =
+                    Platform.OS === 'web' && typeof window !== 'undefined'
+                      ? `${window.location.origin}${payLinkModal?.paymentUrl ?? ''}`
+                      : payLinkModal?.paymentUrl ?? '';
+                  if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
+                    void navigator.clipboard.writeText(full);
+                  }
+                  setToast('Client Payment Link copied!');
+                }}
+              />
+              <Button
+                label="Open Checkout Page"
+                variant="primary"
+                onPress={() => {
+                  if (payLinkModal?.paymentUrl) {
+                    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                      window.open(payLinkModal.paymentUrl, '_blank');
+                    } else {
+                      router.push(payLinkModal.paymentUrl as any);
+                    }
+                  }
+                }}
+              />
+              <Button label="Close" variant="outline" onPress={() => setPayLinkModal(null)} />
+            </View>
+          </Card>
+        </View>
+      </Modal>
 
       <Toast message={toast} onDismiss={() => setToast(null)} />
     </AppShell>

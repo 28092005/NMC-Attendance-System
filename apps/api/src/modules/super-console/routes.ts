@@ -177,6 +177,11 @@ export function registerSuperConsoleRoutes(app: FastifyInstance): void {
              WHERE s.tenant_id = t.id AND s.grace_ends_at < now() AND s.status IN ('ACTIVE','GRACE','EXPIRED')
            )) AS is_overdue_eligible,
            (SELECT b.logo_object_key FROM branding_configs b WHERE b.tenant_id = t.id ORDER BY b.updated_at DESC LIMIT 1) AS logo_object_key,
+           (SELECT json_build_object(
+             'id', inv.id, 'invoice_number', inv.invoice_number, 'status', inv.status,
+             'amount_paise', inv.amount_paise, 'due_date', inv.due_date,
+             'payment_link_token', inv.payment_link_token, 'notes', inv.notes
+           ) FROM invoices inv WHERE inv.tenant_id = t.id ORDER BY inv.created_at DESC LIMIT 1) AS latest_invoice,
            (SELECT COALESCE(json_agg(f.key ORDER BY f.sort_order), '[]'::json)
             FROM subscriptions s
             JOIN plan_features pf ON pf.plan_id = s.plan_id AND pf.is_included = TRUE
@@ -393,6 +398,43 @@ export function registerSuperConsoleRoutes(app: FastifyInstance): void {
     return reply.send(row);
   });
 
+  app.post('/api/v1/super/organizations/bulk-resume', { preHandler }, async (req) => {
+    const u = req.authUser!;
+    const { orgIds } = z.object({ orgIds: z.array(z.string().uuid()).min(1).max(200) }).parse(req.body ?? {});
+    return withDbContext({ isSuperAdmin: true, userId: u.id }, async (client) => {
+      const res = await client.query<{ id: string; display_name: string }>(
+        `UPDATE tenants SET status='ACTIVE', hold_reason=NULL, held_at=NULL
+         WHERE id = ANY($1::uuid[]) AND status IN ('HOLD', 'SUSPENDED')
+         RETURNING id, display_name`,
+        [orgIds]
+      );
+      if (res.rowCount) {
+        await client.query(
+          `INSERT INTO super_notifications (category, title, body)
+           VALUES ('STATUS_CHANGE', $1, $2)`,
+          [
+            `Resumed ${res.rowCount} organization(s)`,
+            `Reactivated by Super Admin: ${res.rows.map((r) => r.display_name).join(', ')}`
+          ]
+        );
+        for (const org of res.rows) {
+          await writeAuditLog(client, {
+            tenantId: org.id,
+            actorType: 'SUPER_ADMIN',
+            actorId: u.id,
+            actorLabel: u.name,
+            action: 'ORGANIZATION_RESUMED',
+            entityType: 'tenants',
+            entityId: org.id,
+            newValue: { status: 'ACTIVE', bulk: true },
+            ipAddress: req.ip
+          });
+        }
+      }
+      return { ok: true, resumedCount: res.rowCount ?? 0, organizations: res.rows };
+    });
+  });
+
   app.post('/api/v1/super/organizations/:id/resume', { preHandler }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const u = req.authUser!;
@@ -559,10 +601,11 @@ export function registerSuperConsoleRoutes(app: FastifyInstance): void {
     });
 
     const created = await withDbContext({ isSuperAdmin: true, userId: u.id }, async (client) => {
+      const payToken = `pay_${crypto.randomBytes(12).toString('hex')}`;
       const res = await client.query(
-        `INSERT INTO invoices (tenant_id, invoice_number, amount_paise, status, due_date, notes, provider_order_id, created_by)
-         VALUES ($1,$2,$3,'ISSUED',$4,$5,$6,$7) RETURNING *`,
-        [id, invoiceNumber, amountPaise, body.due_date, body.notes ?? null, order.providerOrderId, u.id]
+        `INSERT INTO invoices (tenant_id, invoice_number, amount_paise, net_amount_paise, payment_link_token, status, due_date, notes, provider_order_id, created_by)
+         VALUES ($1,$2,$3,$3,$4,'ISSUED',$5,$6,$7,$8) RETURNING *`,
+        [id, invoiceNumber, amountPaise, payToken, body.due_date, body.notes ?? null, order.providerOrderId, u.id]
       );
       await writeAuditLog(client, {
         tenantId: id,
@@ -575,9 +618,66 @@ export function registerSuperConsoleRoutes(app: FastifyInstance): void {
         newValue: res.rows[0],
         ipAddress: req.ip
       });
-      return res.rows[0];
+      return { ...res.rows[0], payment_url: `/pay?token=${payToken}` };
     });
     return reply.code(201).send(created);
+  });
+
+  // Mint or return a shareable Payment Link for an org's latest unpaid invoice (or generate one from their current plan + add-ons)
+  app.post('/api/v1/super/organizations/:id/payment-link', { preHandler }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const u = req.authUser!;
+    const out = await withDbContext({ isSuperAdmin: true, userId: u.id }, async (client) => {
+      const existing = await client.query(
+        `SELECT * FROM invoices
+         WHERE tenant_id = $1 AND status IN ('ISSUED', 'OVERDUE', 'DRAFT')
+         ORDER BY created_at DESC LIMIT 1`,
+        [id]
+      );
+      if (existing.rowCount) {
+        const inv = existing.rows[0];
+        let token = inv.payment_link_token;
+        if (!token) {
+          token = `pay_${crypto.randomBytes(12).toString('hex')}`;
+          await client.query(
+            `UPDATE invoices SET payment_link_token = $1, net_amount_paise = COALESCE(net_amount_paise, amount_paise) WHERE id = $2`,
+            [token, inv.id]
+          );
+        }
+        return { ...inv, payment_link_token: token, payment_url: `/pay?token=${token}` };
+      }
+      const subRes = await client.query(
+        `SELECT t.slug, t.selected_addons, s.id AS sub_id, s.billing_cycle, p.name AS plan_name, p.price_paise, p.currency
+         FROM tenants t
+         LEFT JOIN subscriptions s ON s.tenant_id = t.id
+         LEFT JOIN plans p ON p.id = s.plan_id
+         WHERE t.id = $1
+         ORDER BY s.created_at DESC NULLS LAST LIMIT 1`,
+        [id]
+      );
+      if (!subRes.rowCount) return null;
+      const row = subRes.rows[0];
+      const basePaise = Number(row.price_paise ?? 0);
+      const addons: any[] = Array.isArray(row.selected_addons) ? row.selected_addons : [];
+      const addonsPaise = addons.reduce((acc, a) => acc + Number(a?.price_paise ?? 0), 0);
+      const totalPaise = basePaise + addonsPaise;
+      const token = `pay_${crypto.randomBytes(12).toString('hex')}`;
+      const invNum = `INV-${new Date().getFullYear()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+      const due = new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10);
+      const notes = [
+        row.plan_name ? `Plan: ${row.plan_name} (${row.billing_cycle || 'CUSTOM'}) — ₹${(basePaise / 100).toLocaleString('en-IN')}` : 'Subscription Invoice',
+        ...addons.map((a) => `Add-On: ${a.name} — ₹${(Number(a.price_paise ?? 0) / 100).toLocaleString('en-IN')}`),
+        `Total Net Payable: ₹${(totalPaise / 100).toLocaleString('en-IN')}`
+      ].join('\n');
+      const ins = await client.query(
+        `INSERT INTO invoices (tenant_id, subscription_id, invoice_number, amount_paise, net_amount_paise, payment_link_token, currency, status, due_date, notes, created_by)
+         VALUES ($1,$2,$3,$4,$4,$5,$6,$7,$8::date,$9,$10) RETURNING *`,
+        [id, row.sub_id ?? null, invNum, totalPaise, token, row.currency || 'INR', totalPaise === 0 ? 'PAID' : 'ISSUED', due, notes, u.id]
+      );
+      return { ...ins.rows[0], payment_url: `/pay?token=${token}` };
+    });
+    if (!out) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Organization not found' });
+    return reply.send(out);
   });
 
   app.post('/api/v1/super/organizations/:id/mark-paid', { preHandler }, async (req, reply) => {

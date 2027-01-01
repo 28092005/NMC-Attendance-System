@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { computeGatewayFeeBreakdown } from '@campus/shared';
 import { apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
+import { SuperFlowGuide } from '@/components/SuperFlowGuide';
 import { Badge, Banner, Button, Card, FormField, LoadingView, NumberField, Toast, ToggleRow } from '@/components/ui';
 import { useTheme } from '@/theme/ThemeContext';
 import { formatNumber, plural } from '@/utils/format';
@@ -33,6 +35,7 @@ export default function SuperPlansScreen() {
   const [addingFeat, setAddingFeat] = useState(false);
 
   const [loading, setLoading] = useState(true);
+  const [showPlanEditor, setShowPlanEditor] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -166,7 +169,11 @@ export default function SuperPlansScreen() {
           ...(gwSecrets[gw.provider]?.trim() ? { secret_key: gwSecrets[gw.provider].trim() } : {}),
           webhook_url: gw.webhook_url ?? null,
           webhook_status: gw.webhook_status,
-          routing_note: gw.routing_note ?? ''
+          routing_note: gw.routing_note ?? '',
+          platform_fee_percent: Number(gw.platform_fee_percent ?? 0),
+          gateway_fee_percent: Number(gw.gateway_fee_percent ?? 0),
+          gateway_fixed_paise: Math.round(Number(gw.gateway_fixed_paise ?? 0)),
+          pass_fee_to_payer: gw.pass_fee_to_payer !== false
         })
       });
       setGwSecrets((cur) => ({ ...cur, [gw.provider]: '' }));
@@ -362,6 +369,14 @@ export default function SuperPlansScreen() {
       max_institutions: p.max_institutions,
       is_active: p.is_active
     });
+    setShowPlanEditor(true);
+  };
+
+  const openCreateNewPlan = () => {
+    setEditingId(null);
+    setFieldErrors({});
+    setForm(emptyForm);
+    setShowPlanEditor(true);
   };
 
   const savePlanFeatures = async () => {
@@ -466,6 +481,7 @@ export default function SuperPlansScreen() {
         setToast(`Plan "${form.name}" created & audit logged!`);
       }
       setEditingId(null);
+      setShowPlanEditor(false);
       setFieldErrors({});
       setForm(emptyForm);
       await load();
@@ -480,17 +496,17 @@ export default function SuperPlansScreen() {
 
   return (
     <AppShell
-      title="Plans & Packages"
-      subtitle="Click any plan to inspect & edit its included features — synced automatically to Public Plans & Org Admins"
+      title="Plans, Add-Ons & Gateways"
+      subtitle="Click any plan to edit ONLY its settings & features, or click + Create New Plan"
       headerRight={
         <Button
-          label={editingId ? 'Save Plan Changes' : 'Save New Plan'}
+          label="+ Create New Plan"
           variant="accent"
-          loading={saving}
-          onPress={savePlan}
+          onPress={openCreateNewPlan}
         />
       }
     >
+      <SuperFlowGuide current="plans" />
       {err ? <Banner message={err} tone="error" /> : null}
       {loading ? (
         <LoadingView />
@@ -505,7 +521,7 @@ export default function SuperPlansScreen() {
               return (
                 <Pressable
                   key={p.id}
-                  onPress={() => selectPlan(p)}
+                  onPress={() => startEdit(p)}
                   style={[
                     styles.planCard,
                     {
@@ -518,7 +534,7 @@ export default function SuperPlansScreen() {
                   <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
                     <Badge label={p.code} color={theme.accent} />
                     <Badge label={p.is_active ? 'ACTIVE' : 'HIDDEN'} color={p.is_active ? '#16A34A' : '#64748B'} />
-                    {isSelected ? <Badge label="VIEWING DETAILS" color={theme.primary} /> : null}
+                    {editingId === p.id && showPlanEditor ? <Badge label="EDITING" color={theme.primary} /> : null}
                   </View>
                   <Text style={{ fontSize: 19, fontWeight: '900', color: theme.text, marginTop: 8 }}>{p.name}</Text>
                   <Text style={{ fontSize: 22, fontWeight: '900', color: theme.primary, marginVertical: 4 }}>
@@ -529,160 +545,148 @@ export default function SuperPlansScreen() {
                     {plural(p.max_devices, 'device')} · {plural(p.max_institutions, 'unit')}
                   </Text>
                   <Text style={{ fontSize: 12, fontWeight: '700', color: '#0D9488', marginBottom: 10 }}>
-                    {incCount} of {totalCount} features included · Click card to view/edit features
+                    {incCount} of {totalCount} features included
                   </Text>
-                  <Button label="Edit Plan Details" variant="outline" onPress={() => startEdit(p)} />
+                  <Button label="Edit Plan & Features" variant={editingId === p.id && showPlanEditor ? 'primary' : 'outline'} onPress={() => startEdit(p)} />
                 </Pressable>
               );
             })}
           </View>
 
-          {/* Selected Plan Details & Feature Toggle Panel */}
-          {selectedPlan ? (
-            <Card style={{ borderColor: theme.accent, borderWidth: 2 }}>
+          {/* Unified Plan Editor (Opens ONLY when clicking + Create New Plan OR Edit Plan & Features on a card) */}
+          {showPlanEditor ? (
+            <Card style={{ borderColor: theme.primary, borderWidth: 2, backgroundColor: '#FFFFFF' }}>
               <View style={styles.panelHead}>
                 <View style={{ flex: 1, minWidth: 220 }}>
                   <Text style={{ fontSize: 11, fontWeight: '800', color: '#0D9488', letterSpacing: 1 }}>
-                    SELECTED PLAN FEATURES (SINGLE SOURCE OF TRUTH)
+                    {editingId ? `EDITING PACKAGE — ${form.name} (${form.code})` : 'CREATE NEW PLAN PACKAGE'}
                   </Text>
-                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginTop: 2 }}>
-                    <Text style={{ fontSize: 20, fontWeight: '900', color: theme.primary }}>
-                      {selectedPlan.name}
-                    </Text>
-                    <Badge label={selectedPlan.code} color={theme.accent} />
-                  </View>
-                  <Text style={{ fontSize: 13, color: theme.mutedText, marginTop: 2 }}>
-                    Changes here automatically reflect on the Public Plans page, Onboarding, and every Organization Admin&apos;s Dashboard & Plans screen.
+                  <Text style={{ fontSize: 18, fontWeight: '900', color: theme.text, marginTop: 2 }}>
+                    {editingId ? `1. Pricing & Capacity for ${form.name}` : 'New Plan Details & Capacity'}
                   </Text>
                 </View>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                   <Button
-                    label={showAddFeature ? 'Cancel' : '+ Add Feature'}
-                    variant="outline"
-                    onPress={() => setShowAddFeature((v) => !v)}
-                  />
-                  <Button label="Save Features" variant="accent" loading={savingFeatures} onPress={savePlanFeatures} />
-                </View>
-              </View>
-
-              {showAddFeature ? (
-                <View style={{ padding: 14, borderRadius: 10, borderWidth: 1.5, borderColor: '#0D9488', backgroundColor: '#F0FDFA', marginBottom: 14, gap: 8 }}>
-                  <Text style={{ fontSize: 14, fontWeight: '800', color: '#0F766E' }}>+ Create New Plan Feature</Text>
-                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
-                    <FormField label="Feature Name" required value={newFeatName} onChangeText={setNewFeatName} placeholder="e.g. Live Bus GPS Tracking" />
-                    <FormField label="Feature Key (optional)" value={newFeatKey} onChangeText={setNewFeatKey} placeholder="auto-generated if blank" />
-                  </View>
-                  <FormField label="Description" value={newFeatDesc} onChangeText={setNewFeatDesc} placeholder="Short description visible on Plans page" />
-                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                    {(['core', 'module', 'dashboard', 'addon'] as const).map((cat) => (
-                      <Button key={cat} label={cat.toUpperCase()} variant={newFeatCat === cat ? 'primary' : 'outline'} onPress={() => setNewFeatCat(cat)} />
-                    ))}
-                  </View>
-                  <View style={{ alignItems: 'flex-start' }}>
-                    <Button label="Add & Enable on Selected Plan" variant="accent" loading={addingFeat} onPress={addNewFeature} />
-                  </View>
-                </View>
-              ) : null}
-
-              <View style={styles.featGrid}>
-                {(selectedPlan.features ?? []).map((f: any) => {
-                  const checked = Boolean(featureDraft[f.key]);
-                  return (
-                    <Pressable
-                      key={f.key}
-                      onPress={() => setFeatureDraft((cur) => ({ ...cur, [f.key]: !checked }))}
-                      style={[
-                        styles.featBox,
-                        checked && { borderColor: '#16A34A', backgroundColor: '#F0FDF4' }
-                      ]}
-                    >
-                      <View style={[styles.chk, checked && { backgroundColor: '#16A34A', borderColor: '#16A34A' }]}>
-                        {checked ? <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '900' }}>✓</Text> : null}
-                      </View>
-                      <View style={{ flex: 1 }}>
-                        <Text style={{ fontSize: 13, fontWeight: '800', color: checked ? '#166534' : '#475569' }}>
-                          {f.name}
-                        </Text>
-                        <Text style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>{f.description}</Text>
-                      </View>
-                      <Badge label={checked ? 'ON' : 'OFF'} color={checked ? '#16A34A' : '#94A3B8'} />
-                    </Pressable>
-                  );
-                })}
-              </View>
-
-              <View style={{ marginTop: 14, alignItems: 'flex-end' }}>
-                <Button label="Save Features" variant="accent" size="lg" loading={savingFeatures} onPress={savePlanFeatures} />
-              </View>
-            </Card>
-          ) : null}
-
-          {/* Create / Edit Plan Form (2 Save Buttons: Top + Bottom) */}
-          <Card>
-            <View style={styles.panelHead}>
-              <Text style={{ fontSize: 17, fontWeight: '900', color: theme.text }}>
-                {editingId ? `Edit Plan (${form.code})` : 'Create New Plan'}
-              </Text>
-              <View style={{ flexDirection: 'row', gap: 8 }}>
-                {editingId ? (
-                  <Button
-                    label="Cancel Edit"
+                    label="Close Editor"
                     variant="outline"
                     onPress={() => {
+                      setShowPlanEditor(false);
                       setEditingId(null);
                       setFieldErrors({});
                       setForm(emptyForm);
                     }}
                   />
-                ) : null}
-                <Button label={editingId ? 'Save Plan Changes' : 'Create Plan'} variant="accent" loading={saving} onPress={savePlan} />
+                  <Button label={editingId ? 'Save Plan Details' : 'Create Plan'} variant="accent" loading={saving} onPress={savePlan} />
+                </View>
               </View>
-            </View>
-            <View style={styles.grid}>
-              <FormField
-                label="Code (UPPER_SNAKE)"
-                required
-                editable={!editingId}
-                error={fieldErrors.code}
-                value={form.code}
-                onChangeText={(v) => {
-                  setForm({ ...form, code: v.toUpperCase() });
-                  if (fieldErrors.code) setFieldErrors((cur) => ({ ...cur, code: '' }));
-                }}
-                placeholder="HOSTEL_PLUS"
+              <View style={styles.grid}>
+                <FormField
+                  label="Code (UPPER_SNAKE)"
+                  required
+                  editable={!editingId}
+                  error={fieldErrors.code}
+                  value={form.code}
+                  onChangeText={(v) => {
+                    setForm({ ...form, code: v.toUpperCase() });
+                    if (fieldErrors.code) setFieldErrors((cur) => ({ ...cur, code: '' }));
+                  }}
+                  placeholder="HOSTEL_PLUS"
+                />
+                <FormField
+                  label="Plan Name"
+                  required
+                  error={fieldErrors.name}
+                  value={form.name}
+                  onChangeText={(v) => {
+                    setForm({ ...form, name: v });
+                    if (fieldErrors.name) setFieldErrors((cur) => ({ ...cur, name: '' }));
+                  }}
+                />
+                <NumberField label="Price (INR)" required value={form.price_inr} onChange={(v) => setForm({ ...form, price_inr: v })} />
+                <NumberField label="Validity (Days)" required value={form.validity_days} onChange={(v) => setForm({ ...form, validity_days: v })} />
+                <NumberField label="Grace Period (Days)" required value={form.grace_period_days} onChange={(v) => setForm({ ...form, grace_period_days: v })} />
+                <NumberField label="Max Students" required value={form.max_students} onChange={(v) => setForm({ ...form, max_students: v })} />
+                <NumberField label="Max Staff" required value={form.max_staff} onChange={(v) => setForm({ ...form, max_staff: v })} />
+                <NumberField label="Max Devices" required value={form.max_devices} onChange={(v) => setForm({ ...form, max_devices: v })} />
+                <NumberField label="Max Institutions" required value={form.max_institutions} onChange={(v) => setForm({ ...form, max_institutions: v })} />
+              </View>
+              <ToggleRow
+                label="Active / Visible for Plans Page & Upgrades"
+                value={form.is_active}
+                onChange={(v) => setForm({ ...form, is_active: v })}
               />
-              <FormField
-                label="Plan Name"
-                required
-                error={fieldErrors.name}
-                value={form.name}
-                onChangeText={(v) => {
-                  setForm({ ...form, name: v });
-                  if (fieldErrors.name) setFieldErrors((cur) => ({ ...cur, name: '' }));
-                }}
-              />
-              <NumberField label="Price (INR)" required value={form.price_inr} onChange={(v) => setForm({ ...form, price_inr: v })} />
-              <NumberField label="Validity (Days)" required value={form.validity_days} onChange={(v) => setForm({ ...form, validity_days: v })} />
-              <NumberField label="Grace Period (Days)" required value={form.grace_period_days} onChange={(v) => setForm({ ...form, grace_period_days: v })} />
-              <NumberField label="Max Students" required value={form.max_students} onChange={(v) => setForm({ ...form, max_students: v })} />
-              <NumberField label="Max Staff" required value={form.max_staff} onChange={(v) => setForm({ ...form, max_staff: v })} />
-              <NumberField label="Max Devices" required value={form.max_devices} onChange={(v) => setForm({ ...form, max_devices: v })} />
-              <NumberField label="Max Institutions" required value={form.max_institutions} onChange={(v) => setForm({ ...form, max_institutions: v })} />
-            </View>
-            <ToggleRow
-              label="Active / Visible for Plans Page & Upgrades"
-              value={form.is_active}
-              onChange={(v) => setForm({ ...form, is_active: v })}
-            />
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginTop: 12 }}>
-              <Button
-                label="+ Add Custom Feature to Catalog"
-                variant="outline"
-                onPress={() => setShowAddFeature(true)}
-              />
-              <Button label={editingId ? 'Save Plan Changes' : 'Create Plan'} onPress={savePlan} size="lg" variant="accent" loading={saving} />
-            </View>
-          </Card>
+
+              {/* Feature Toggles SPECIFIC to the plan currently being edited! */}
+              {editingId && selectedPlan && selectedPlan.id === editingId ? (
+                <View style={{ marginTop: 18, paddingTop: 16, borderTopWidth: 1.5, borderColor: '#CBD5E1' }}>
+                  <View style={styles.panelHead}>
+                    <View style={{ flex: 1, minWidth: 220 }}>
+                      <Text style={{ fontSize: 17, fontWeight: '900', color: theme.primary }}>
+                        2. Included Features for {selectedPlan.name} ({selectedPlan.code})
+                      </Text>
+                      <Text style={{ fontSize: 12.5, color: theme.mutedText }}>
+                        Only toggles features for this plan. Changes sync to Onboarding, Public Plans &amp; Org Dashboards.
+                      </Text>
+                    </View>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                      <Button
+                        label={showAddFeature ? 'Cancel' : '+ Add New Feature'}
+                        variant="outline"
+                        onPress={() => setShowAddFeature((v) => !v)}
+                      />
+                      <Button label={`Save ${selectedPlan.name} Features`} variant="accent" loading={savingFeatures} onPress={savePlanFeatures} />
+                    </View>
+                  </View>
+
+                  {showAddFeature ? (
+                    <View style={{ padding: 14, borderRadius: 10, borderWidth: 1.5, borderColor: '#0D9488', backgroundColor: '#F0FDFA', marginBottom: 14, gap: 8 }}>
+                      <Text style={{ fontSize: 14, fontWeight: '800', color: '#0F766E' }}>+ Create New Plan Feature</Text>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                        <FormField label="Feature Name" required value={newFeatName} onChangeText={setNewFeatName} placeholder="e.g. Live Bus GPS Tracking" />
+                        <FormField label="Feature Key (optional)" value={newFeatKey} onChangeText={setNewFeatKey} placeholder="auto-generated if blank" />
+                      </View>
+                      <FormField label="Description" value={newFeatDesc} onChangeText={setNewFeatDesc} placeholder="Short description visible on Plans page" />
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                        {(['core', 'module', 'dashboard', 'addon'] as const).map((cat) => (
+                          <Button key={cat} label={cat.toUpperCase()} variant={newFeatCat === cat ? 'primary' : 'outline'} onPress={() => setNewFeatCat(cat)} />
+                        ))}
+                      </View>
+                      <View style={{ alignItems: 'flex-start' }}>
+                        <Button label="Add & Enable on This Plan" variant="accent" loading={addingFeat} onPress={addNewFeature} />
+                      </View>
+                    </View>
+                  ) : null}
+
+                  <View style={styles.featGrid}>
+                    {(selectedPlan.features ?? []).map((f: any) => {
+                      const checked = Boolean(featureDraft[f.key]);
+                      return (
+                        <Pressable
+                          key={f.key}
+                          onPress={() => setFeatureDraft((cur) => ({ ...cur, [f.key]: !checked }))}
+                          style={[
+                            styles.featBox,
+                            checked && { borderColor: '#16A34A', backgroundColor: '#F0FDF4' }
+                          ]}
+                        >
+                          <View style={[styles.chk, checked && { backgroundColor: '#16A34A', borderColor: '#16A34A' }]}>
+                            {checked ? <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '900' }}>✓</Text> : null}
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text style={{ fontSize: 13, fontWeight: '800', color: checked ? '#166534' : '#475569' }}>
+                              {f.name}
+                            </Text>
+                            <Text style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>{f.description}</Text>
+                          </View>
+                          <Badge label={checked ? 'ON' : 'OFF'} color={checked ? '#16A34A' : '#94A3B8'} />
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                </View>
+              ) : null}
+            </Card>
+          ) : null}
 
           {/* PAID ADD-ON SERVICES (WhatsApp, SMS, GPS, etc.) */}
           <Card style={{ borderColor: '#0D9488', borderWidth: 1.5 }}>
@@ -790,38 +794,56 @@ export default function SuperPlansScreen() {
             </View>
           </Card>
 
-          {/* PAYMENT GATEWAY CONFIGURATION */}
+          {/* PAYMENT GATEWAY CONFIGURATION + FEE GROSS-UP RULES */}
           <Card style={{ borderColor: '#4F46E5', borderWidth: 1.5 }}>
             <Text style={{ fontSize: 18, fontWeight: '900', color: theme.primary, marginBottom: 4 }}>
-              Payment Gateway Configuration
+              Payment Gateway &amp; Convenience Fee Configuration
             </Text>
             <Text style={{ fontSize: 12.5, color: theme.mutedText, marginBottom: 12 }}>
-              Configure active providers (Razorpay, Stripe, UPI, Bank Transfer), test/live mode, keys (secrets stored encrypted &amp; masked only), and checkout routing.
+              Configure Razorpay, Stripe, 0% UPI &amp; Bank Transfer. When &quot;Pass Fee to Payer&quot; is ON, the client checkout automatically grosses up gateway charges so our platform receives the exact net bill amount!
             </Text>
             <View style={{ gap: 10 }}>
-              {gateways.map((gw) => (
-                <View key={gw.provider} style={{ padding: 12, borderRadius: 10, borderWidth: 1, borderColor: gw.is_active ? '#4F46E5' : '#CBD5E1', backgroundColor: gw.is_active ? '#EEF2FF' : '#F8FAFC', gap: 6 }}>
-                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                      <Text style={{ fontSize: 14.5, fontWeight: '900', color: '#0F2747' }}>{gw.display_name}</Text>
-                      <Badge label={gw.mode} color={gw.mode === 'LIVE' ? '#16A34A' : '#D97706'} />
-                      <Badge label={`Webhook: ${gw.webhook_status}`} color="#475569" />
+              {gateways.map((gw) => {
+                const sample = computeGatewayFeeBreakdown(1_000_000, {
+                  platformFeePercent: Number(gw.platform_fee_percent ?? 0),
+                  gatewayFeePercent: Number(gw.gateway_fee_percent ?? 0),
+                  gatewayFixedPaise: Number(gw.gateway_fixed_paise ?? 0),
+                  passFeeToPayer: gw.pass_fee_to_payer !== false
+                });
+                return (
+                  <View key={gw.provider} style={{ padding: 12, borderRadius: 10, borderWidth: 1, borderColor: sample.isZeroFee ? '#16A34A' : gw.is_active ? '#4F46E5' : '#CBD5E1', backgroundColor: sample.isZeroFee && gw.is_active ? '#F0FDF4' : gw.is_active ? '#EEF2FF' : '#F8FAFC', gap: 6 }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                        <Text style={{ fontSize: 14.5, fontWeight: '900', color: '#0F2747' }}>{gw.display_name}</Text>
+                        {sample.isZeroFee ? <Badge label="₹0 PLATFORM & GATEWAY FEE" color="#16A34A" /> : <Badge label={`${sample.totalFeePercent}% Fee`} color="#D97706" />}
+                        <Badge label={gw.mode} color={gw.mode === 'LIVE' ? '#16A34A' : '#D97706'} />
+                        <Badge label={`Webhook: ${gw.webhook_status}`} color="#475569" />
+                      </View>
+                      <View style={{ flexDirection: 'row', gap: 6 }}>
+                        <Button label={gw.mode === 'LIVE' ? 'Switch to TEST' : 'Switch to LIVE'} variant="outline" onPress={() => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, mode: x.mode === 'LIVE' ? 'TEST' : 'LIVE' } : x))} />
+                        <Button label={gw.is_active ? 'Enabled' : 'Disabled'} variant={gw.is_active ? 'accent' : 'outline'} onPress={() => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, is_active: !x.is_active } : x))} />
+                      </View>
                     </View>
-                    <View style={{ flexDirection: 'row', gap: 6 }}>
-                      <Button label={gw.mode === 'LIVE' ? 'Switch to TEST' : 'Switch to LIVE'} variant="outline" onPress={() => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, mode: x.mode === 'LIVE' ? 'TEST' : 'LIVE' } : x))} />
-                      <Button label={gw.is_active ? 'Enabled' : 'Disabled'} variant={gw.is_active ? 'accent' : 'outline'} onPress={() => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, is_active: !x.is_active } : x))} />
+                    <View style={styles.grid}>
+                      <FormField label="Public Key / Merchant ID" value={gw.public_key ?? ''} onChangeText={(v) => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, public_key: v } : x))} placeholder="rzp_test_..." />
+                      <FormField label={`Secret Key ${gw.secret_hint ? `(Saved: ${gw.secret_hint})` : '(Write-only)'}`} secureTextEntry value={gwSecrets[gw.provider] ?? ''} onChangeText={(v) => setGwSecrets((cur) => ({ ...cur, [gw.provider]: v }))} placeholder="Enter new key to rotate" />
+                      <NumberField label="Platform Fee (%)" value={Number(gw.platform_fee_percent ?? 0)} onChange={(v) => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, platform_fee_percent: v ?? 0 } : x))} />
+                      <NumberField label="Gateway Fee (%)" value={Number(gw.gateway_fee_percent ?? 0)} onChange={(v) => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, gateway_fee_percent: v ?? 0 } : x))} />
+                    </View>
+                    <ToggleRow
+                      label="Auto-add fee on Client Pay Link (Org pays grossed-up total; platform settles 100% net bill)"
+                      value={gw.pass_fee_to_payer !== false}
+                      onChange={(v) => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, pass_fee_to_payer: v } : x))}
+                    />
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: sample.isZeroFee ? '#166534' : '#334155' }}>
+                      Example ₹10,000 bill: Client pays ₹{formatNumber(Math.round(sample.grossPaise / 100))} (incl. ₹{formatNumber(Math.round(sample.feePaise / 100))} fee) → Platform receives exact ₹10,000 net.
+                    </Text>
+                    <View style={{ alignItems: 'flex-start', marginTop: 4 }}>
+                      <Button label={`Save ${gw.provider}`} variant="primary" loading={savingGw === gw.provider} onPress={() => void saveGateway(gw)} />
                     </View>
                   </View>
-                  <View style={styles.grid}>
-                    <FormField label="Public Key / Merchant ID" value={gw.public_key ?? ''} onChangeText={(v) => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, public_key: v } : x))} placeholder="rzp_test_..." />
-                    <FormField label={`Secret Key ${gw.secret_hint ? `(Saved: ${gw.secret_hint})` : '(Write-only)'}`} secureTextEntry value={gwSecrets[gw.provider] ?? ''} onChangeText={(v) => setGwSecrets((cur) => ({ ...cur, [gw.provider]: v }))} placeholder="Enter new key to rotate" />
-                    <FormField label="Webhook URL" value={gw.webhook_url ?? ''} onChangeText={(v) => setGateways((cur) => cur.map((x) => x.provider === gw.provider ? { ...x, webhook_url: v } : x))} placeholder="https://.../webhooks/razorpay" />
-                  </View>
-                  <View style={{ alignItems: 'flex-start' }}>
-                    <Button label={`Save ${gw.provider}`} variant="primary" loading={savingGw === gw.provider} onPress={() => void saveGateway(gw)} />
-                  </View>
-                </View>
-              ))}
+                );
+              })}
             </View>
           </Card>
 

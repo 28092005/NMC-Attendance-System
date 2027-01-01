@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { computeGatewayFeeBreakdown } from '@campus/shared';
 import { withDbContext } from '../../db/pool.js';
 import { requirePermission } from '../../plugins/auth.js';
 import { getPaymentProvider } from '../../providers/payment.js';
@@ -218,5 +220,266 @@ export function registerBillingRoutes(app: FastifyInstance): void {
     });
 
     return reply.send({ ok: true });
+  });
+
+  // ===== SHAREABLE PUBLIC PAYMENT LINK CHECKOUT (MULTI-GATEWAY + GROSS-UP FEE CALCULATION) =====
+  app.get('/api/v1/public/pay/:token', async (req, reply) => {
+    const { token } = req.params as { token: string };
+    const cleanToken = String(token ?? '').trim();
+    if (!cleanToken) return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Missing payment link token' });
+
+    const data = await withDbContext({ isSuperAdmin: true }, async (client) => {
+      const invRes = await client.query(
+        `SELECT inv.*, t.display_name AS org_name, t.slug AS org_slug, t.status AS org_status, t.primary_contact_email
+         FROM invoices inv
+         JOIN tenants t ON t.id = inv.tenant_id
+         WHERE inv.payment_link_token = $1
+         LIMIT 1`,
+        [cleanToken]
+      );
+      if (!invRes.rowCount) return null;
+      const inv = invRes.rows[0];
+      const netPaise = Number(inv.net_amount_paise ?? inv.amount_paise ?? 0);
+
+      const gwRes = await client.query(
+        `SELECT provider, display_name, is_active, mode, public_key, routing_note,
+                COALESCE(platform_fee_percent, 0)::float AS platform_fee_percent,
+                COALESCE(gateway_fee_percent, 0)::float AS gateway_fee_percent,
+                COALESCE(gateway_fixed_paise, 0)::int AS gateway_fixed_paise,
+                COALESCE(pass_fee_to_payer, TRUE) AS pass_fee_to_payer
+         FROM payment_gateway_configs
+         WHERE is_active = TRUE
+         ORDER BY sort_order ASC`
+      );
+
+      const gateways = gwRes.rows.map((gw: any) => {
+        const calc = computeGatewayFeeBreakdown(netPaise, {
+          platformFeePercent: Number(gw.platform_fee_percent),
+          gatewayFeePercent: Number(gw.gateway_fee_percent),
+          gatewayFixedPaise: Number(gw.gateway_fixed_paise),
+          passFeeToPayer: Boolean(gw.pass_fee_to_payer)
+        });
+        return {
+          provider: gw.provider,
+          display_name: gw.display_name,
+          mode: gw.mode,
+          public_key: gw.public_key ?? null,
+          routing_note: gw.routing_note,
+          platform_fee_percent: Number(gw.platform_fee_percent),
+          gateway_fee_percent: Number(gw.gateway_fee_percent),
+          gateway_fixed_paise: Number(gw.gateway_fixed_paise),
+          pass_fee_to_payer: Boolean(gw.pass_fee_to_payer),
+          ...calc
+        };
+      });
+
+      return {
+        invoice: {
+          id: inv.id,
+          invoice_number: inv.invoice_number,
+          status: inv.status,
+          due_date: inv.due_date,
+          paid_at: inv.paid_at,
+          notes: inv.notes,
+          currency: inv.currency || 'INR',
+          net_amount_paise: netPaise,
+          fee_amount_paise: Number(inv.fee_amount_paise ?? 0),
+          paid_gateway: inv.paid_gateway ?? null,
+          paid_reference: inv.paid_reference ?? null
+        },
+        organization: {
+          display_name: inv.org_name,
+          slug: inv.org_slug,
+          status: inv.org_status
+        },
+        gateways
+      };
+    });
+
+    if (!data) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Payment link not found or expired.' });
+    return reply.send(data);
+  });
+
+  app.post('/api/v1/public/pay/:token/initiate', async (req, reply) => {
+    const { token } = req.params as { token: string };
+    const { provider } = z.object({ provider: z.string().trim().min(2).max(40) }).parse(req.body ?? {});
+    const cleanToken = String(token ?? '').trim();
+    const provCode = provider.toUpperCase();
+    const checkoutProvider = getPaymentProvider();
+
+    const out = await withDbContext({ isSuperAdmin: true }, async (client) => {
+      const invRes = await client.query(
+        `SELECT inv.*, t.slug AS org_slug FROM invoices inv JOIN tenants t ON t.id = inv.tenant_id WHERE inv.payment_link_token = $1 LIMIT 1`,
+        [cleanToken]
+      );
+      if (!invRes.rowCount) return { error: 404 as const, message: 'Payment link not found.' };
+      const inv = invRes.rows[0];
+      if (inv.status === 'PAID') return { error: 409 as const, message: 'Invoice is already paid.' };
+      if (inv.status === 'CANCELLED') return { error: 409 as const, message: 'Invoice is cancelled.' };
+
+      const gwRes = await client.query(
+        `SELECT * FROM payment_gateway_configs WHERE provider = $1 AND is_active = TRUE LIMIT 1`,
+        [provCode]
+      );
+      if (!gwRes.rowCount) return { error: 400 as const, message: `Payment method ${provCode} is not enabled.` };
+      const gw = gwRes.rows[0];
+
+      const netPaise = Number(inv.net_amount_paise ?? inv.amount_paise ?? 0);
+      const breakdown = computeGatewayFeeBreakdown(netPaise, {
+        platformFeePercent: Number(gw.platform_fee_percent ?? 0),
+        gatewayFeePercent: Number(gw.gateway_fee_percent ?? 0),
+        gatewayFixedPaise: Number(gw.gateway_fixed_paise ?? 0),
+        passFeeToPayer: Boolean(gw.pass_fee_to_payer ?? true)
+      });
+
+      const order = await checkoutProvider.createOrder({
+        amountPaise: breakdown.grossPaise,
+        currency: inv.currency || 'INR',
+        receipt: inv.invoice_number,
+        notes: {
+          tenantId: inv.tenant_id,
+          invoiceId: inv.id,
+          provider: provCode,
+          netPaise: String(breakdown.netPaise),
+          feePaise: String(breakdown.feePaise)
+        }
+      });
+
+      const idemp = `pl_${inv.id}_${provCode}_${crypto.randomBytes(6).toString('hex')}`;
+      await client.query(
+        `INSERT INTO payment_transactions (tenant_id, subscription_id, provider, provider_order_id, amount_paise, currency, status, idempotency_key)
+         VALUES ($1,$2,$3,$4,$5,$6,'CREATED',$7)`,
+        [inv.tenant_id, inv.subscription_id ?? null, provCode, order.providerOrderId, breakdown.grossPaise, inv.currency || 'INR', idemp]
+      );
+
+      return {
+        ok: true as const,
+        order,
+        breakdown,
+        gateway: {
+          provider: gw.provider,
+          display_name: gw.display_name,
+          mode: gw.mode,
+          public_key: gw.public_key ?? order.keyId
+        }
+      };
+    });
+
+    if ('error' in out && out.error) {
+      return reply.code(out.error).send({ error: 'PAYMENT_ERROR', message: out.message });
+    }
+    return reply.status(201).send(out);
+  });
+
+  app.post('/api/v1/public/pay/:token/confirm', async (req, reply) => {
+    const { token } = req.params as { token: string };
+    const body = z
+      .object({
+        provider: z.string().trim().min(2).max(40),
+        order_id: z.string().trim().max(120).optional(),
+        reference_number: z.string().trim().min(2).max(120)
+      })
+      .parse(req.body ?? {});
+    const cleanToken = String(token ?? '').trim();
+    const provCode = body.provider.toUpperCase();
+
+    const out = await withDbContext({ isSuperAdmin: true }, async (client) => {
+      const invRes = await client.query(
+        `SELECT inv.*, t.display_name AS org_name FROM invoices inv JOIN tenants t ON t.id = inv.tenant_id WHERE inv.payment_link_token = $1 LIMIT 1`,
+        [cleanToken]
+      );
+      if (!invRes.rowCount) return { error: 404 as const, message: 'Payment link not found.' };
+      const inv = invRes.rows[0];
+      if (inv.status === 'PAID') {
+        return { ok: true as const, alreadyPaid: true, invoice: inv };
+      }
+      if (inv.status === 'CANCELLED') {
+        return { error: 409 as const, message: 'Invoice is cancelled.' };
+      }
+
+      const gwRes = await client.query(`SELECT * FROM payment_gateway_configs WHERE provider = $1 LIMIT 1`, [provCode]);
+      const gw = gwRes.rows[0];
+      const netPaise = Number(inv.net_amount_paise ?? inv.amount_paise ?? 0);
+      const breakdown = gw
+        ? computeGatewayFeeBreakdown(netPaise, {
+            platformFeePercent: Number(gw.platform_fee_percent ?? 0),
+            gatewayFeePercent: Number(gw.gateway_fee_percent ?? 0),
+            gatewayFixedPaise: Number(gw.gateway_fixed_paise ?? 0),
+            passFeeToPayer: Boolean(gw.pass_fee_to_payer ?? true)
+          })
+        : { netPaise, feePaise: 0, grossPaise: netPaise, totalFeePercent: 0, isZeroFee: true };
+
+      const updInv = await client.query(
+        `UPDATE invoices
+         SET status = 'PAID', paid_at = now(), updated_at = now(),
+             fee_amount_paise = $1, paid_gateway = $2, paid_reference = $3,
+             provider_order_id = COALESCE(provider_order_id, $4)
+         WHERE id = $5 RETURNING *`,
+        [breakdown.feePaise, provCode, body.reference_number, body.order_id ?? null, inv.id]
+      );
+
+      if (body.order_id) {
+        await client.query(
+          `UPDATE payment_transactions
+           SET status = 'PAID', provider_payment_id = $1, updated_at = now()
+           WHERE provider_order_id = $2`,
+          [body.reference_number, body.order_id]
+        );
+      }
+
+      const methodMap: Record<string, string> = {
+        UPI: 'UPI',
+        BANK_TRANSFER: 'BANK_TRANSFER',
+        RAZORPAY: 'RAZORPAY',
+        STRIPE: 'CARD'
+      };
+      const manualMethod = methodMap[provCode] ?? 'BANK_TRANSFER';
+      await client.query(
+        `INSERT INTO manual_payments (tenant_id, invoice_id, subscription_id, amount_paise, reference_number, payment_method, paid_on, notes)
+         VALUES ($1,$2,$3,$4,$5,$6,CURRENT_DATE,$7)`,
+        [
+          inv.tenant_id,
+          inv.id,
+          inv.subscription_id ?? null,
+          breakdown.netPaise,
+          body.reference_number,
+          manualMethod,
+          `Paid via ${provCode} (Payer total ₹${(breakdown.grossPaise / 100).toLocaleString('en-IN')}, Fee ₹${(breakdown.feePaise / 100).toLocaleString('en-IN')}, Platform Net ₹${(breakdown.netPaise / 100).toLocaleString('en-IN')})`
+        ]
+      );
+
+      if (inv.subscription_id) {
+        await client.query(`UPDATE subscriptions SET status='ACTIVE' WHERE id=$1`, [inv.subscription_id]);
+      }
+      await client.query(`UPDATE tenants SET status='ACTIVE', hold_reason=NULL, held_at=NULL WHERE id=$1`, [inv.tenant_id]);
+
+      await client.query(
+        `INSERT INTO super_notifications (category, title, body, tenant_id)
+         VALUES ('PAYMENT', $1, $2, $3)`,
+        [
+          `Payment Link Settled: ₹${(breakdown.netPaise / 100).toLocaleString('en-IN')} (${inv.org_name})`,
+          `Invoice ${inv.invoice_number} paid via ${provCode} · Ref: ${body.reference_number} · Gross paid: ₹${(breakdown.grossPaise / 100).toLocaleString('en-IN')} · Fee: ₹${(breakdown.feePaise / 100).toLocaleString('en-IN')}`,
+          inv.tenant_id
+        ]
+      );
+
+      await writeAuditLog(client, {
+        tenantId: inv.tenant_id,
+        actorType: 'USER',
+        actorLabel: `${inv.org_name} (Payment Link)`,
+        action: 'PAYMENT_LINK_PAID',
+        entityType: 'invoices',
+        entityId: inv.id,
+        newValue: { provider: provCode, reference: body.reference_number, ...breakdown },
+        ipAddress: req.ip
+      });
+
+      return { ok: true as const, alreadyPaid: false, invoice: updInv.rows[0], breakdown };
+    });
+
+    if ('error' in out && out.error) {
+      return reply.code(out.error).send({ error: 'PAYMENT_ERROR', message: out.message });
+    }
+    return reply.send(out);
   });
 }

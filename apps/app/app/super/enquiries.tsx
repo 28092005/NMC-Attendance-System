@@ -3,6 +3,7 @@ import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
+import { SuperFlowGuide } from '@/components/SuperFlowGuide';
 import { Badge, Banner, Button, Card, LoadingView, Toast } from '@/components/ui';
 import { useTheme } from '@/theme/ThemeContext';
 
@@ -127,6 +128,7 @@ export default function SuperEnquiriesScreen() {
       subtitle="Track sales enquiries (New / Contacted / Onboard / Not Interested) and post-demo decisions (Accepted / Declined)"
       headerRight={<Button label="Refresh" variant="outline" onPress={load} />}
     >
+      <SuperFlowGuide current="enquiries" />
       {err ? <Banner message={err} tone="error" /> : null}
       {loading ? (
         <LoadingView />

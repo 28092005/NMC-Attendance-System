@@ -6,6 +6,7 @@ import { apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { PasswordStrengthMeter } from '@/components/PasswordStrengthMeter';
 import { PhoneField } from '@/components/PhoneField';
+import { SuperFlowGuide } from '@/components/SuperFlowGuide';
 import {
   addDaysToDate,
   makeDefaultSubscriptionSkuValue,
@@ -75,6 +76,7 @@ export default function SuperOnboardOrganizationPage() {
     expiresAt: string;
     unitCount: number;
     invoiceNumber?: string | null;
+    paymentUrl?: string | null;
     totalAmountInr?: number;
     addonsCount?: number;
   } | null>(null);
@@ -425,6 +427,7 @@ export default function SuperOnboardOrganizationPage() {
         expiresAt: res.tempPasswordExpiresAt,
         unitCount: res.institutions?.length ?? units.length,
         invoiceNumber: res.pricing?.invoice?.invoice_number ?? null,
+        paymentUrl: res.pricing?.invoice?.payment_url ?? null,
         totalAmountInr: Math.round(Number(res.pricing?.total_amount_paise ?? 0) / 100),
         addonsCount: res.pricing?.selected_addons?.length ?? 0
       });
@@ -449,6 +452,7 @@ export default function SuperOnboardOrganizationPage() {
         </View>
       }
     >
+      <SuperFlowGuide current="onboard" />
       {err ? <Banner message={err} tone="error" /> : null}
 
       {loading ? (
@@ -485,6 +489,35 @@ export default function SuperOnboardOrganizationPage() {
             </View>
           </View>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+            {createdResult.paymentUrl ? (
+              <>
+                <Button
+                  label="Copy Client Payment Link"
+                  variant="accent"
+                  onPress={() => {
+                    const full =
+                      Platform.OS === 'web' && typeof window !== 'undefined'
+                        ? `${window.location.origin}${createdResult.paymentUrl}`
+                        : createdResult.paymentUrl!;
+                    if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
+                      void navigator.clipboard.writeText(full);
+                    }
+                    setToast('Shareable Payment Link copied!');
+                  }}
+                />
+                <Button
+                  label="Open Checkout Link"
+                  variant="primary"
+                  onPress={() => {
+                    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                      window.open(createdResult.paymentUrl!, '_blank');
+                    } else {
+                      router.push(createdResult.paymentUrl as any);
+                    }
+                  }}
+                />
+              </>
+            ) : null}
             <Button
               label="Copy Credentials"
               variant="outline"
@@ -511,7 +544,7 @@ export default function SuperOnboardOrganizationPage() {
       ) : (
         <>
           <Card>
-            <Text style={styles.secTitle}>1. Organization Identity & Portal URL</Text>
+            <Text style={styles.secTitle}>Step 1 — Organization Details &amp; Contact</Text>
             <View style={styles.grid}>
               <FormField
                 label="Organization Display Name"
