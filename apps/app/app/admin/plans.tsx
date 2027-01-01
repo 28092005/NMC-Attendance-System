@@ -1,3 +1,4 @@
+import { useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { ADDON_PACK_OPTIONS, PRODUCT_SKU_OPTIONS } from '@campus/shared';
@@ -10,12 +11,18 @@ import { useTheme } from '@/theme/ThemeContext';
 import { formatBillingCycle, formatDate, formatNumber, formatStatusLabel, plural } from '@/utils/format';
 
 export default function PlansScreen() {
+  const router = useRouter();
   const { theme } = useTheme();
-  const { accessToken } = useAuth();
+  const { accessToken, tenant } = useAuth();
   const { width } = useWindowDimensions();
   const isPhone = width < 640;
   const [current, setCurrent] = useState<any>(null);
   const [plans, setPlans] = useState<any[]>([]);
+  const [addonCatalog, setAddonCatalog] = useState<any[]>([]);
+  const [selectedAddonCodes, setSelectedAddonCodes] = useState<string[]>([]);
+  const [billingCycle, setBillingCycle] = useState<'MONTHLY' | 'YEARLY'>('MONTHLY');
+  const [checkoutCoupon, setCheckoutCoupon] = useState('');
+  const [checkingOut, setCheckingOut] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [toast, setToast] = useState<string | null>(null);
@@ -40,6 +47,7 @@ export default function PlansScreen() {
       .then(([c, p]) => {
         setCurrent(c);
         setPlans(p.items ?? []);
+        setAddonCatalog(p.addons ?? []);
         setExpandedId(c?.subscription?.plan_id ?? p.items?.[0]?.id ?? null);
       })
       .catch((e) => setErr(e.message))
@@ -117,16 +125,35 @@ export default function PlansScreen() {
     }
   };
 
-  const upgrade = async (planId: string, name: string) => {
+  const proceedCheckout = async (opts: { planId?: string; name: string; action: 'BUY' | 'UPGRADE' | 'RENEW' | 'ADDONS' }) => {
     setErr(null);
+    setCheckingOut(opts.planId || opts.action);
     try {
       const res = await apiRequest<any>('/api/v1/billing/checkout', {
         method: 'POST',
-        body: JSON.stringify({ planId })
+        body: JSON.stringify({
+          planId: opts.planId,
+          billingCycle,
+          selectedAddonCodes,
+          couponCode: checkoutCoupon.trim().toUpperCase() || null,
+          action: opts.action
+        })
       });
-      setToast(`Razorpay Test Order created for ${name}: ${res.order.providerOrderId}`);
+      if (res.activatedImmediately) {
+        setToast(`${opts.name} activated immediately (₹0 due)!`);
+        reloadBilling();
+        return;
+      }
+      if (res.paymentUrl) {
+        setToast(`Invoice ${res.invoice?.invoice_number} created — opening live payment modes...`);
+        router.push(res.paymentUrl as any);
+      } else {
+        setErr('Checkout invoice created without a payment URL.');
+      }
     } catch (e: any) {
       setErr(e.message);
+    } finally {
+      setCheckingOut(null);
     }
   };
 
@@ -250,14 +277,120 @@ export default function PlansScreen() {
             ) : null}
           </Card>
 
-          {/* AVAILABLE PLANS */}
-          <Text style={styles.plansHeading}>Available Plans (Tap to View Features)</Text>
+          {/* AVAILABLE PLANS + INLINE ADD-ONS -> REAL PAYMENT CHECKOUT */}
+          <Card style={{ marginTop: 14, borderColor: '#0D9488', borderWidth: 1.5 }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+              <View style={{ flex: 1, minWidth: 220 }}>
+                <Text style={{ fontSize: 16, fontWeight: '900', color: theme.primary }}>
+                  Paid Add-On Services &amp; Checkout Options
+                </Text>
+                <Text style={{ fontSize: 12.5, color: '#475569' }}>
+                  Built-in Email / SMTP is always ₹0 Free Default across every plan. Toggle optional SMS, WhatsApp or GPS add-ons below — checkout opens the real-time payment page with all active payment modes.
+                </Text>
+              </View>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {(['MONTHLY', 'YEARLY'] as const).map((cyc) => (
+                  <Pressable
+                    key={cyc}
+                    onPress={() => setBillingCycle(cyc)}
+                    style={{
+                      paddingHorizontal: 12,
+                      paddingVertical: 7,
+                      borderRadius: 999,
+                      borderWidth: 1,
+                      borderColor: billingCycle === cyc ? '#0F2747' : '#CBD5E1',
+                      backgroundColor: billingCycle === cyc ? '#0F2747' : '#FFFFFF'
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: billingCycle === cyc ? '#FFFFFF' : '#334155' }}>
+                      {cyc}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            </View>
+
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+              <View style={{ paddingHorizontal: 10, paddingVertical: 8, borderRadius: 10, backgroundColor: '#F0FDF4', borderWidth: 1, borderColor: '#86EFAC' }}>
+                <Text style={{ fontSize: 12, fontWeight: '800', color: '#166534' }}>✓ Built-in Email / SMTP · ₹0 (Free Default)</Text>
+              </View>
+              {addonCatalog.map((a) => {
+                const code = String(a.code).toUpperCase();
+                const picked = selectedAddonCodes.includes(code);
+                const rawPrice = Number(a.price_paise ?? 0);
+                const effPaise = billingCycle === 'YEARLY' && a.billing_cycle === 'MONTHLY' ? rawPrice * 12 : rawPrice;
+                const priceInr = formatNumber(Math.round(effPaise / 100));
+                return (
+                  <Pressable
+                    key={code}
+                    onPress={() =>
+                      setSelectedAddonCodes((cur) => (picked ? cur.filter((x) => x !== code) : [...cur, code]))
+                    }
+                    style={{
+                      paddingHorizontal: 12,
+                      paddingVertical: 8,
+                      borderRadius: 10,
+                      borderWidth: 1.5,
+                      borderColor: picked ? '#0D9488' : '#CBD5E1',
+                      backgroundColor: picked ? '#F0FDFA' : '#FFFFFF'
+                    }}
+                  >
+                    <Text style={{ fontSize: 12.5, fontWeight: '800', color: picked ? '#0F766E' : '#334155' }}>
+                      {picked ? '☑' : '☐'} {a.name} (+₹{priceInr}/{billingCycle === 'YEARLY' ? 'yr' : 'mo'})
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end' }}>
+              <View style={{ width: 220 }}>
+                <FormField
+                  label="Discount Coupon (optional)"
+                  value={checkoutCoupon}
+                  onChangeText={(v) => setCheckoutCoupon(v.toUpperCase())}
+                  placeholder="e.g. SAVE20"
+                />
+              </View>
+              {selectedAddonCodes.length > 0 ? (
+                <View style={{ marginBottom: 14 }}>
+                  <Button
+                    label={`Purchase Add-On Services (${selectedAddonCodes.join(', ')}) & Pay`}
+                    variant="accent"
+                    loading={checkingOut === 'ADDONS'}
+                    onPress={() => void proceedCheckout({ name: 'Selected Add-On Services', action: 'ADDONS' })}
+                  />
+                </View>
+              ) : null}
+              <View style={{ marginBottom: 14 }}>
+                <Button
+                  label="Configure Institution Gateway / Free SMTP →"
+                  variant="outline"
+                  onPress={() => router.push(`/${tenant?.slug || 'admin'}/payment-settings` as any)}
+                />
+              </View>
+            </View>
+          </Card>
+
+          <Text style={styles.plansHeading}>Available Plans (Tap to View Features · Real-Time Checkout)</Text>
           <View style={styles.plansGrid}>
             {plans.map((p) => {
               const isOpen = expandedId === p.id;
               const isCurrent = sub?.plan_id === p.id;
-              const priceInr = formatNumber(Number(p.price_paise) / 100);
-              const validityTxt = Number(p.validity_days) >= 360 ? 'year' : Number(p.validity_days) === 30 ? 'month' : plural(p.validity_days, 'day');
+              const basePlanPaise = Number(p.price_paise ?? 0);
+              const effPlanPaise =
+                billingCycle === 'YEARLY' && p.billing_cycle !== 'YEARLY' && Number(p.validity_days) <= 31
+                  ? basePlanPaise * 12
+                  : basePlanPaise;
+              const addonsExtraPaise = addonCatalog
+                .filter((a) => selectedAddonCodes.includes(String(a.code).toUpperCase()))
+                .reduce((acc, a) => {
+                  const ap = Number(a.price_paise ?? 0);
+                  return acc + (billingCycle === 'YEARLY' && a.billing_cycle === 'MONTHLY' ? ap * 12 : ap);
+                }, 0);
+              const totalWithAddons = effPlanPaise + addonsExtraPaise;
+              const priceInr = formatNumber(Math.round(totalWithAddons / 100));
+              const validityTxt = billingCycle === 'YEARLY' || Number(p.validity_days) >= 360 ? 'year' : Number(p.validity_days) <= 31 && basePlanPaise > 0 ? 'month' : plural(p.validity_days, 'day');
 
               return (
                 <Card key={p.id} style={[styles.planCard, isCurrent && { borderColor: theme.accent, borderWidth: 1.5 }]}>
@@ -276,6 +409,11 @@ export default function PlansScreen() {
                     <Text style={[styles.planPrice, { color: theme.primary }]}>
                       ₹{priceInr} <Text style={styles.planCycle}>/ {validityTxt}</Text>
                     </Text>
+                    {addonsExtraPaise > 0 ? (
+                      <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#0F766E', marginTop: 2 }}>
+                        Includes {selectedAddonCodes.join(' + ')} (+₹{formatNumber(Math.round(addonsExtraPaise / 100))})
+                      </Text>
+                    ) : null}
 
                     <View style={styles.limitSummaryRow}>
                       <Text style={styles.limitText}>Up to {plural(p.max_students, 'student')}</Text>
@@ -305,9 +443,16 @@ export default function PlansScreen() {
                   ) : null}
 
                   <Button
-                    label={isCurrent ? 'Renew / Test Checkout' : 'Buy / Upgrade (Test Mode)'}
+                    label={
+                      totalWithAddons === 0
+                        ? 'Activate Free Plan'
+                        : isCurrent
+                          ? 'Renew & Proceed to Payment →'
+                          : 'Proceed to Payment →'
+                    }
                     variant={isCurrent ? 'primary' : 'accent'}
-                    onPress={() => upgrade(p.id, p.name)}
+                    loading={checkingOut === p.id}
+                    onPress={() => void proceedCheckout({ planId: p.id, name: p.name, action: isCurrent ? 'RENEW' : 'UPGRADE' })}
                   />
                 </Card>
               );
@@ -317,10 +462,10 @@ export default function PlansScreen() {
           {/* Promo Coupon Code & Trial Actions */}
           <Card style={{ marginTop: 14, borderColor: '#0D9488', borderWidth: 1.5 }}>
             <Text style={{ fontSize: 16, fontWeight: '900', color: theme.primary, marginBottom: 4 }}>
-              Promo Coupon Code &amp; Trial Options
+              Trial Extension Coupon &amp; Renewal Options
             </Text>
             <Text style={{ fontSize: 12.5, color: '#64748B', marginBottom: 10 }}>
-              Have a trial or promo coupon code? Redeem it here to extend your active access automatically.
+              Note: Free Trial one-time portal unlock codes are entered at login. Enter a Promo / Trial Extension Coupon below to extend trial validity or enter a Discount Coupon above before proceeding to payment.
             </Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end' }}>
               <View style={{ flex: 1, minWidth: 200 }}>

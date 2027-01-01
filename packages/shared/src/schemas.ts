@@ -461,6 +461,13 @@ export const updateTenantDetailsSchema = z.object({
   auth_delivery_mode: z.enum(['INHERIT_PLATFORM', 'SMTP', 'WHATSAPP', 'SMS', 'ADMIN_ASSISTED']).optional(),
   require_first_login_pw_change: z.boolean().optional(),
   custom_fields: z.record(z.any()).optional(),
+  primary_admin: z
+    .object({
+      full_name: z.string().min(2).max(120).optional(),
+      email: z.string().email().optional(),
+      username: z.string().min(3).max(60).optional()
+    })
+    .optional(),
   status: z.enum(['ONBOARDING', 'TRIAL', 'ACTIVE', 'HOLD', 'OVERDUE', 'EXPIRED', 'SUSPENDED', 'GRACE']).optional(),
   hold_reason: z.string().max(300).nullable().optional()
 });

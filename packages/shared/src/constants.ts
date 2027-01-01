@@ -245,6 +245,7 @@ export const ORG_MODULE_PAGES = [
   { key: 'routing', label: 'Approval & Alerts' },
   { key: 'custom_fields', label: 'Custom Fields & DPDP' },
   { key: 'plans', label: 'Plans & Billing' },
+  { key: 'payment_settings', label: 'Payment & Email Setup' },
   { key: 'audit', label: 'Audit Logs' },
   { key: 'scanner', label: 'QR Scanner' },
   { key: 'attendance', label: 'Class Attendance' },
@@ -266,21 +267,21 @@ export const PRODUCT_SKU_OPTIONS: Array<{
     label: 'Attendance Only',
     description: 'Schools & PU Colleges: gate entry/exit QR scans, classroom roll confirmation, gate passes & parent alerts. Hostel/Mess stays off.',
     coreProfile: 'Academic Campus (Gate Scan + Class Roll + Passes)',
-    lockedModules: ['dashboard', 'timings_rules', 'institutions', 'branding', 'roles', 'users', 'scanner', 'attendance', 'passes', 'reports']
+    lockedModules: ['dashboard', 'timings_rules', 'institutions', 'branding', 'roles', 'users', 'payment_settings', 'scanner', 'attendance', 'passes', 'reports']
   },
   {
     key: 'HOSTEL_MESS_ONLY',
     label: 'Hostel & Mess Only',
     description: 'Residential wings, dining halls & canteens: curfew check-in/out, meal QR scans, wallet & warden dashboards.',
     coreProfile: 'Residential & Dining (Hostel Curfew + Mess & Canteen)',
-    lockedModules: ['dashboard', 'institutions', 'branding', 'roles', 'users', 'scanner', 'mess_canteen', 'reports']
+    lockedModules: ['dashboard', 'institutions', 'branding', 'roles', 'users', 'payment_settings', 'scanner', 'mess_canteen', 'reports']
   },
   {
     key: 'FULL_CAMPUS',
     label: 'Full Campus Suite (Attendance + Hostel & Mess)',
     description: 'Complete school, PU college, hostel, canteen & mess operations on one unified platform.',
     coreProfile: 'Full Campus (Attendance + Hostel + Mess + Canteen)',
-    lockedModules: ['dashboard', 'timings_rules', 'institutions', 'branding', 'roles', 'users', 'scanner', 'attendance', 'passes', 'mess_canteen', 'reports']
+    lockedModules: ['dashboard', 'timings_rules', 'institutions', 'branding', 'roles', 'users', 'payment_settings', 'scanner', 'attendance', 'passes', 'mess_canteen', 'reports']
   }
 ];
 
@@ -297,8 +298,8 @@ export const ADDON_PACK_OPTIONS = [
   },
   {
     key: 'email_smtp',
-    label: 'Enable Email / SMTP',
-    description: 'Outbound login emails, OTPs & reports via org or platform SMTP.'
+    label: 'Built-In Email / SMTP (₹0 Included Default)',
+    description: 'Free default across all plans: outbound login credentials, First-Login Codes, password resets, wallet receipts & reports via org or platform SMTP.'
   },
   {
     key: 'parent_push',

@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { LiveBusMap } from '@/components/LiveBusMap';
 import { PhoneField } from '@/components/PhoneField';
-import { Badge, Banner, Button, Card, FormField, LoadingView, Toast } from '@/components/ui';
+import { Badge, Banner, Button, Card, FormField, LoadingView, NumberField, Toast } from '@/components/ui';
 import { useAuth } from '@/state/AuthContext';
 import { formatDate, formatStatusLabel } from '@/utils/format';
 
@@ -25,6 +25,10 @@ export default function ParentStudentPortalScreen() {
   const [pinBusy, setPinBusy] = useState(false);
   const [topupAmount, setTopupAmount] = useState('500');
   const [topupBusy, setTopupBusy] = useState(false);
+  const [topupStatus, setTopupStatus] = useState<{ onlineTopupEnabled: boolean; provider?: string | null; mode?: string | null; usedPlatformFallback?: boolean; message?: string } | null>(null);
+  const [pendingOrder, setPendingOrder] = useState<any | null>(null);
+  const [dailyLimitEdit, setDailyLimitEdit] = useState<number | null>(500);
+  const [controlsBusy, setControlsBusy] = useState(false);
   const [linkSrn, setLinkSrn] = useState('');
   const [linkPhone, setLinkPhone] = useState('');
   const [linkingBusy, setLinkingBusy] = useState(false);
@@ -50,6 +54,45 @@ export default function ParentStudentPortalScreen() {
     }
   };
 
+  const openRazorpaySdkIfLive = (order: any): Promise<{ payment_id: string; signature: string } | null> => {
+    return new Promise((resolve) => {
+      if (Platform.OS !== 'web' || typeof window === 'undefined' || !order.isLiveApiOrder || order.provider !== 'RAZORPAY') {
+        resolve(null);
+        return;
+      }
+      const launch = () => {
+        const Rzp = (window as any).Razorpay;
+        if (!Rzp) {
+          resolve(null);
+          return;
+        }
+        const rzp = new Rzp({
+          key: order.keyId,
+          amount: order.amountPaise,
+          currency: order.currency || 'INR',
+          order_id: order.providerOrderId,
+          name: 'One Smart ID QR · Student Wallet',
+          description: 'Parent m-Wallet Recharge',
+          handler: (resp: any) =>
+            resolve({ payment_id: resp.razorpay_payment_id, signature: resp.razorpay_signature }),
+          modal: { ondismiss: () => resolve(null) }
+        });
+        rzp.open();
+      };
+      if ((window as any).Razorpay) {
+        launch();
+      } else if (typeof document !== 'undefined') {
+        const s = document.createElement('script');
+        s.src = 'https://checkout.razorpay.com/v1/checkout.js';
+        s.onload = launch;
+        s.onerror = () => resolve(null);
+        document.body.appendChild(s);
+      } else {
+        resolve(null);
+      }
+    });
+  };
+
   const addMoneyToWallet = async () => {
     const amt = Number(topupAmount);
     if (!Number.isFinite(amt) || amt <= 0 || amt > 25000) {
@@ -59,16 +102,78 @@ export default function ParentStudentPortalScreen() {
     setTopupBusy(true);
     setErr(null);
     try {
-      const res = await apiRequest<any>('/api/v1/portal/wallet/topup', {
+      const created = await apiRequest<any>('/api/v1/wallet/topup/create-order', {
         method: 'POST',
-        body: JSON.stringify({ amount_inr: amt, reference_note: 'Parent Portal Top-Up' })
+        body: JSON.stringify({ amount_inr: amt })
       });
-      setToast(`Added ₹${amt.toFixed(2)}! New balance: ₹${(Number(res.balance_paise) / 100).toFixed(2)}`);
+      const order = created.order;
+      if (order?.isLiveApiOrder && order?.provider === 'RAZORPAY' && Platform.OS === 'web') {
+        const liveRes = await openRazorpaySdkIfLive(order);
+        if (liveRes) {
+          const verified = await apiRequest<any>('/api/v1/wallet/topup/verify', {
+            method: 'POST',
+            body: JSON.stringify({
+              order_id: order.providerOrderId,
+              payment_id: liveRes.payment_id,
+              signature: liveRes.signature
+            })
+          });
+          setToast(`Payment verified! New balance: ₹${(Number(verified.balance_paise) / 100).toFixed(2)}`);
+          await load(true);
+          return;
+        }
+      }
+      setPendingOrder(order);
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setTopupBusy(false);
+    }
+  };
+
+  const completePendingTestCheckout = async () => {
+    if (!pendingOrder) return;
+    setTopupBusy(true);
+    setErr(null);
+    try {
+      const res = await apiRequest<any>('/api/v1/wallet/topup/verify', {
+        method: 'POST',
+        body: JSON.stringify({
+          order_id: pendingOrder.providerOrderId,
+          payment_id: `pay_test_${Date.now()}`,
+          simulate_sandbox_test: true
+        })
+      });
+      setPendingOrder(null);
+      setToast(`Wallet recharged cleanly! New balance: ₹${(Number(res.balance_paise) / 100).toFixed(2)}`);
       await load(true);
     } catch (e: any) {
       setErr(e.message);
     } finally {
       setTopupBusy(false);
+    }
+  };
+
+  const updateWalletControls = async (patch: { frozen?: boolean; daily_limit_inr?: number }) => {
+    setControlsBusy(true);
+    setErr(null);
+    try {
+      await apiRequest('/api/v1/portal/wallet/controls', {
+        method: 'POST',
+        body: JSON.stringify(patch)
+      });
+      setToast(
+        patch.frozen !== undefined
+          ? patch.frozen
+            ? 'Student m-Wallet FROZEN safely.'
+            : 'Student m-Wallet UNFROZEN & ready.'
+          : `Daily spend limit updated to ₹${patch.daily_limit_inr}.`
+      );
+      await load(true);
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setControlsBusy(false);
     }
   };
 
@@ -117,8 +222,15 @@ export default function ParentStudentPortalScreen() {
     if (!silent) setLoading(true);
     if (!silent) setErr(null);
     try {
-      const res = await apiRequest<any>('/api/v1/portal/me');
+      const [res, gwSt] = await Promise.all([
+        apiRequest<any>('/api/v1/portal/me'),
+        apiRequest<any>('/api/v1/portal/wallet/topup-status').catch(() => null)
+      ]);
       setData(res);
+      if (gwSt) setTopupStatus(gwSt);
+      if (res?.wallet?.daily_limit_paise !== undefined && !silent) {
+        setDailyLimitEdit(Math.round(Number(res.wallet.daily_limit_paise) / 100));
+      }
     } catch (e: any) {
       if (!silent) setErr(e.message);
     } finally {
@@ -227,6 +339,11 @@ export default function ParentStudentPortalScreen() {
                   label={data.wallet.has_pin ? '🔒 Private PIN Set' : 'No PIN Set'}
                   color={data.wallet.has_pin ? '#0F2747' : '#64748B'}
                 />
+                {data.wallet.is_locked ? (
+                  <Badge label="WALLET LOCKED (3 WRONG PINs)" color="#DC2626" />
+                ) : data.wallet.status === 'frozen' || data.wallet.is_active === false ? (
+                  <Badge label="CARD FROZEN" color="#D97706" />
+                ) : null}
                 {data.wallet.pin_reset_required ? (
                   <Badge label="PIN RESET REQUIRED" color="#DC2626" />
                 ) : null}
@@ -236,12 +353,14 @@ export default function ParentStudentPortalScreen() {
 
           {/* Private Parent/Student PIN Set / Reset Card */}
           {data.wallet ? (
-            <Card style={data.wallet.pin_reset_required ? { borderColor: '#DC2626', borderWidth: 2 } : undefined}>
+            <Card style={data.wallet.pin_reset_required || data.wallet.is_locked ? { borderColor: '#DC2626', borderWidth: 2 } : undefined}>
               <Text style={styles.secTitle}>🔒 Private Student m-Wallet PIN</Text>
               <Text style={{ fontSize: 12.5, color: '#475569', marginBottom: 8 }}>
-                {data.wallet.pin_reset_required
-                  ? '⚠️ An Admin/Principal requested that you reset your student m-Wallet PIN below.'
-                  : 'Only you and your linked student can set or reset this PIN. Admins, Principals, Teachers, and Mess Staff can NEVER view your PIN.'}
+                {data.wallet.is_locked
+                  ? '🚨 Locked after 3 consecutive wrong PIN attempts. Set a fresh PIN below to unlock your child’s card safely.'
+                  : data.wallet.pin_reset_required
+                    ? '⚠️ An Admin/Principal requested that you reset your student m-Wallet PIN below.'
+                    : 'Only you and your linked student can set or reset this PIN. Staff and Vendors can NEVER view your PIN.'}
               </Text>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
                 <View style={{ flex: 1, minWidth: 140 }}>
@@ -284,45 +403,81 @@ export default function ParentStudentPortalScreen() {
             </Card>
           ) : null}
 
-          {/* Parent Wallet Top-Up Card */}
+          {/* Parent Wallet Top-Up & Safety Controls Card */}
           {data.wallet ? (
             <Card>
-              <Text style={styles.secTitle}>💳 Add Money to Student Wallet</Text>
-              <Text style={{ fontSize: 12.5, color: '#475569', marginBottom: 8 }}>
-                Top up your child&apos;s balance for Mess, Canteen, Book Stall &amp; campus shops. You will receive instant status alerts for every payment or refund.
-              </Text>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
-                {['100', '200', '500', '1000'].map((preset) => (
-                  <Pressable
-                    key={preset}
-                    onPress={() => setTopupAmount(preset)}
-                    style={{
-                      paddingHorizontal: 12,
-                      paddingVertical: 6,
-                      borderRadius: 999,
-                      borderWidth: 1,
-                      borderColor: topupAmount === preset ? '#0D9488' : '#CBD5E1',
-                      backgroundColor: topupAmount === preset ? '#F0FDFA' : '#FFFFFF'
-                    }}
-                  >
-                    <Text style={{ fontSize: 12, fontWeight: '800', color: topupAmount === preset ? '#0F766E' : '#334155' }}>
-                      + ₹{preset}
-                    </Text>
-                  </Pressable>
-                ))}
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                <Text style={[styles.secTitle, { marginBottom: 0 }]}>💳 Add Money &amp; Card Controls</Text>
+                <Button
+                  label={data.wallet.status === 'frozen' || data.wallet.is_active === false ? 'Unfreeze Card ✓' : 'Freeze Card 🔒'}
+                  variant={data.wallet.status === 'frozen' || data.wallet.is_active === false ? 'accent' : 'danger'}
+                  loading={controlsBusy}
+                  onPress={() => void updateWalletControls({ frozen: !(data.wallet.status === 'frozen' || data.wallet.is_active === false) })}
+                />
               </View>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end' }}>
+
+              {topupStatus && !topupStatus.onlineTopupEnabled ? (
+                <Banner
+                  tone="info"
+                  message="Online top-ups are currently being configured by your institution. Ask your school office once Payment Gateway setup is completed."
+                />
+              ) : (
+                <>
+                  <Text style={{ fontSize: 12.5, color: '#475569', marginBottom: 8 }}>
+                    Verified checkout via {topupStatus?.provider || 'Institution Gateway'} ({topupStatus?.usedPlatformFallback ? 'Platform Managed Test Mode' : topupStatus?.mode || 'Direct'}).
+                  </Text>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                    {['100', '200', '500', '1000'].map((preset) => (
+                      <Pressable
+                        key={preset}
+                        onPress={() => setTopupAmount(preset)}
+                        style={{
+                          paddingHorizontal: 12,
+                          paddingVertical: 6,
+                          borderRadius: 999,
+                          borderWidth: 1,
+                          borderColor: topupAmount === preset ? '#0D9488' : '#CBD5E1',
+                          backgroundColor: topupAmount === preset ? '#F0FDFA' : '#FFFFFF'
+                        }}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '800', color: topupAmount === preset ? '#0F766E' : '#334155' }}>
+                          + ₹{preset}
+                        </Text>
+                      </Pressable>
+                    ))}
+                  </View>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end' }}>
+                    <View style={{ width: 200 }}>
+                      <FormField
+                        label="Top-Up Amount (₹)"
+                        keyboardType="numeric"
+                        value={topupAmount}
+                        onChangeText={(v) => setTopupAmount(v.replace(/[^0-9.]/g, ''))}
+                        placeholder="500"
+                      />
+                    </View>
+                    <View style={{ marginBottom: 12 }}>
+                      <Button label="Add Money Now →" variant="accent" loading={topupBusy} onPress={addMoneyToWallet} />
+                    </View>
+                  </View>
+                </>
+              )}
+
+              <View style={{ marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderColor: '#E2E8F0', flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end' }}>
                 <View style={{ width: 200 }}>
-                  <FormField
-                    label="Amount (₹)"
-                    keyboardType="numeric"
-                    value={topupAmount}
-                    onChangeText={(v) => setTopupAmount(v.replace(/[^0-9.]/g, ''))}
-                    placeholder="500"
-                  />
+                  <NumberField label="Daily Canteen Limit (₹)" value={dailyLimitEdit} onChange={setDailyLimitEdit} />
                 </View>
                 <View style={{ marginBottom: 12 }}>
-                  <Button label="Add Money Now" variant="accent" loading={topupBusy} onPress={addMoneyToWallet} />
+                  <Button
+                    label="Update Daily Limit"
+                    variant="outline"
+                    loading={controlsBusy}
+                    onPress={() => {
+                      if (dailyLimitEdit !== null && dailyLimitEdit >= 0) {
+                        void updateWalletControls({ daily_limit_inr: dailyLimitEdit });
+                      }
+                    }}
+                  />
                 </View>
               </View>
             </Card>
@@ -515,6 +670,25 @@ export default function ParentStudentPortalScreen() {
           </Card>
         </View>
       )}
+      <Modal visible={Boolean(pendingOrder)} transparent animationType="fade" onRequestClose={() => setPendingOrder(null)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={{ fontSize: 17, fontWeight: '900', color: '#0F2747', marginBottom: 4 }}>
+              Complete Gateway Top-Up ({pendingOrder?.provider})
+            </Text>
+            <Text style={{ fontSize: 13, color: '#475569', marginBottom: 10 }}>
+              Order ID: {pendingOrder?.providerOrderId} · Amount: ₹{((Number(pendingOrder?.amountPaise ?? 0)) / 100).toFixed(2)}
+            </Text>
+            <Text style={{ fontSize: 12, color: '#64748B', marginBottom: 12 }}>
+              In Test / Fallback mode, confirm below to run cryptographic HMAC-SHA256 signature verification and credit your child&apos;s m-Wallet atomically.
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              <Button label="Verify Signature & Credit Wallet" variant="accent" loading={topupBusy} onPress={completePendingTestCheckout} />
+              <Button label="Cancel" variant="outline" onPress={() => setPendingOrder(null)} />
+            </View>
+          </View>
+        </View>
+      </Modal>
       <Toast message={toast} onDismiss={() => setToast(null)} />
     </AppShell>
   );
@@ -532,5 +706,7 @@ const styles = StyleSheet.create({
     paddingVertical: 9,
     borderTopWidth: 1,
     borderColor: '#E2E8F0'
-  }
+  },
+  modalBackdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.65)', justifyContent: 'center', alignItems: 'center', padding: 16 },
+  modalCard: { width: '100%', maxWidth: 440, backgroundColor: '#FFFFFF', borderRadius: 14, padding: 18 }
 });

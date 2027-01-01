@@ -30,6 +30,7 @@ const buildTenantNav = (slug: string | null): NavItemDef[] => {
     { label: 'QR Scanner', href: `${base}/scanner`, icon: '📷', screenKeys: ['scanner.main'] },
     { label: 'ID Cards & QR', href: `${base}/id-cards`, icon: '🪪', screenKeys: ['cards.designer'] },
     { label: 'Timings & Rules', href: `${base}/settings/timings-rules`, icon: '⏰', screenKeys: ['admin.settings.timings_rules'] },
+    { label: 'Payment & Email Setup', href: `${base}/payment-settings`, icon: '🏦', screenKeys: ['admin.settings.timings_rules'] },
     { label: 'Event Calendar', href: `${base}/event-calendar`, icon: '📅', screenKeys: ['admin.settings.timings_rules'] },
     { label: 'Institutions / Units', href: `${base}/institutions`, icon: '🏫', screenKeys: ['admin.institutions'] },
     { label: 'Branding & Preview', href: `${base}/branding`, icon: '🎨', screenKeys: ['admin.branding'] },
@@ -50,6 +51,7 @@ const SUPER_NAV: NavItemDef[] = [
   { label: 'Org Fields', href: '/super/field-rules' },
   { label: 'Site Contact Details', href: '/super/site-settings' },
   { label: 'Notification Channels', href: '/super/notification-channels' },
+  { label: 'Payment Settings', href: '/super/payment-settings' },
   { label: 'Platform Owner', href: '/super/owners' },
   { label: 'Global Audit Logs', href: '/super/audit' }
 ];

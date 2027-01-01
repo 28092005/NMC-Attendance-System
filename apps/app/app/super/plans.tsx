@@ -1,3 +1,4 @@
+import { useRouter } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { computeGatewayFeeBreakdown } from '@campus/shared';
@@ -22,6 +23,7 @@ const emptyForm = {
 };
 
 export default function SuperPlansScreen() {
+  const router = useRouter();
   const { theme } = useTheme();
   const [plans, setPlans] = useState<any[]>([]);
   const [selectedPlanId, setSelectedPlanId] = useState<string | null>(null);
@@ -78,6 +80,9 @@ export default function SuperPlansScreen() {
   const [showCouponForm, setShowCouponForm] = useState(false);
   const [cpnCode, setCpnCode] = useState('');
   const [cpnDesc, setCpnDesc] = useState('');
+  const [cpnKind, setCpnKind] = useState<'DISCOUNT' | 'TRIAL_EXTENSION'>('DISCOUNT');
+  const [cpnDiscountPercent, setCpnDiscountPercent] = useState<number | null>(10);
+  const [cpnDiscountInr, setCpnDiscountInr] = useState<number | null>(0);
   const [cpnDays, setCpnDays] = useState<number | null>(14);
   const [cpnMaxUses, setCpnMaxUses] = useState<number | null>(100);
   const [cpnPlanId, setCpnPlanId] = useState<string>('');
@@ -292,8 +297,8 @@ export default function SuperPlansScreen() {
   };
 
   const createCoupon = async () => {
-    if (cpnCode.trim().length < 3 || !cpnDays || cpnDays < 1) {
-      setErr('Enter a promo code (min 3 chars) and validity days (≥ 1).');
+    if (cpnCode.trim().length < 3 || (cpnKind === 'TRIAL_EXTENSION' && (!cpnDays || cpnDays < 1))) {
+      setErr('Enter a promo code (min 3 chars) and valid discount or days.');
       return;
     }
     setSavingCpn(true);
@@ -304,7 +309,10 @@ export default function SuperPlansScreen() {
         body: JSON.stringify({
           code: cpnCode.trim().toUpperCase(),
           description: cpnDesc.trim(),
-          validity_days: Math.round(cpnDays),
+          coupon_kind: cpnKind,
+          discount_percent: cpnKind === 'DISCOUNT' ? Math.max(0, Math.min(100, Math.round(cpnDiscountPercent ?? 0))) : 0,
+          discount_inr: cpnKind === 'DISCOUNT' ? Math.max(0, Number(cpnDiscountInr ?? 0)) : 0,
+          validity_days: Math.max(1, Math.round(cpnDays ?? 14)),
           max_redemptions: Math.round(cpnMaxUses ?? 100),
           plan_id: cpnPlanId || null,
           is_active: true
@@ -312,9 +320,12 @@ export default function SuperPlansScreen() {
       });
       setCpnCode('');
       setCpnDesc('');
+      setCpnDiscountPercent(10);
+      setCpnDiscountInr(0);
       setCpnDays(14);
       setCpnMaxUses(100);
       setCpnPlanId('');
+      setShowCouponForm(false);
       setToast('Promo coupon created!');
       await load(selectedPlanId);
     } catch (e: any) {
@@ -819,12 +830,17 @@ export default function SuperPlansScreen() {
 
           {/* PAYMENT GATEWAY CONFIGURATION + FEE GROSS-UP RULES */}
           <Card style={{ borderColor: '#4F46E5', borderWidth: 1.5 }}>
-            <Text style={{ fontSize: 18, fontWeight: '900', color: theme.primary, marginBottom: 4 }}>
-              Payment Gateway &amp; Convenience Fee Configuration
-            </Text>
-            <Text style={{ fontSize: 12.5, color: theme.mutedText, marginBottom: 12 }}>
-              Configure Razorpay, Stripe, 0% UPI &amp; Bank Transfer. When &quot;Pass Fee to Payer&quot; is ON, the client checkout automatically grosses up gateway charges so our platform receives the exact net bill amount!
-            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 8 }}>
+              <View style={{ flex: 1, minWidth: 220 }}>
+                <Text style={{ fontSize: 18, fontWeight: '900', color: theme.primary, marginBottom: 2 }}>
+                  Payment Gateway &amp; Convenience Fee Configuration
+                </Text>
+                <Text style={{ fontSize: 12.5, color: theme.mutedText }}>
+                  Configure Razorpay, Cashfree, Stripe, 0% UPI &amp; Bank Transfer. For Webhook secrets &amp; Tenant Fallback controls, open Dedicated Payment Settings.
+                </Text>
+              </View>
+              <Button label="Open Payment Settings →" variant="primary" onPress={() => router.push('/super/payment-settings' as any)} />
+            </View>
             <View style={{ gap: 10 }}>
               {gateways.map((gw) => {
                 const sample = computeGatewayFeeBreakdown(1_000_000, {
@@ -886,10 +902,10 @@ export default function SuperPlansScreen() {
           {/* DYNAMIC FREE TRIAL & PROMO COUPON CODES */}
           <Card>
             <Text style={{ fontSize: 18, fontWeight: '900', color: theme.primary, marginBottom: 4 }}>
-              Free Trial Duration &amp; Promo Coupon Codes
+              Free Trial Duration &amp; Promo / Discount Coupon Codes
             </Text>
             <Text style={{ fontSize: 12.5, color: theme.mutedText, marginBottom: 12 }}>
-              Control default trial days, eligible post-trial plans, and time-limited promo codes redeemable by organizations.
+              Control default trial days, eligible post-trial plans, and Promo Coupons (Discount % / ₹ off at checkout OR Trial Extension days). Note: One-time Free Trial First-Login Access Codes are issued per organization in Organizations → Configure.
             </Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'flex-end', gap: 12, marginBottom: 10 }}>
               <View style={{ width: 200 }}>
@@ -921,32 +937,57 @@ export default function SuperPlansScreen() {
                 <Button label={showCouponForm ? 'Cancel' : '+ Create Promo Coupon'} variant="accent" onPress={() => setShowCouponForm((v) => !v)} />
               </View>
               {showCouponForm ? (
-                <View style={{ padding: 12, borderRadius: 10, backgroundColor: '#F0FDFA', borderWidth: 1, borderColor: '#99F6E4', marginBottom: 10 }}>
+                <View style={{ padding: 12, borderRadius: 10, backgroundColor: '#F0FDFA', borderWidth: 1, borderColor: '#99F6E4', marginBottom: 10, gap: 8 }}>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    {(['DISCOUNT', 'TRIAL_EXTENSION'] as const).map((k) => (
+                      <Button
+                        key={k}
+                        label={k === 'DISCOUNT' ? 'Discount Coupon (% or ₹ Off Checkout)' : 'Trial Extension Coupon (Extra Days)'}
+                        variant={cpnKind === k ? 'primary' : 'outline'}
+                        onPress={() => setCpnKind(k)}
+                      />
+                    ))}
+                  </View>
                   <View style={styles.grid}>
-                    <FormField label="Coupon Code" required value={cpnCode} onChangeText={(v) => setCpnCode(v.toUpperCase())} placeholder="e.g. LAUNCH30" />
-                    <FormField label="Description" value={cpnDesc} onChangeText={setCpnDesc} placeholder="e.g. 30-day school pilot" />
-                    <NumberField label="Trial Days Granted" required allowDecimal={false} value={cpnDays} onChange={setCpnDays} />
+                    <FormField label="Coupon Code" required value={cpnCode} onChangeText={(v) => setCpnCode(v.toUpperCase())} placeholder="e.g. SAVE20 or LAUNCH30" />
+                    <FormField label="Description" value={cpnDesc} onChangeText={setCpnDesc} placeholder="e.g. 20% off Annual upgrade" />
+                    {cpnKind === 'DISCOUNT' ? (
+                      <>
+                        <NumberField label="Discount (%)" allowDecimal={false} value={cpnDiscountPercent} onChange={setCpnDiscountPercent} />
+                        <NumberField label="OR Flat Discount (₹)" value={cpnDiscountInr} onChange={setCpnDiscountInr} />
+                      </>
+                    ) : (
+                      <NumberField label="Trial Days Granted" required allowDecimal={false} value={cpnDays} onChange={setCpnDays} />
+                    )}
                     <NumberField label="Max Uses" allowDecimal={false} value={cpnMaxUses} onChange={setCpnMaxUses} />
                   </View>
                   <Button label="Create Coupon" variant="accent" loading={savingCpn} onPress={() => void createCoupon()} />
                 </View>
               ) : null}
               <View style={{ gap: 8, marginTop: 12 }}>
-                {coupons.map((c) => (
+                {coupons.map((c) => {
+                  const isDisc = c.coupon_kind === 'DISCOUNT' || Number(c.discount_percent) > 0 || Number(c.discount_paise) > 0;
+                  const benefitTxt = isDisc
+                    ? Number(c.discount_percent) > 0
+                      ? `${c.discount_percent}% OFF`
+                      : `₹${formatNumber(Math.round(Number(c.discount_paise || 0) / 100))} OFF`
+                    : `+${plural(c.validity_days, 'day')} trial`;
+                  return (
                   <View key={c.id} style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: 10, borderRadius: 8, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#F8FAFC' }}>
                     <View style={{ flex: 1, minWidth: 200 }}>
                       <Text style={{ fontWeight: '900', color: theme.primary }}>
-                        {c.code} · {plural(c.validity_days, 'day')}
+                        {c.code} · {benefitTxt}
                       </Text>
                       <Text style={{ fontSize: 12, color: '#64748B' }}>
-                        {c.description || 'Promo trial'} · Used {c.redeemed_count}/{c.max_redemptions}
+                        {c.description || (isDisc ? 'Checkout discount coupon' : 'Trial extension coupon')} · Used {c.redeemed_count}/{c.max_redemptions}
                       </Text>
                     </View>
                     <Badge label={c.is_active ? 'ACTIVE' : 'PAUSED'} color={c.is_active ? '#16A34A' : '#64748B'} />
                     <Button label={c.is_active ? 'Pause' : 'Resume'} variant="outline" onPress={() => void toggleCoupon(c)} />
                     <Button label="Delete" variant="danger" onPress={() => void deleteCoupon(c)} />
                   </View>
-                ))}
+                  );
+                })}
               </View>
             </View>
           </Card>

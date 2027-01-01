@@ -200,6 +200,11 @@ export default function PublicPaymentLinkScreen() {
                     variant="accent"
                     onPress={() => router.push(`/${data.organization.slug}/portal` as any)}
                   />
+                  <Button
+                    label="← Return to Plans & Billing"
+                    variant="primary"
+                    onPress={() => router.push(`/${data.organization.slug}/plans` as any)}
+                  />
                   <Button label="Go to Organization Login" variant="outline" onPress={() => router.push('/login' as any)} />
                 </View>
               </Card>

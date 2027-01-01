@@ -1,10 +1,22 @@
+import crypto from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
+import { env } from '../../config/env.js';
 import { withDbContext } from '../../db/pool.js';
 import { CHANNELS, publishEvent } from '../../db/redis.js';
 import { authenticate } from '../../plugins/auth.js';
+import {
+  createDynamicGatewayOrder,
+  hasRealGatewayKeys,
+  verifyCashfreeWebhookSignature,
+  verifyRazorpayPaymentSignature,
+  verifyRazorpayWebhookSignature,
+  type DynamicGatewayProvider,
+  type GatewayCredentials
+} from '../../providers/payment.js';
+import { sendWithTenantOrPlatformSmtp } from '../../providers/notifications.js';
 import { writeAuditLog } from '../../utils/audit.js';
-import { hashSecret, verifySecret } from '../../utils/crypto.js';
+import { decryptSecretAes256Gcm, hashSecret, verifySecret } from '../../utils/crypto.js';
 
 function hasAnyPerm(
   user: { isSuperAdmin: boolean; isTenantAdmin: boolean; permissions: Set<string> },
@@ -44,13 +56,16 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
       }
       const res = await client.query(
         `SELECT
-           p.id AS person_id, p.unique_id, p.full_name, p.person_type, p.class_name, p.section,
+           p.id AS person_id, p.unique_id, p.full_name, p.person_type, p.class_name, p.section, p.photo_url, p.roll_no,
            w.id AS wallet_id,
            COALESCE(w.balance_paise, 0)::bigint AS balance_paise,
            COALESCE(w.daily_limit_paise, 50000)::bigint AS daily_limit_paise,
            COALESCE(w.low_balance_alert_paise, 5000)::bigint AS low_balance_alert_paise,
            (w.pin_hash IS NOT NULL) AS has_pin,
            COALESCE(w.pin_reset_required, FALSE) AS pin_reset_required,
+           COALESCE(w.is_locked, FALSE) AS is_locked,
+           COALESCE(w.failed_pin_attempts, 0)::int AS failed_pin_attempts,
+           COALESCE(w.status, 'active') AS wallet_status,
            w.pin_set_by_role,
            COALESCE(w.is_active, TRUE) AS is_active,
            COALESCE((
@@ -127,7 +142,7 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
     const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
       // 1. Direct match by unique_id / SRN
       let pRes = await client.query(
-        `SELECT p.id, p.unique_id, p.full_name, p.person_type, p.class_name, p.section
+        `SELECT p.id, p.unique_id, p.full_name, p.person_type, p.class_name, p.section, p.photo_url, p.roll_no
          FROM people p
          WHERE p.tenant_id = $1 AND p.institution_id = $2 AND p.is_active
            AND lower(p.unique_id) = lower($3) LIMIT 1`,
@@ -137,7 +152,7 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
       if (!pRes.rowCount) {
         const { sha256Hex } = await import('../../utils/crypto.js');
         const cRes = await client.query(
-          `SELECT p.id, p.unique_id, p.full_name, p.person_type, p.class_name, p.section
+          `SELECT p.id, p.unique_id, p.full_name, p.person_type, p.class_name, p.section, p.photo_url, p.roll_no
            FROM id_cards c
            JOIN people p ON p.id = c.person_id
            WHERE c.tenant_id = $1 AND c.status = 'ACTIVE'
@@ -154,7 +169,7 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
           const candidate = parsed.unique_id || parsed.srn || parsed.jti || parsed.serial;
           if (candidate) {
             pRes = await client.query(
-              `SELECT p.id, p.unique_id, p.full_name, p.person_type, p.class_name, p.section
+              `SELECT p.id, p.unique_id, p.full_name, p.person_type, p.class_name, p.section, p.photo_url, p.roll_no
                FROM people p WHERE p.tenant_id = $1 AND p.institution_id = $2 AND lower(p.unique_id) = lower($3) LIMIT 1`,
               [u.tenantId, body.institution_id, String(candidate)]
             );
@@ -169,14 +184,55 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
         `SELECT COALESCE(balance_paise, 0)::bigint AS balance_paise,
                 COALESCE(daily_limit_paise, 50000)::bigint AS daily_limit_paise,
                 (pin_hash IS NOT NULL) AS has_pin,
-                COALESCE(pin_reset_required, FALSE) AS pin_reset_required
+                COALESCE(pin_reset_required, FALSE) AS pin_reset_required,
+                COALESCE(is_locked, FALSE) AS is_locked,
+                COALESCE(failed_pin_attempts, 0)::int AS failed_pin_attempts,
+                COALESCE(status, 'active') AS wallet_status,
+                COALESCE(is_active, TRUE) AS is_active
          FROM wallets WHERE tenant_id = $1 AND person_id = $2 LIMIT 1`,
         [u.tenantId, p.id]
       );
-      const w = wRes.rows[0] ?? { balance_paise: 0, daily_limit_paise: 50000, has_pin: false, pin_reset_required: false };
-      return { person_id: p.id, ...p, ...w };
+      const w = wRes.rows[0] ?? { balance_paise: 0, daily_limit_paise: 50000, has_pin: false, pin_reset_required: false, is_locked: false, failed_pin_attempts: 0, wallet_status: 'active', is_active: true };
+      const vendorOnly = !u.isTenantAdmin && !hasAnyPerm(u, ['reports.read', 'users.manage']);
+      return {
+        person_id: p.id,
+        ...p,
+        ...w,
+        balance_paise: vendorOnly ? null : Number(w.balance_paise),
+        has_funds: Number(w.balance_paise) > 0 && !w.is_locked && w.wallet_status !== 'frozen'
+      };
     });
     if (!out) return reply.code(404).send({ error: 'NOT_FOUND', message: 'No active student/staff found for this QR code or SRN.' });
+    return reply.send(out);
+  });
+
+  // Check bill fund sufficiency for Vendor without exposing raw wallet balance
+  app.post('/api/v1/wallets/check-balance', { preHandler: [authenticate] }, async (req, reply) => {
+    const body = z
+      .object({
+        institution_id: z.string().uuid(),
+        person_id: z.string().uuid(),
+        amount_inr: z.number().positive().max(100000)
+      })
+      .parse(req.body ?? {});
+    const u = req.authUser!;
+    if (!hasAnyPerm(u, ['scanner.mess', 'scanner.canteen', 'scanner.bus', 'reports.read', 'users.manage'])) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing permission.' });
+    }
+    const wantPaise = Math.round(body.amount_inr * 100);
+    const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const wRes = await client.query(
+        `SELECT balance_paise, is_active, is_locked, status FROM wallets WHERE tenant_id = $1 AND institution_id = $2 AND person_id = $3 LIMIT 1`,
+        [u.tenantId, body.institution_id, body.person_id]
+      );
+      if (!wRes.rowCount) return { sufficient: false, reason: 'Wallet balance is ₹0.' };
+      const w = wRes.rows[0];
+      if (w.is_locked || w.status === 'frozen' || w.is_active === false) {
+        return { sufficient: false, reason: 'Wallet is frozen or locked.' };
+      }
+      const ok = Number(w.balance_paise) >= wantPaise;
+      return { sufficient: ok, reason: ok ? 'Sufficient balance available.' : 'Insufficient balance for this bill amount.' };
+    });
     return reply.send(out);
   });
 
@@ -193,10 +249,18 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
         scanner_device_id: z.string().uuid().optional().nullable(),
         pin: z.string().trim().optional(),
         reference_note: z.string().max(240).optional(),
+        offline_queued: z.boolean().optional(),
         override_daily_limit: z.boolean().optional(),
         override_reason: z.string().trim().max(200).optional()
       })
       .parse(req.body);
+
+    if (body.offline_queued) {
+      return reply.code(400).send({
+        error: 'OFFLINE_WALLET_BLOCKED',
+        message: 'Live server connection is required for m-Wallet deductions to prevent double-spend.'
+      });
+    }
 
     const u = req.authUser!;
     // Admin oversight rule: Tenant Admins oversee disputes & resets, CANNOT perform charges/top-ups/self-transfers
@@ -260,11 +324,13 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
       const w = wLock.rows[0];
 
       const isDebit = body.txn_type === 'MESS_CHARGE' || body.txn_type === 'CANTEEN_CHARGE' || body.txn_type === 'SHOP_CHARGE';
-      if (isDebit && (w.status === 'frozen' || w.is_active === false)) {
+      if (isDebit && (w.is_locked || w.status === 'frozen' || w.is_active === false)) {
         return {
           code: 403 as const,
-          error: 'WALLET_FROZEN',
-          message: 'Wallet is frozen. Debits are blocked until reactivated.'
+          error: w.is_locked ? 'WALLET_LOCKED' : 'WALLET_FROZEN',
+          message: w.is_locked
+            ? 'Wallet is LOCKED after 3 wrong PIN attempts. Parent must unlock & reset PIN in the Parent Portal.'
+            : 'Wallet is frozen. Debits are blocked until reactivated.'
         };
       }
       if (isDebit && (w.status === 'pin_reset_required' || w.pin_reset_required === true)) {
@@ -330,12 +396,64 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
           };
         }
         if (!body.pin || !(await verifySecret(w.pin_hash, body.pin))) {
-          await logFailedTxn(body.pin ? 'Incorrect secret PIN' : 'Missing secret PIN');
+          const nextAttempts = Number(w.failed_pin_attempts ?? 0) + 1;
+          const lockedNow = nextAttempts >= 3;
+          await client.query(
+            `UPDATE wallets
+             SET failed_pin_attempts = $1,
+                 is_locked = CASE WHEN $2 THEN TRUE ELSE is_locked END,
+                 status = CASE WHEN $2 THEN 'frozen' ELSE status END,
+                 locked_at = CASE WHEN $2 THEN now() ELSE locked_at END,
+                 updated_at = now()
+             WHERE id = $3`,
+            [nextAttempts, lockedNow, w.id]
+          );
+          await logFailedTxn(
+            lockedNow
+              ? 'WALLET LOCKED — 3 consecutive wrong PIN attempts'
+              : body.pin
+                ? `Incorrect secret PIN (${nextAttempts}/3 attempts)`
+                : `Missing secret PIN (${nextAttempts}/3 attempts)`
+          );
+          if (lockedNow) {
+            await client.query(
+              `INSERT INTO app_alerts (tenant_id, institution_id, alert_type, severity, title, message, entity_type, entity_id)
+               VALUES ($1,$2,'WALLET_PIN_LOCKOUT','CRITICAL','m-Wallet Locked After 3 Wrong PINs',$3,'wallets',$4)`,
+              [u.tenantId, body.institution_id, `Student wallet locked after 3 failed PIN attempts at ${body.shop_label || 'POS'}.`, w.id]
+            );
+            await notifyParent(
+              '⚠️ SECURITY ALERT: Student m-Wallet Locked',
+              `The wallet was automatically locked after 3 consecutive wrong PIN attempts at ${body.shop_label || 'POS'}. Open the Parent Portal to review and reset the PIN.`,
+              'URGENT'
+            );
+            await writeAuditLog(client, {
+              tenantId: u.tenantId,
+              institutionId: body.institution_id,
+              actorType: 'USER',
+              actorId: u.id,
+              actorLabel: u.name,
+              action: 'WALLET_PIN_BRUTE_FORCE_LOCKED',
+              entityType: 'wallets',
+              entityId: w.id,
+              newValue: { failed_pin_attempts: nextAttempts, is_locked: true },
+              ipAddress: req.ip
+            });
+            return {
+              code: 403 as const,
+              error: 'WALLET_LOCKED',
+              message: 'Wallet automatically LOCKED after 3 consecutive wrong PIN attempts. Security alert sent to Parent & Admin.'
+            };
+          }
           return {
             code: 403 as const,
             error: 'INVALID_PIN',
-            message: body.pin ? 'Incorrect m-Wallet PIN.' : 'Student must enter their secret PIN to authorize payment.'
+            message: body.pin
+              ? `Incorrect m-Wallet PIN (${3 - nextAttempts} attempt(s) left before lock).`
+              : 'Student must enter their secret PIN to authorize payment.'
           };
+        }
+        if (Number(w.failed_pin_attempts ?? 0) > 0) {
+          await client.query(`UPDATE wallets SET failed_pin_attempts = 0, updated_at = now() WHERE id = $1`, [w.id]);
         }
         // Flexible Mess Meal Plan limits (replaces hardcoded 1-meal-per-slot restriction)
         if (body.txn_type === 'MESS_CHARGE' && body.meal_slot) {
@@ -1002,13 +1120,17 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
       if (!pRes.rowCount) return;
       const roleTag = (u.roleCodes ?? []).includes('STUDENT') ? 'STUDENT' : 'PARENT';
       await client.query(
-        `INSERT INTO wallets (tenant_id, institution_id, person_id, pin_hash, pin_set_by_role, pin_reset_required, pin_updated_at)
-         VALUES ($1,$2,$3,$4,$5,FALSE,now())
+        `INSERT INTO wallets (tenant_id, institution_id, person_id, pin_hash, pin_set_by_role, pin_reset_required, is_locked, failed_pin_attempts, status, locked_at, pin_updated_at)
+         VALUES ($1,$2,$3,$4,$5,FALSE,FALSE,0,'active',NULL,now())
          ON CONFLICT (tenant_id, person_id)
          DO UPDATE SET
            pin_hash = EXCLUDED.pin_hash,
            pin_set_by_role = EXCLUDED.pin_set_by_role,
            pin_reset_required = FALSE,
+           is_locked = FALSE,
+           failed_pin_attempts = 0,
+           status = 'active',
+           locked_at = NULL,
            pin_updated_at = now(),
            updated_at = now()`,
         [u.tenantId, pRes.rows[0].institution_id, u.linkedPersonId, pinHash, roleTag]
@@ -1029,72 +1151,559 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
     return reply.send({ ok: true, message: 'Student m-Wallet PIN updated securely. Staff cannot view your PIN.' });
   });
 
-  // Parent adds money directly to their own linked child's m-Wallet
-  app.post('/api/v1/portal/wallet/topup', { preHandler: [authenticate] }, async (req, reply) => {
+  // Parent Freeze / Unfreeze & Daily Spend Limit Control
+  app.post('/api/v1/portal/wallet/controls', { preHandler: [authenticate] }, async (req, reply) => {
     const body = z
       .object({
-        amount_inr: z.number().positive().max(25000),
-        reference_note: z.string().trim().max(120).optional()
+        frozen: z.boolean().optional(),
+        daily_limit_inr: z.number().min(0).max(50000).optional()
       })
-      .parse(req.body);
+      .parse(req.body ?? {});
     const u = req.authUser!;
     if (!u.linkedPersonId) {
-      return reply.code(400).send({ error: 'NOT_LINKED', message: 'No linked student profile found for this account.' });
+      return reply.code(400).send({ error: 'NOT_LINKED', message: 'No linked student profile found.' });
     }
-    const amountPaise = Math.round(body.amount_inr * 100);
-    const today = new Date().toISOString().slice(0, 10);
-    const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
-      const pRes = await client.query<{ institution_id: string; full_name: string }>(
-        'SELECT institution_id, full_name FROM people WHERE id = $1 AND tenant_id = $2 LIMIT 1',
+    const updated = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const pRes = await client.query<{ institution_id: string }>(
+        `SELECT institution_id FROM people WHERE id = $1 AND tenant_id = $2 LIMIT 1`,
         [u.linkedPersonId, u.tenantId]
       );
       if (!pRes.rowCount) return null;
-      const instId = pRes.rows[0].institution_id;
-      const wRes = await client.query(
-        `INSERT INTO wallets (tenant_id, institution_id, person_id)
-         VALUES ($1,$2,$3)
-         ON CONFLICT (tenant_id, person_id) DO UPDATE SET updated_at = now()
-         RETURNING *`,
-        [u.tenantId, instId, u.linkedPersonId]
-      );
-      const w = wRes.rows[0];
-      const nextBal = Number(w.balance_paise) + amountPaise;
-      await client.query('UPDATE wallets SET balance_paise = $1, updated_at = now() WHERE id = $2', [nextBal, w.id]);
-      const tRes = await client.query(
-        `INSERT INTO wallet_transactions (
-           tenant_id, institution_id, wallet_id, person_id, txn_type,
-           amount_paise, balance_after_paise, shop_label, status, txn_date, reference_note, created_by, created_by_name
-         ) VALUES ($1,$2,$3,$4,'TOP_UP',$5,$6,'Parent Top-Up','SUCCESS',$7::date,$8,$9,$10)
-         RETURNING id, txn_type, amount_paise, balance_after_paise, status, txn_date::text AS txn_date, created_at`,
+      const limitPaise = body.daily_limit_inr !== undefined ? Math.round(body.daily_limit_inr * 100) : null;
+      await client.query(
+        `INSERT INTO wallets (tenant_id, institution_id, person_id, is_active, status, daily_limit_paise)
+         VALUES ($1,$2,$3,$4,$5,COALESCE($6, 50000))
+         ON CONFLICT (tenant_id, person_id) DO UPDATE SET
+           is_active = CASE WHEN $7::boolean IS NULL THEN wallets.is_active ELSE NOT $7::boolean END,
+           status = CASE WHEN $7::boolean IS TRUE THEN 'frozen' WHEN $7::boolean IS FALSE THEN CASE WHEN wallets.pin_reset_required THEN 'pin_reset_required' ELSE 'active' END ELSE wallets.status END,
+           is_locked = CASE WHEN $7::boolean IS FALSE THEN FALSE ELSE wallets.is_locked END,
+           failed_pin_attempts = CASE WHEN $7::boolean IS FALSE THEN 0 ELSE wallets.failed_pin_attempts END,
+           daily_limit_paise = COALESCE($6, wallets.daily_limit_paise),
+           updated_at = now()`,
         [
           u.tenantId,
-          instId,
-          w.id,
+          pRes.rows[0].institution_id,
           u.linkedPersonId,
-          amountPaise,
-          nextBal,
-          today,
-          body.reference_note || 'Added by Parent',
-          u.id,
-          u.name
+          body.frozen !== undefined ? !body.frozen : true,
+          body.frozen ? 'frozen' : 'active',
+          limitPaise,
+          body.frozen ?? null
         ]
       );
       await writeAuditLog(client, {
         tenantId: u.tenantId,
-        institutionId: instId,
+        institutionId: pRes.rows[0].institution_id,
         actorType: 'USER',
         actorId: u.id,
         actorLabel: u.name,
-        action: 'WALLET_PARENT_TOP_UP',
-        entityType: 'wallet_transactions',
-        entityId: tRes.rows[0].id,
-        newValue: { amount_inr: body.amount_inr, balance_after_inr: nextBal / 100 },
+        action: 'WALLET_PARENT_CONTROLS_UPDATED',
+        entityType: 'wallets',
+        entityId: u.linkedPersonId,
+        newValue: body,
         ipAddress: req.ip
       });
-      return { balance_paise: nextBal, txn: tRes.rows[0] };
+      const res = await client.query(`SELECT balance_paise, daily_limit_paise, is_active, is_locked, status FROM wallets WHERE tenant_id=$1 AND person_id=$2 LIMIT 1`, [u.tenantId, u.linkedPersonId]);
+      return res.rows[0];
     });
-    if (!out) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Linked student not found.' });
-    return reply.code(201).send(out);
+    return reply.send({ ok: true, wallet: updated });
+  });
+
+  // Helper to resolve Tenant Gateway Credentials (or Platform Fallback ONLY if allowed by Super Admin)
+  const resolveTenantWalletGateway = async (tenantId: string): Promise<{
+    enabled: boolean;
+    creds: GatewayCredentials | null;
+    usedFallback: boolean;
+    message: string;
+  }> => {
+    return withDbContext({ isSuperAdmin: true }, async (client) => {
+      const tGw = (
+        await client.query(`SELECT * FROM tenant_payment_settings WHERE tenant_id = $1 LIMIT 1`, [tenantId])
+      ).rows[0];
+      if (tGw && tGw.is_enabled && tGw.merchant_key_id && tGw.merchant_key_secret_enc) {
+        const decSecret = decryptSecretAes256Gcm(tGw.merchant_key_secret_enc) ?? '';
+        const decWh = decryptSecretAes256Gcm(tGw.webhook_secret_enc) ?? '';
+        if (decSecret) {
+          return {
+            enabled: true,
+            usedFallback: false,
+            message: `Using institution ${tGw.provider} (${tGw.mode})`,
+            creds: {
+              provider: (tGw.provider === 'CASHFREE' ? 'CASHFREE' : 'RAZORPAY') as DynamicGatewayProvider,
+              keyId: String(tGw.merchant_key_id),
+              keySecret: decSecret,
+              webhookSecret: decWh || decSecret,
+              mode: tGw.mode === 'LIVE' ? 'LIVE' : 'TEST',
+              isPlaceholderFallback: false
+            }
+          };
+        }
+      }
+
+      const fbRes = await client.query(
+        `SELECT * FROM payment_gateway_configs
+         WHERE COALESCE(allow_tenant_fallback, FALSE) = TRUE AND provider IN ('RAZORPAY','CASHFREE')
+         ORDER BY CASE WHEN is_active THEN 0 ELSE 1 END, sort_order ASC
+         LIMIT 1`
+      );
+      if (fbRes.rowCount) {
+        const fb = fbRes.rows[0];
+        const fbSecret = decryptSecretAes256Gcm(fb.secret_key_enc) || env.RAZORPAY_KEY_SECRET;
+        const fbKey = fb.public_key || env.RAZORPAY_KEY_ID;
+        const fbWh = decryptSecretAes256Gcm(fb.webhook_secret_enc) || env.RAZORPAY_WEBHOOK_SECRET;
+        const isPlaceholder = !hasRealGatewayKeys({
+          provider: (fb.provider === 'CASHFREE' ? 'CASHFREE' : 'RAZORPAY') as DynamicGatewayProvider,
+          keyId: fbKey,
+          keySecret: fbSecret
+        });
+        return {
+          enabled: true,
+          usedFallback: true,
+          message: `Platform Managed Gateway (${fb.provider} ${fb.mode})`,
+          creds: {
+            provider: (fb.provider === 'CASHFREE' ? 'CASHFREE' : 'RAZORPAY') as DynamicGatewayProvider,
+            keyId: fbKey,
+            keySecret: fbSecret,
+            webhookSecret: fbWh,
+            mode: fb.mode === 'LIVE' ? 'LIVE' : 'TEST',
+            isPlaceholderFallback: isPlaceholder
+          }
+        };
+      }
+
+      return {
+        enabled: false,
+        usedFallback: false,
+        creds: null,
+        message: 'Online top-ups are currently being configured by your institution.'
+      };
+    });
+  };
+
+  // Atomic idempotent wallet credit shared by Client Signature Verify AND Webhook
+  const settleTopupOrderAtomic = async (opts: {
+    providerOrderId: string;
+    providerPaymentId: string;
+    tenantId: string;
+    verifiedVia: 'CLIENT_VERIFY' | 'WEBHOOK';
+    rawPayload: unknown;
+    actorId?: string | null;
+    actorLabel?: string;
+    ipAddress?: string;
+  }) => {
+    return withDbContext({ isSuperAdmin: true }, async (client) => {
+      await client.query('BEGIN');
+      try {
+        const ordRes = await client.query(
+          `SELECT * FROM wallet_topup_orders WHERE provider_order_id = $1 AND tenant_id = $2 FOR UPDATE`,
+          [opts.providerOrderId, opts.tenantId]
+        );
+        if (!ordRes.rowCount) {
+          await client.query('ROLLBACK');
+          return { code: 404 as const, message: 'Top-up order not found for this institution.' };
+        }
+        const ord = ordRes.rows[0];
+        if (ord.status === 'PAID') {
+          const wCur = await client.query(`SELECT balance_paise FROM wallets WHERE id = $1`, [ord.wallet_id]);
+          await client.query('COMMIT');
+          return {
+            code: 200 as const,
+            alreadyPaid: true,
+            balance_paise: Number(wCur.rows[0]?.balance_paise ?? 0),
+            order: ord
+          };
+        }
+
+        const wLock = await client.query(`SELECT * FROM wallets WHERE id = $1 FOR UPDATE`, [ord.wallet_id]);
+        if (!wLock.rowCount) {
+          await client.query('ROLLBACK');
+          return { code: 404 as const, message: 'Wallet record missing.' };
+        }
+        const amountPaise = Number(ord.amount_paise);
+        const nextBalance = Number(wLock.rows[0].balance_paise) + amountPaise;
+
+        await client.query(`UPDATE wallets SET balance_paise = $1, updated_at = now() WHERE id = $2`, [nextBalance, ord.wallet_id]);
+        await client.query(
+          `UPDATE wallet_topup_orders
+           SET status = 'PAID', provider_payment_id = $1, verified_via = $2, raw_payload = $3::jsonb, updated_at = now()
+           WHERE id = $4`,
+          [opts.providerPaymentId, opts.verifiedVia, JSON.stringify(opts.rawPayload ?? {}), ord.id]
+        );
+
+        const today = new Date().toISOString().slice(0, 10);
+        const ledgerIdem = `topup:${ord.provider_order_id}`;
+        await client.query(
+          `INSERT INTO wallet_ledger (
+             idempotency_key, tenant_id, unit_id, wallet_id, holder_id,
+             tx_type, amount_paise, balance_after_paise, source, actor_id, actor_name, reference_note
+           ) VALUES ($1,$2,$3,$4,$5,'credit',$6,$7,'parent_topup',$8,$9,$10)
+           ON CONFLICT (tenant_id, idempotency_key) DO NOTHING`,
+          [
+            ledgerIdem,
+            ord.tenant_id,
+            ord.institution_id,
+            ord.wallet_id,
+            ord.person_id,
+            amountPaise,
+            nextBalance,
+            opts.actorId ?? ord.initiated_by ?? null,
+            opts.actorLabel || 'Verified Gateway Top-Up',
+            `${ord.provider} (${opts.verifiedVia}) · Payment ID: ${opts.providerPaymentId}`
+          ]
+        );
+
+        const tRes = await client.query(
+          `INSERT INTO wallet_transactions (
+             tenant_id, institution_id, wallet_id, person_id, txn_type,
+             amount_paise, balance_after_paise, shop_label, status, txn_date, reference_note, created_by, created_by_name
+           ) VALUES ($1,$2,$3,$4,'TOP_UP',$5,$6,$7,'SUCCESS',$8::date,$9,$10,$11)
+           RETURNING *`,
+          [
+            ord.tenant_id,
+            ord.institution_id,
+            ord.wallet_id,
+            ord.person_id,
+            amountPaise,
+            nextBalance,
+            `Online Top-Up (${ord.provider})`,
+            today,
+            `Ref: ${opts.providerPaymentId}`,
+            opts.actorId ?? ord.initiated_by ?? null,
+            opts.actorLabel || 'Parent Gateway Top-Up'
+          ]
+        );
+
+        const pInfo = await client.query<{ full_name: string }>(`SELECT full_name FROM people WHERE id = $1`, [ord.person_id]);
+        const parentRes = await client.query<{ id: string; email: string | null }>(
+          `SELECT id, email FROM users WHERE tenant_id = $1 AND linked_person_id = $2 AND is_active = TRUE`,
+          [ord.tenant_id, ord.person_id]
+        );
+        for (const pr of parentRes.rows) {
+          await client.query(
+            `INSERT INTO campus_notices (tenant_id, institution_id, title, body, audience, priority, created_by_name, recipient_user_id, notification_kind)
+             VALUES ($1,$2,$3,$4,'PARENTS','NORMAL','m-Wallet System',$5,'WALLET_TXN')`,
+            [
+              ord.tenant_id,
+              ord.institution_id,
+              `m-Wallet Recharged (+₹${(amountPaise / 100).toFixed(2)})`,
+              `${pInfo.rows[0]?.full_name || 'Student'} wallet topped up via ${ord.provider} (Ref: ${opts.providerPaymentId}). Available Balance: ₹${(nextBalance / 100).toFixed(2)}.`,
+              pr.id
+            ]
+          );
+          if (pr.email) {
+            void sendWithTenantOrPlatformSmtp(
+              ord.tenant_id,
+              pr.email,
+              `m-Wallet Top-Up Receipt (+₹${(amountPaise / 100).toFixed(2)})`,
+              `Your top-up of ₹${(amountPaise / 100).toFixed(2)} for ${pInfo.rows[0]?.full_name || 'Student'} is confirmed.\nReference: ${opts.providerPaymentId}\nNew Balance: ₹${(nextBalance / 100).toFixed(2)}`
+            );
+          }
+        }
+
+        await writeAuditLog(client, {
+          tenantId: ord.tenant_id,
+          institutionId: ord.institution_id,
+          actorType: 'USER',
+          actorId: opts.actorId ?? undefined,
+          actorLabel: opts.actorLabel || ord.provider,
+          action: 'WALLET_TOPUP_VERIFIED_CREDIT',
+          entityType: 'wallet_transactions',
+          entityId: tRes.rows[0].id,
+          newValue: {
+            provider: ord.provider,
+            provider_order_id: opts.providerOrderId,
+            provider_payment_id: opts.providerPaymentId,
+            verified_via: opts.verifiedVia,
+            amount_paise: amountPaise,
+            balance_after_paise: nextBalance
+          },
+          ipAddress: opts.ipAddress
+        });
+
+        await client.query('COMMIT');
+        void publishEvent(CHANNELS.WALLET_TX_CREATED, { tenantId: ord.tenant_id, institutionId: ord.institution_id, holderId: ord.person_id, tx: tRes.rows[0] });
+        void publishEvent(CHANNELS.WALLET_BALANCE_UPDATED, { tenantId: ord.tenant_id, institutionId: ord.institution_id, holderId: ord.person_id, balance_paise: nextBalance });
+
+        return { code: 200 as const, alreadyPaid: false, balance_paise: nextBalance, txn: tRes.rows[0], order: ord };
+      } catch (err) {
+        await client.query('ROLLBACK').catch(() => {});
+        throw err;
+      }
+    });
+  };
+
+  app.get('/api/v1/portal/wallet/topup-status', { preHandler: [authenticate] }, async (req, reply) => {
+    const u = req.authUser!;
+    if (!u.tenantId) return reply.code(400).send({ error: 'TENANT_REQUIRED', message: 'Tenant login required.' });
+    const resolved = await resolveTenantWalletGateway(u.tenantId);
+    return reply.send({
+      onlineTopupEnabled: resolved.enabled,
+      provider: resolved.creds?.provider ?? null,
+      mode: resolved.creds?.mode ?? null,
+      usedPlatformFallback: resolved.usedFallback,
+      message: resolved.message
+    });
+  });
+
+  const handleCreateWalletTopupOrder = async (req: any, reply: any) => {
+    const body = z
+      .object({
+        amount_inr: z.number().positive().max(25000),
+        idempotency_key: z.string().trim().max(120).optional()
+      })
+      .parse(req.body ?? {});
+    const u = req.authUser!;
+    if (!u.linkedPersonId || !u.tenantId) {
+      return reply.code(400).send({ error: 'NOT_LINKED', message: 'No linked student profile found.' });
+    }
+    const resolved = await resolveTenantWalletGateway(u.tenantId);
+    if (!resolved.enabled || !resolved.creds) {
+      return reply.code(400).send({
+        error: 'GATEWAY_NOT_CONFIGURED',
+        message: 'Online top-ups are currently being configured by your institution.'
+      });
+    }
+
+    const amountPaise = Math.round(body.amount_inr * 100);
+    const idemKey = body.idempotency_key?.trim() || `ord_${u.tenantId}_${u.linkedPersonId}_${crypto.randomBytes(6).toString('hex')}`;
+
+    const prep = await withDbContext({ isSuperAdmin: true }, async (client) => {
+      const existing = await client.query(`SELECT * FROM wallet_topup_orders WHERE idempotency_key = $1 AND tenant_id = $2 LIMIT 1`, [idemKey, u.tenantId]);
+      if (existing.rowCount) {
+        return { reuse: existing.rows[0] };
+      }
+      const pRes = await client.query(`SELECT id, institution_id, full_name, phone, guardian_phone FROM people WHERE id = $1 AND tenant_id = $2 LIMIT 1`, [u.linkedPersonId, u.tenantId]);
+      if (!pRes.rowCount) return null;
+      const p = pRes.rows[0];
+      const wRes = await client.query(
+        `INSERT INTO wallets (tenant_id, institution_id, person_id)
+         VALUES ($1,$2,$3) ON CONFLICT (tenant_id, person_id) DO UPDATE SET updated_at = now() RETURNING *`,
+        [u.tenantId, p.institution_id, u.linkedPersonId]
+      );
+      return { person: p, wallet: wRes.rows[0] };
+    });
+
+    if (!prep) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Linked student not found.' });
+    if ('reuse' in prep && prep.reuse) {
+      return reply.code(201).send({
+        order: {
+          provider: prep.reuse.provider,
+          providerOrderId: prep.reuse.provider_order_id,
+          amountPaise: Number(prep.reuse.amount_paise),
+          currency: prep.reuse.currency,
+          keyId: resolved.creds.keyId,
+          mode: prep.reuse.gateway_mode.toLowerCase(),
+          isLiveApiOrder: !resolved.creds.isPlaceholderFallback
+        },
+        usedPlatformFallback: prep.reuse.used_platform_fallback
+      });
+    }
+
+    const order = await createDynamicGatewayOrder(resolved.creds, {
+      amountPaise,
+      currency: 'INR',
+      receipt: `wal_${prep.wallet.id.slice(0, 8)}_${Date.now().toString().slice(-6)}`,
+      customer: {
+        id: u.id,
+        name: u.name,
+        phone: prep.person.guardian_phone || prep.person.phone || undefined
+      },
+      notes: {
+        tenantId: u.tenantId,
+        personId: prep.person.id,
+        walletId: prep.wallet.id
+      }
+    });
+
+    await withDbContext({ isSuperAdmin: true }, async (client) => {
+      await client.query(
+        `INSERT INTO wallet_topup_orders (
+           idempotency_key, tenant_id, institution_id, wallet_id, person_id, initiated_by,
+           provider, gateway_mode, used_platform_fallback, provider_order_id, amount_paise, currency, status
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'PENDING')`,
+        [
+          idemKey,
+          u.tenantId,
+          prep.person.institution_id,
+          prep.wallet.id,
+          prep.person.id,
+          u.id,
+          resolved.creds!.provider,
+          resolved.creds!.mode,
+          resolved.usedFallback,
+          order.providerOrderId,
+          amountPaise,
+          'INR'
+        ]
+      );
+    });
+
+    return reply.code(201).send({
+      order,
+      usedPlatformFallback: resolved.usedFallback
+    });
+  };
+
+  app.post('/api/v1/wallet/topup/create-order', { preHandler: [authenticate] }, handleCreateWalletTopupOrder);
+  app.post('/api/v1/portal/wallet/topup/create-order', { preHandler: [authenticate] }, handleCreateWalletTopupOrder);
+
+  // Test-only cryptographic helper ONLY allowed in TEST / fallback mode when real Razorpay popup isn't attached
+  const handleVerifyWalletTopup = async (req: any, reply: any) => {
+    const body = z
+      .object({
+        order_id: z.string().trim().min(4).max(160),
+        payment_id: z.string().trim().min(4).max(160),
+        signature: z.string().trim().optional(),
+        simulate_sandbox_test: z.boolean().optional()
+      })
+      .parse(req.body ?? {});
+    const u = req.authUser!;
+    if (!u.tenantId) return reply.code(400).send({ error: 'TENANT_REQUIRED', message: 'Tenant login required.' });
+
+    const resolved = await resolveTenantWalletGateway(u.tenantId);
+    if (!resolved.enabled || !resolved.creds) {
+      return reply.code(400).send({ error: 'GATEWAY_NOT_CONFIGURED', message: 'Payment gateway not configured for institution.' });
+    }
+
+    let sigToVerify = body.signature?.trim() || '';
+    if (!sigToVerify && body.simulate_sandbox_test && resolved.creds.mode === 'TEST') {
+      sigToVerify = crypto
+        .createHmac('sha256', resolved.creds.keySecret)
+        .update(`${body.order_id}|${body.payment_id}`)
+        .digest('hex');
+    }
+
+    if (!verifyRazorpayPaymentSignature(body.order_id, body.payment_id, sigToVerify, resolved.creds.keySecret)) {
+      return reply.code(401).send({
+        error: 'INVALID_PAYMENT_SIGNATURE',
+        message: 'HMAC-SHA256 payment signature verification failed.'
+      });
+    }
+
+    const res = await settleTopupOrderAtomic({
+      providerOrderId: body.order_id,
+      providerPaymentId: body.payment_id,
+      tenantId: u.tenantId,
+      verifiedVia: 'CLIENT_VERIFY',
+      rawPayload: body,
+      actorId: u.id,
+      actorLabel: u.name,
+      ipAddress: req.ip
+    });
+
+    if (res.code !== 200) return reply.code(res.code).send({ error: 'TOPUP_ERROR', message: res.message });
+    return reply.send({ ok: true, ...res });
+  };
+
+  app.post('/api/v1/wallet/topup/verify', { preHandler: [authenticate] }, handleVerifyWalletTopup);
+  app.post('/api/v1/portal/wallet/topup/verify', { preHandler: [authenticate] }, handleVerifyWalletTopup);
+
+  // Tenant-Isolated Production Payment Webhook (credits reliably even if mobile browser closed after UPI payment)
+  app.post('/api/webhooks/payments/:tenantId', async (req, reply) => {
+    const { tenantId } = req.params as { tenantId: string };
+    const resolved = await resolveTenantWalletGateway(tenantId);
+    if (!resolved.enabled || !resolved.creds) {
+      return reply.code(400).send({ error: 'GATEWAY_NOT_CONFIGURED', message: 'No active gateway configured for tenant.' });
+    }
+    const whSecret = resolved.creds.webhookSecret || resolved.creds.keySecret;
+    const rzpSig = String(req.headers['x-razorpay-signature'] ?? '');
+    const cfSig = String(req.headers['x-webhook-signature'] ?? '');
+    const cfTs = String(req.headers['x-webhook-timestamp'] ?? '');
+    const rawBody = JSON.stringify(req.body ?? {});
+
+    const verified =
+      (rzpSig && verifyRazorpayWebhookSignature(rawBody, rzpSig, whSecret)) ||
+      (cfSig && verifyCashfreeWebhookSignature(cfTs, rawBody, cfSig, whSecret));
+
+    if (!verified) {
+      return reply.code(401).send({ error: 'INVALID_WEBHOOK_SIGNATURE', message: 'Gateway webhook signature mismatch.' });
+    }
+
+    const p: any = req.body ?? {};
+    const orderId =
+      p?.payload?.payment?.entity?.order_id ||
+      p?.data?.order?.order_id ||
+      p?.order_id ||
+      p?.orderId;
+    const paymentId =
+      p?.payload?.payment?.entity?.id ||
+      p?.data?.payment?.cf_payment_id ||
+      p?.payment_id ||
+      p?.paymentId ||
+      `wh_${Date.now()}`;
+
+    if (!orderId) {
+      return reply.code(400).send({ error: 'MISSING_ORDER_ID', message: 'Webhook missing order_id.' });
+    }
+
+    const res = await settleTopupOrderAtomic({
+      providerOrderId: String(orderId),
+      providerPaymentId: String(paymentId),
+      tenantId,
+      verifiedVia: 'WEBHOOK',
+      rawPayload: p,
+      ipAddress: req.ip
+    });
+
+    if (res.code !== 200) return reply.code(res.code).send({ error: 'WEBHOOK_ERROR', message: res.message });
+    return reply.send({ ok: true, alreadyPaid: res.alreadyPaid, balance_paise: res.balance_paise });
+  });
+
+  // Require verified gateway checkout for parent top-ups instead of direct unverified credit
+  app.post('/api/v1/portal/wallet/topup', { preHandler: [authenticate] }, async (_req, reply) => {
+    return reply.code(400).send({
+      error: 'USE_VERIFIED_CHECKOUT',
+      message: 'Use the verified Gateway Top-Up checkout (/api/v1/wallet/topup/create-order & verify).'
+    });
+  });
+
+  // Month-End Vendor Settlement Report + CSV Export
+  app.get('/api/v1/wallets/settlements', { preHandler: [authenticate] }, async (req, reply) => {
+    const q = z
+      .object({
+        institutionId: z.string().uuid(),
+        from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        format: z.enum(['json', 'csv']).optional().default('json')
+      })
+      .parse(req.query);
+    const u = req.authUser!;
+    if (!hasAnyPerm(u, ['reports.read', 'reports.export', 'scanner.mess', 'scanner.canteen', 'users.manage'])) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing settlement view permission.' });
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const monthStart = `${today.slice(0, 7)}-01`;
+    const fromDate = q.from ?? monthStart;
+    const toDate = q.to ?? today;
+
+    const rows = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const res = await client.query(
+        `SELECT
+           COALESCE(wt.shop_label, wt.txn_type) AS vendor_shop,
+           wt.txn_type,
+           COUNT(*) FILTER (WHERE COALESCE(wt.status, 'SUCCESS') <> 'FAILED')::int AS tx_count,
+           COALESCE(SUM(wt.amount_paise) FILTER (WHERE COALESCE(wt.status, 'SUCCESS') <> 'FAILED'), 0)::bigint AS total_paise
+         FROM wallet_transactions wt
+         WHERE wt.tenant_id = $1 AND wt.institution_id = $2
+           AND wt.txn_date BETWEEN $3::date AND $4::date
+           AND wt.txn_type IN ('MESS_CHARGE','CANTEEN_CHARGE','SHOP_CHARGE','REFUND')
+         GROUP BY COALESCE(wt.shop_label, wt.txn_type), wt.txn_type
+         ORDER BY vendor_shop ASC`,
+        [u.tenantId, q.institutionId, fromDate, toDate]
+      );
+      return res.rows;
+    });
+
+    if (q.format === 'csv') {
+      const header = 'Vendor / Shop,Transaction Type,Count,Amount (INR)\n';
+      const body = rows
+        .map((r: any) => `${csvSafe(r.vendor_shop)},${csvSafe(r.txn_type)},${r.tx_count},${(Number(r.total_paise) / 100).toFixed(2)}`)
+        .join('\n');
+      reply.header('Content-Type', 'text/csv; charset=utf-8');
+      reply.header('Content-Disposition', `attachment; filename="wallet-settlements-${fromDate}-to-${toDate}.csv"`);
+      return reply.send(header + body);
+    }
+
+    return reply.send({ items: rows, from: fromDate, to: toDate });
   });
 
   // Parent requests a PIN Reset alert sent to Admin / Principal (never reveals PIN)
@@ -1763,7 +2372,11 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
           [u.tenantId, person.id]
         ),
         client.query(
-          `SELECT id, balance_paise, daily_limit_paise, is_active, (pin_hash IS NOT NULL) AS has_pin, COALESCE(pin_reset_required, FALSE) AS pin_reset_required
+          `SELECT id, balance_paise, daily_limit_paise, is_active, (pin_hash IS NOT NULL) AS has_pin,
+                  COALESCE(pin_reset_required, FALSE) AS pin_reset_required,
+                  COALESCE(is_locked, FALSE) AS is_locked,
+                  COALESCE(failed_pin_attempts, 0)::int AS failed_pin_attempts,
+                  COALESCE(status, 'active') AS status
            FROM wallets WHERE tenant_id = $1 AND person_id = $2`,
           [u.tenantId, person.id]
         ),

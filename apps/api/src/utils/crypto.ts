@@ -80,3 +80,6 @@ export function decryptTempQrPayload(blob?: string | null): string | null {
     return null;
   }
 }
+
+export const encryptSecretAes256Gcm = encryptTempQrPayload;
+export const decryptSecretAes256Gcm = decryptTempQrPayload;

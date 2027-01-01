@@ -5,6 +5,7 @@ import { computeGatewayFeeBreakdown } from '@campus/shared';
 import { withDbContext } from '../../db/pool.js';
 import { requirePermission } from '../../plugins/auth.js';
 import { getPaymentProvider } from '../../providers/payment.js';
+import { sendWithTenantOrPlatformSmtp } from '../../providers/notifications.js';
 import { writeAuditLog } from '../../utils/audit.js';
 
 export function registerBillingRoutes(app: FastifyInstance): void {
@@ -90,24 +91,31 @@ export function registerBillingRoutes(app: FastifyInstance): void {
     { preHandler: [requirePermission('billing', 'read')] },
     async () => {
       return withDbContext({ isSuperAdmin: true }, async (client) => {
-        const res = await client.query(`
-          SELECT p.*,
-            COALESCE((
-              SELECT json_agg(json_build_object(
-                'key', f.key,
-                'name', f.name,
-                'description', f.description,
-                'category', f.category,
-                'is_included', COALESCE(pf.is_included, FALSE)
-              ) ORDER BY f.sort_order ASC, f.name ASC)
-              FROM features f
-              LEFT JOIN plan_features pf ON pf.feature_id = f.id AND pf.plan_id = p.id
-            ), '[]'::json) AS features
-          FROM plans p
-          WHERE p.is_active = TRUE
-          ORDER BY p.price_paise ASC
-        `);
-        return { items: res.rows };
+        const [plansRes, addonsRes] = await Promise.all([
+          client.query(`
+            SELECT p.*,
+              COALESCE((
+                SELECT json_agg(json_build_object(
+                  'key', f.key,
+                  'name', f.name,
+                  'description', f.description,
+                  'category', f.category,
+                  'is_included', COALESCE(pf.is_included, FALSE)
+                ) ORDER BY f.sort_order ASC, f.name ASC)
+                FROM features f
+                LEFT JOIN plan_features pf ON pf.feature_id = f.id AND pf.plan_id = p.id
+              ), '[]'::json) AS features
+            FROM plans p
+            WHERE p.is_active = TRUE
+            ORDER BY p.price_paise ASC
+          `),
+          client.query(`SELECT * FROM addon_services WHERE is_active = TRUE ORDER BY price_paise ASC, code ASC`)
+        ]);
+        return {
+          items: plansRes.rows,
+          addons: addonsRes.rows,
+          defaultFreeSmtp: true
+        };
       });
     }
   );
@@ -116,66 +124,216 @@ export function registerBillingRoutes(app: FastifyInstance): void {
     '/api/v1/billing/checkout',
     { preHandler: [requirePermission('billing', 'upgrade')] },
     async (req, reply) => {
-      const { planId } = (req.body ?? {}) as { planId?: string };
-      if (!planId) return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'planId required' });
+      const body = z
+        .object({
+          planId: z.string().uuid().optional(),
+          billingCycle: z.enum(['MONTHLY', 'YEARLY']).optional(),
+          selectedAddonCodes: z.array(z.string().trim().max(40)).optional().default([]),
+          couponCode: z.string().trim().max(40).optional().nullable(),
+          action: z.enum(['BUY', 'UPGRADE', 'RENEW', 'ADDONS']).optional().default('UPGRADE')
+        })
+        .parse(req.body ?? {});
       const u = req.authUser!;
-      const provider = getPaymentProvider();
 
-      const result = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
-        const pRes = await client.query('SELECT * FROM plans WHERE id = $1 AND is_active = TRUE', [planId]);
+      const result = await withDbContext({ isSuperAdmin: true, userId: u.id }, async (client) => {
+        const curSubRes = await client.query(
+          `SELECT s.*, p.code AS plan_code, p.name AS plan_name, p.price_paise AS cur_price_paise, p.billing_cycle AS cur_billing_cycle
+           FROM subscriptions s JOIN plans p ON p.id = s.plan_id
+           WHERE s.tenant_id = $1 ORDER BY s.created_at DESC LIMIT 1`,
+          [u.tenantId]
+        );
+        const curSub = curSubRes.rows[0] ?? null;
+
+        const targetPlanId = body.planId || curSub?.plan_id;
+        if (!targetPlanId) return { error: 'NO_PLAN' as const };
+        const pRes = await client.query('SELECT * FROM plans WHERE id = $1 AND is_active = TRUE LIMIT 1', [targetPlanId]);
         if (!pRes.rowCount) return null;
         const plan = pRes.rows[0];
 
-        const expiresAt = new Date(Date.now() + plan.validity_days * 86_400_000);
-        const graceEndsAt = new Date(expiresAt.getTime() + plan.grace_period_days * 86_400_000);
+        const tenantRes = await client.query(
+          `SELECT id, slug, display_name, primary_contact_email, addon_packs, selected_addons FROM tenants WHERE id = $1 LIMIT 1`,
+          [u.tenantId]
+        );
+        const tenantRow = tenantRes.rows[0];
 
-        const subRes = await client.query(
-          `INSERT INTO subscriptions (tenant_id, plan_id, status, starts_at, expires_at, grace_ends_at, limits_snapshot, modules_snapshot)
-           VALUES ($1,$2,'PENDING',now(),$3,$4,$5::jsonb,$6::jsonb) RETURNING *`,
+        const chosenCycle = body.billingCycle ?? (plan.billing_cycle === 'YEARLY' ? 'YEARLY' : 'MONTHLY');
+        let basePaise = 0;
+        if (body.action !== 'ADDONS') {
+          const planPrice = Number(plan.price_paise ?? 0);
+          if (chosenCycle === 'YEARLY' && plan.billing_cycle !== 'YEARLY' && Number(plan.validity_days) <= 31) {
+            basePaise = planPrice * 12;
+          } else {
+            basePaise = planPrice;
+          }
+        }
+
+        const cleanCodes = Array.from(new Set((body.selectedAddonCodes ?? []).map((c) => c.trim().toUpperCase()).filter(Boolean)));
+        let addonPaise = 0;
+        const resolvedAddons: any[] = [];
+        if (cleanCodes.length > 0) {
+          const aRes = await client.query(
+            `SELECT code, name, price_paise, billing_cycle, billing_unit FROM addon_services WHERE is_active = TRUE AND upper(code) = ANY($1::text[])`,
+            [cleanCodes]
+          );
+          for (const a of aRes.rows) {
+            const p = Number(a.price_paise ?? 0);
+            const eff = chosenCycle === 'YEARLY' && a.billing_cycle === 'MONTHLY' ? p * 12 : p;
+            addonPaise += eff;
+            resolvedAddons.push({ ...a, effective_paise: eff });
+          }
+        }
+
+        const subtotalPaise = basePaise + addonPaise;
+        let discountPaise = 0;
+        let appliedCoupon: string | null = null;
+        if (body.couponCode?.trim()) {
+          const cRes = await client.query(
+            `SELECT * FROM promo_coupons WHERE upper(code) = upper($1) AND is_active = TRUE LIMIT 1`,
+            [body.couponCode.trim()]
+          );
+          const c = cRes.rows[0];
+          if (!c) return { error: 'COUPON_INVALID' as const, message: 'Promo coupon not found or inactive.' };
+          if (c.expires_at && new Date(c.expires_at).getTime() < Date.now()) {
+            return { error: 'COUPON_INVALID' as const, message: 'Promo coupon has expired.' };
+          }
+          if (Number(c.redeemed_count) >= Number(c.max_redemptions)) {
+            return { error: 'COUPON_INVALID' as const, message: 'Promo coupon redemption limit reached.' };
+          }
+          if (c.coupon_kind === 'DISCOUNT' || Number(c.discount_percent) > 0 || Number(c.discount_paise) > 0) {
+            if (Number(c.discount_percent) > 0) {
+              discountPaise = Math.round((subtotalPaise * Number(c.discount_percent)) / 100);
+            } else {
+              discountPaise = Number(c.discount_paise ?? 0);
+            }
+            discountPaise = Math.min(subtotalPaise, Math.max(0, discountPaise));
+            appliedCoupon = c.code;
+          } else {
+            return { error: 'COUPON_WRONG_TYPE' as const, message: `"${c.code}" is a Trial Extension coupon — redeem it in the Coupon section instead.` };
+          }
+        }
+
+        const totalPaise = Math.max(0, subtotalPaise - discountPaise);
+        const validityDays = chosenCycle === 'YEARLY' ? Math.max(365, Number(plan.validity_days)) : Number(plan.validity_days || 30);
+        const expiresAt = new Date(Date.now() + validityDays * 86_400_000);
+        const graceEndsAt = new Date(expiresAt.getTime() + Number(plan.grace_period_days || 7) * 86_400_000);
+
+        // Only insert a PENDING subscription for BUY/UPGRADE/RENEW; keep current active workspace untouched until PAID!
+        let targetSubId: string | null = curSub?.id ?? null;
+        if (body.action !== 'ADDONS') {
+          const subRes = await client.query(
+            `INSERT INTO subscriptions (tenant_id, plan_id, status, billing_cycle, starts_at, expires_at, grace_ends_at, limits_snapshot, modules_snapshot)
+             VALUES ($1,$2,$3,$4,now(),$5,$6,$7::jsonb,$8::jsonb) RETURNING *`,
+            [
+              u.tenantId,
+              plan.id,
+              totalPaise === 0 ? 'ACTIVE' : 'PENDING',
+              chosenCycle,
+              expiresAt.toISOString(),
+              graceEndsAt.toISOString(),
+              JSON.stringify({
+                max_students: plan.max_students,
+                max_staff: plan.max_staff,
+                max_devices: plan.max_devices,
+                max_institutions: plan.max_institutions
+              }),
+              JSON.stringify(plan.enabled_modules)
+            ]
+          );
+          targetSubId = subRes.rows[0].id;
+        }
+
+        const invNum = `INV-${String(tenantRow?.slug || 'ORG').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6)}-${String(Date.now()).slice(-6)}`;
+        const payToken = `pay_${crypto.randomBytes(12).toString('hex')}`;
+        const lines = [
+          body.action === 'ADDONS' ? `Add-On Service Purchase (${chosenCycle})` : `Plan: ${plan.name} (${chosenCycle}) — ₹${Math.round(basePaise / 100).toLocaleString('en-IN')}`,
+          ...resolvedAddons.map((a) => `Add-On: ${a.name} (${a.code}) — ₹${Math.round(a.effective_paise / 100).toLocaleString('en-IN')}`),
+          'Built-In Email / SMTP Sharing — ₹0 (Included Free)',
+          appliedCoupon ? `Discount Coupon (${appliedCoupon}) — -₹${Math.round(discountPaise / 100).toLocaleString('en-IN')}` : null,
+          `Net Bill Total: ₹${Math.round(totalPaise / 100).toLocaleString('en-IN')}`
+        ].filter(Boolean);
+
+        const checkoutMeta = {
+          action_type: body.action,
+          plan_id: plan.id,
+          plan_code: plan.code,
+          plan_name: plan.name,
+          billing_cycle: chosenCycle,
+          selected_addon_codes: cleanCodes,
+          selected_addons: resolvedAddons,
+          coupon_code: appliedCoupon,
+          discount_paise: discountPaise,
+          base_paise: basePaise,
+          addon_paise: addonPaise
+        };
+
+        const invRes = await client.query(
+          `INSERT INTO invoices (
+             tenant_id, subscription_id, invoice_number, amount_paise, net_amount_paise, currency,
+             status, due_date, notes, created_by, payment_link_token, paid_at, checkout_metadata
+           ) VALUES ($1,$2,$3,$4,$5,'INR',$6,(CURRENT_DATE + INTERVAL '7 days')::date,$7,$8,$9,$10,$11::jsonb)
+           RETURNING *`,
           [
             u.tenantId,
-            plan.id,
-            expiresAt.toISOString(),
-            graceEndsAt.toISOString(),
-            JSON.stringify({
-              max_students: plan.max_students,
-              max_staff: plan.max_staff,
-              max_devices: plan.max_devices,
-              max_institutions: plan.max_institutions
-            }),
-            JSON.stringify(plan.enabled_modules)
+            targetSubId,
+            invNum,
+            totalPaise,
+            totalPaise,
+            totalPaise === 0 ? 'PAID' : 'ISSUED',
+            lines.join('\n'),
+            u.id,
+            payToken,
+            totalPaise === 0 ? new Date().toISOString() : null,
+            JSON.stringify(checkoutMeta)
           ]
         );
-        const sub = subRes.rows[0];
-        const order = await provider.createOrder({
-          amountPaise: Number(plan.price_paise),
-          currency: plan.currency,
-          receipt: `sub_${sub.id.slice(0, 8)}`,
-          notes: { tenantId: u.tenantId!, planCode: plan.code }
-        });
-        const idempotencyKey = `chk_${crypto.randomUUID()}`;
-        await client.query(
-          `INSERT INTO payment_transactions (tenant_id, subscription_id, provider, provider_order_id, amount_paise, currency, status, idempotency_key)
-           VALUES ($1,$2,$3,$4,$5,$6,'CREATED',$7)`,
-          [u.tenantId, sub.id, order.provider, order.providerOrderId, order.amountPaise, order.currency, idempotencyKey]
-        );
+        const invoice = invRes.rows[0];
+
+        if (totalPaise === 0) {
+          if (body.action !== 'ADDONS' && targetSubId) {
+            await client.query(
+              `UPDATE subscriptions SET status='SUPERSEDED' WHERE tenant_id=$1 AND id <> $2 AND status IN ('ACTIVE','TRIAL','GRACE','EXPIRED')`,
+              [u.tenantId, targetSubId]
+            );
+          }
+          const nextPacks = { ...(tenantRow?.addon_packs ?? {}), email_smtp: true };
+          for (const code of cleanCodes) {
+            if (code === 'SMS') nextPacks.sms = true;
+            if (code === 'WHATSAPP') nextPacks.whatsapp = true;
+          }
+          await client.query(
+            `UPDATE tenants SET status='ACTIVE', hold_reason=NULL, held_at=NULL, addon_packs=$1::jsonb, selected_addons=$2::jsonb WHERE id=$3`,
+            [JSON.stringify(nextPacks), JSON.stringify(resolvedAddons), u.tenantId]
+          );
+          if (appliedCoupon) {
+            await client.query(`UPDATE promo_coupons SET redeemed_count = redeemed_count + 1 WHERE upper(code) = upper($1)`, [appliedCoupon]);
+          }
+        }
 
         await writeAuditLog(client, {
           tenantId: u.tenantId,
           actorType: 'USER',
           actorId: u.id,
           actorLabel: u.name,
-          action: 'PLAN_CHECKOUT_INITIATED',
-          entityType: 'subscriptions',
-          entityId: sub.id,
-          newValue: { planCode: plan.code, orderId: order.providerOrderId, mode: order.mode },
+          action: totalPaise === 0 ? 'PLAN_OR_ADDON_ACTIVATED_FREE' : 'PLAN_CHECKOUT_INVOICE_CREATED',
+          entityType: 'invoices',
+          entityId: invoice.id,
+          newValue: { ...checkoutMeta, invoice_number: invNum, total_paise: totalPaise },
           ipAddress: req.ip
         });
 
-        return { subscription: sub, order, idempotencyKey };
+        return {
+          ok: true as const,
+          activatedImmediately: totalPaise === 0,
+          invoice,
+          paymentUrl: `/pay?token=${payToken}`,
+          pricingBreakdown: checkoutMeta
+        };
       });
 
       if (!result) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Plan not found' });
+      if ('error' in result) {
+        return reply.code(400).send({ error: result.error, message: (result as any).message || 'Invalid checkout selection.' });
+      }
       return reply.code(201).send(result);
     }
   );
@@ -457,8 +615,40 @@ export function registerBillingRoutes(app: FastifyInstance): void {
       );
 
       if (inv.subscription_id) {
+        await client.query(
+          `UPDATE subscriptions SET status='SUPERSEDED' WHERE tenant_id=$1 AND id <> $2 AND status IN ('ACTIVE','TRIAL','GRACE','EXPIRED','PENDING')`,
+          [inv.tenant_id, inv.subscription_id]
+        );
         await client.query(`UPDATE subscriptions SET status='ACTIVE' WHERE id=$1`, [inv.subscription_id]);
       }
+
+      // Apply purchased add-ons + coupon usage from checkout_metadata
+      const meta = (inv.checkout_metadata && typeof inv.checkout_metadata === 'object' ? inv.checkout_metadata : {}) as any;
+      if (Array.isArray(meta.selected_addon_codes) && meta.selected_addon_codes.length > 0) {
+        const curT = await client.query('SELECT addon_packs, selected_addons FROM tenants WHERE id=$1', [inv.tenant_id]);
+        const oldPacks = curT.rows[0]?.addon_packs ?? {};
+        const nextPacks = { ...oldPacks, email_smtp: true };
+        for (const c of meta.selected_addon_codes) {
+          const uc = String(c).toUpperCase();
+          if (uc === 'SMS') nextPacks.sms = true;
+          if (uc === 'WHATSAPP') nextPacks.whatsapp = true;
+        }
+        const existingAddons: any[] = Array.isArray(curT.rows[0]?.selected_addons) ? curT.rows[0].selected_addons : [];
+        const newAddons: any[] = Array.isArray(meta.selected_addons) ? meta.selected_addons : [];
+        const mergedByCode = new Map<string, any>();
+        for (const a of [...existingAddons, ...newAddons]) {
+          const code = String(typeof a === 'string' ? a : a?.code ?? '').toUpperCase();
+          if (code) mergedByCode.set(code, typeof a === 'string' ? { code } : a);
+        }
+        await client.query(
+          `UPDATE tenants SET addon_packs=$1::jsonb, selected_addons=$2::jsonb WHERE id=$3`,
+          [JSON.stringify(nextPacks), JSON.stringify(Array.from(mergedByCode.values())), inv.tenant_id]
+        );
+      }
+      if (meta.coupon_code) {
+        await client.query(`UPDATE promo_coupons SET redeemed_count = redeemed_count + 1 WHERE upper(code) = upper($1)`, [meta.coupon_code]);
+      }
+
       await client.query(`UPDATE tenants SET status='ACTIVE', hold_reason=NULL, held_at=NULL WHERE id=$1`, [inv.tenant_id]);
 
       await client.query(
@@ -481,6 +671,16 @@ export function registerBillingRoutes(app: FastifyInstance): void {
         newValue: { provider: provCode, reference: body.reference_number, ...breakdown },
         ipAddress: req.ip
       });
+
+      const recipientEmail = (await client.query<{ primary_contact_email: string | null }>('SELECT primary_contact_email FROM tenants WHERE id=$1', [inv.tenant_id])).rows[0]?.primary_contact_email;
+      if (recipientEmail) {
+        void sendWithTenantOrPlatformSmtp(
+          inv.tenant_id,
+          recipientEmail,
+          `${inv.org_name} — Payment Confirmed (${inv.invoice_number})`,
+          `Payment of ₹${(breakdown.grossPaise / 100).toLocaleString('en-IN')} via ${provCode} (Ref: ${body.reference_number}) is confirmed for ${inv.org_name}.\n\nYour One Smart ID QR workspace & selected plan/add-ons are now ACTIVE.`
+        );
+      }
 
       return { ok: true as const, alreadyPaid: false, invoice: updInv.rows[0], breakdown };
     });

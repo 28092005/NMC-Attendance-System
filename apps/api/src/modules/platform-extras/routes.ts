@@ -5,8 +5,9 @@ import { DEFAULT_INSTITUTION_SETTINGS } from '@campus/shared';
 import { withDbContext } from '../../db/pool.js';
 import { authenticate, requireSuperAdmin } from '../../plugins/auth.js';
 import { writeAuditLog } from '../../utils/audit.js';
-import { encryptTempQrPayload, decryptTempQrPayload, sha256Hex, hashSecret } from '../../utils/crypto.js';
-import { isSmtpConfigured, notificationProvider } from '../../providers/notifications.js';
+import { encryptTempQrPayload, decryptTempQrPayload, encryptSecretAes256Gcm, decryptSecretAes256Gcm, sha256Hex, hashSecret } from '../../utils/crypto.js';
+import { isSmtpConfigured, notificationProvider, sendViaPlatformSmtp, sendWithTenantOrPlatformSmtp } from '../../providers/notifications.js';
+import { detectGatewayMode, verifyGatewayCredentialsRemote, type DynamicGatewayProvider } from '../../providers/payment.js';
 import { generateCardQrToken, renderQrDataUrl } from '../../utils/qr.js';
 import { storageProvider } from '../../providers/storage.js';
 import { validateUploadByMagicBytes } from '../../utils/uploads.js';
@@ -250,13 +251,14 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
   });
 
   // =========================================================
-  // 1B. PAYMENT GATEWAY CONFIGURATION (Masked Secrets Only)
+  // 1B. SUPER ADMIN PAYMENT GATEWAY SETTINGS (AES-256-GCM + MASKED SECRETS)
   // =========================================================
-  app.get('/api/v1/super/payment-gateways', { preHandler: superOnly }, async () => {
-    return withDbContext({ isSuperAdmin: true }, async (client) => {
+  const listSuperGateways = async () =>
+    withDbContext({ isSuperAdmin: true }, async (client) => {
       const res = await client.query(
         `SELECT id, provider, display_name, is_active, mode, public_key, secret_hint,
-                webhook_url, webhook_status, routing_note, sort_order,
+                webhook_url, webhook_secret_hint, webhook_status, routing_note, sort_order,
+                COALESCE(allow_tenant_fallback, FALSE) AS allow_tenant_fallback,
                 COALESCE(platform_fee_percent, 0)::float AS platform_fee_percent,
                 COALESCE(gateway_fee_percent, 0)::float AS gateway_fee_percent,
                 COALESCE(gateway_fixed_paise, 0)::int AS gateway_fixed_paise,
@@ -264,52 +266,73 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
                 updated_at
          FROM payment_gateway_configs ORDER BY sort_order ASC`
       );
-      return { items: res.rows };
+      const allowTenantFallback = res.rows.some((r: any) => Boolean(r.allow_tenant_fallback));
+      return { items: res.rows, allow_tenant_fallback: allowTenantFallback };
     });
-  });
 
-  app.put('/api/v1/super/payment-gateways/:provider', { preHandler: superOnly }, async (req, reply) => {
+  app.get('/api/v1/super/payment-gateways', { preHandler: superOnly }, listSuperGateways);
+  app.get('/api/v1/super/payment-settings', { preHandler: superOnly }, listSuperGateways);
+
+  const upsertSuperGateway = async (req: any, reply: any) => {
     const provider = String((req.params as { provider: string }).provider).toUpperCase();
     const body = z.object({
       is_active: z.boolean().optional(),
       mode: z.enum(['TEST', 'LIVE']).optional(),
       public_key: z.string().max(200).nullable().optional(),
       secret_key: z.string().max(200).nullable().optional(),
+      webhook_secret: z.string().max(200).nullable().optional(),
       webhook_url: z.string().max(300).nullable().optional(),
       webhook_status: z.enum(['NOT_CONFIGURED', 'TEST_READY', 'CONNECTED', 'MANUAL_VERIFY']).optional(),
       routing_note: z.string().max(300).optional(),
+      allow_tenant_fallback: z.boolean().optional(),
       platform_fee_percent: z.number().min(0).max(25).optional(),
       gateway_fee_percent: z.number().min(0).max(25).optional(),
       gateway_fixed_paise: z.number().int().min(0).max(100000).optional(),
       pass_fee_to_payer: z.boolean().optional()
     }).parse(req.body);
+
     const updated = await withDbContext({ isSuperAdmin: true }, async (client) => {
       const cur = await client.query('SELECT * FROM payment_gateway_configs WHERE provider = $1 LIMIT 1', [provider]);
       if (!cur.rowCount) return null;
       const old = cur.rows[0];
-      const nextSecretEnc = body.secret_key && body.secret_key.trim() ? encryptTempQrPayload(body.secret_key.trim()) : old.secret_key_enc;
-      const nextHint = body.secret_key && body.secret_key.trim() ? `••••${body.secret_key.trim().slice(-4)}` : old.secret_hint;
+      const nextPubKey = body.public_key !== undefined ? body.public_key : old.public_key;
+      const nextSecretEnc =
+        body.secret_key && body.secret_key.trim() ? encryptSecretAes256Gcm(body.secret_key.trim()) : old.secret_key_enc;
+      const nextHint =
+        body.secret_key && body.secret_key.trim() ? `••••••••${body.secret_key.trim().slice(-4)}` : old.secret_hint;
+      const nextWhEnc =
+        body.webhook_secret && body.webhook_secret.trim() ? encryptSecretAes256Gcm(body.webhook_secret.trim()) : old.webhook_secret_enc;
+      const nextWhHint =
+        body.webhook_secret && body.webhook_secret.trim() ? `••••••••${body.webhook_secret.trim().slice(-4)}` : old.webhook_secret_hint;
+      const nextMode =
+        body.mode ?? (nextPubKey ? detectGatewayMode(nextPubKey, old.mode || 'TEST') : old.mode || 'TEST');
+
       const res = await client.query(
         `UPDATE payment_gateway_configs
          SET is_active=$1, mode=$2, public_key=$3, secret_key_enc=$4, secret_hint=$5,
-             webhook_url=$6, webhook_status=$7, routing_note=$8,
-             platform_fee_percent=$9, gateway_fee_percent=$10, gateway_fixed_paise=$11, pass_fee_to_payer=$12,
+             webhook_url=$6, webhook_secret_enc=$7, webhook_secret_hint=$8, webhook_status=$9,
+             routing_note=$10, allow_tenant_fallback=$11,
+             platform_fee_percent=$12, gateway_fee_percent=$13, gateway_fixed_paise=$14, pass_fee_to_payer=$15,
              updated_at=now()
-         WHERE provider=$13
-         RETURNING id, provider, display_name, is_active, mode, public_key, secret_hint, webhook_url, webhook_status, routing_note, sort_order,
+         WHERE provider=$16
+         RETURNING id, provider, display_name, is_active, mode, public_key, secret_hint, webhook_url, webhook_secret_hint, webhook_status, routing_note, sort_order,
+                   COALESCE(allow_tenant_fallback, FALSE) AS allow_tenant_fallback,
                    COALESCE(platform_fee_percent, 0)::float AS platform_fee_percent,
                    COALESCE(gateway_fee_percent, 0)::float AS gateway_fee_percent,
                    COALESCE(gateway_fixed_paise, 0)::int AS gateway_fixed_paise,
                    COALESCE(pass_fee_to_payer, TRUE) AS pass_fee_to_payer, updated_at`,
         [
           body.is_active ?? old.is_active,
-          body.mode ?? old.mode,
-          body.public_key !== undefined ? body.public_key : old.public_key,
+          nextMode,
+          nextPubKey,
           nextSecretEnc,
           nextHint,
           body.webhook_url !== undefined ? body.webhook_url : old.webhook_url,
+          nextWhEnc,
+          nextWhHint,
           body.webhook_status ?? old.webhook_status,
           body.routing_note ?? old.routing_note,
+          body.allow_tenant_fallback ?? Boolean(old.allow_tenant_fallback),
           body.platform_fee_percent ?? Number(old.platform_fee_percent ?? 0),
           body.gateway_fee_percent ?? Number(old.gateway_fee_percent ?? 0),
           body.gateway_fixed_paise ?? Number(old.gateway_fixed_paise ?? 0),
@@ -321,6 +344,44 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
     });
     if (!updated) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Payment gateway not found' });
     return reply.send(updated);
+  };
+
+  app.put('/api/v1/super/payment-settings/fallback', { preHandler: superOnly }, async (req) => {
+    const { allow_tenant_fallback } = z.object({ allow_tenant_fallback: z.boolean() }).parse(req.body ?? {});
+    await withDbContext({ isSuperAdmin: true }, async (client) => {
+      await client.query(`UPDATE payment_gateway_configs SET allow_tenant_fallback = $1, updated_at = now()`, [allow_tenant_fallback]);
+    });
+    return { ok: true, allow_tenant_fallback };
+  });
+
+  app.put('/api/v1/super/payment-gateways/:provider', { preHandler: superOnly }, upsertSuperGateway);
+  app.put('/api/v1/super/payment-settings/:provider', { preHandler: superOnly }, upsertSuperGateway);
+
+  app.post('/api/v1/super/payment-settings/:provider/verify', { preHandler: superOnly }, async (req, reply) => {
+    const provider = String((req.params as { provider: string }).provider).toUpperCase();
+    if (provider !== 'RAZORPAY' && provider !== 'CASHFREE') {
+      return reply.send({ ok: true, message: `${provider} uses manual or link verification.` });
+    }
+    const row = await withDbContext({ isSuperAdmin: true }, async (client) => {
+      const res = await client.query(`SELECT * FROM payment_gateway_configs WHERE provider = $1 LIMIT 1`, [provider]);
+      return res.rows[0] ?? null;
+    });
+    if (!row) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Gateway not found' });
+    const secret = decryptSecretAes256Gcm(row.secret_key_enc) ?? '';
+    const ping = await verifyGatewayCredentialsRemote({
+      provider: provider as DynamicGatewayProvider,
+      keyId: String(row.public_key ?? ''),
+      keySecret: secret,
+      mode: row.mode === 'LIVE' ? 'LIVE' : 'TEST'
+    });
+    await withDbContext({ isSuperAdmin: true }, async (client) => {
+      await client.query(
+        `UPDATE payment_gateway_configs SET webhook_status = $1, mode = $2, updated_at = now() WHERE provider = $3`,
+        [ping.ok ? 'CONNECTED' : 'NOT_CONFIGURED', ping.detectedMode, provider]
+      );
+    });
+    if (!ping.ok) return reply.code(400).send({ error: 'GATEWAY_VERIFY_FAILED', message: ping.message, detectedMode: ping.detectedMode });
+    return reply.send(ping);
   });
 
   // =========================================================
@@ -1052,21 +1113,45 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
     const body = z.object({
       code: z.string().trim().min(3).max(40).transform((v) => v.toUpperCase().replace(/[^A-Z0-9_-]+/g, '')),
       description: z.string().max(200).optional().default(''),
+      coupon_kind: z.enum(['DISCOUNT', 'TRIAL_EXTENSION']).optional().default('DISCOUNT'),
+      discount_percent: z.number().int().min(0).max(100).optional().default(0),
+      discount_inr: z.number().min(0).max(1000000).optional().default(0),
       validity_days: z.number().int().min(1).max(365).default(14),
       max_redemptions: z.number().int().min(1).max(10000).default(100),
       expires_at: z.string().nullable().optional(),
       plan_id: z.string().uuid().nullable().optional(),
       is_active: z.boolean().default(true)
     }).parse(req.body);
+    const discountPaise = Math.round((body.discount_inr ?? 0) * 100);
     const row = await withDbContext({ isSuperAdmin: true }, async (client) => {
       const res = await client.query(
-        `INSERT INTO promo_coupons (code, description, validity_days, max_redemptions, expires_at, plan_id, is_active)
-         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
-        [body.code, body.description, body.validity_days, body.max_redemptions, body.expires_at ?? null, body.plan_id ?? null, body.is_active]
+        `INSERT INTO promo_coupons (code, description, coupon_kind, discount_percent, discount_paise, validity_days, max_redemptions, expires_at, plan_id, is_active)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *`,
+        [body.code, body.description, body.coupon_kind, body.discount_percent, discountPaise, body.validity_days, body.max_redemptions, body.expires_at ?? null, body.plan_id ?? null, body.is_active]
       );
       return res.rows[0];
     });
     return reply.code(201).send(row);
+  });
+
+  app.post('/api/v1/coupons/validate', { preHandler: [authenticate] }, async (req, reply) => {
+    const { code } = z.object({ code: z.string().trim().min(2).max(40) }).parse(req.body ?? {});
+    const row = await withDbContext({ isSuperAdmin: true }, async (client) => {
+      const res = await client.query('SELECT * FROM promo_coupons WHERE upper(code) = upper($1) LIMIT 1', [code]);
+      return res.rows[0] ?? null;
+    });
+    if (!row || !row.is_active) return reply.code(404).send({ error: 'COUPON_INVALID', message: 'Promo coupon not found or inactive.' });
+    if (row.expires_at && new Date(row.expires_at).getTime() < Date.now()) return reply.code(400).send({ error: 'COUPON_EXPIRED', message: 'Coupon expired.' });
+    if (Number(row.redeemed_count) >= Number(row.max_redemptions)) return reply.code(400).send({ error: 'COUPON_LIMIT', message: 'Coupon redemption limit reached.' });
+    return reply.send({
+      ok: true,
+      code: row.code,
+      coupon_kind: row.coupon_kind || 'TRIAL_EXTENSION',
+      discount_percent: Number(row.discount_percent ?? 0),
+      discount_paise: Number(row.discount_paise ?? 0),
+      validity_days: Number(row.validity_days ?? 14),
+      description: row.description
+    });
   });
 
   app.patch('/api/v1/super/coupons/:id', { preHandler: superOnly }, async (req, reply) => {
@@ -1614,5 +1699,384 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
       });
     });
     return { ok: true };
+  });
+
+  // =========================================================
+  // 8. ORG ADMIN PROFILE, PAYMENT SETTINGS & BUILT-IN SMTP (TENANT-SCOPED)
+  // =========================================================
+  const requireOrgAdminOrSettings = async (req: any, reply: any) => {
+    await authenticate(req, reply);
+    if (reply.sent) return;
+    const u = req.authUser;
+    if (!u || !u.tenantId || (!u.isTenantAdmin && !u.permissions.has('settings.write') && !u.permissions.has('*'))) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Organization Admin permission required.' });
+    }
+  };
+
+  app.get('/api/v1/admin/profile-settings', { preHandler: requireOrgAdminOrSettings }, async (req) => {
+    const u = req.authUser!;
+    return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const [tRes, uRes] = await Promise.all([
+        client.query(
+          `SELECT id, slug, display_name, short_name, legal_name, tagline, primary_contact_email, primary_contact_phone, auth_delivery_mode, status
+           FROM tenants WHERE id = $1 LIMIT 1`,
+          [u.tenantId]
+        ),
+        client.query(
+          `SELECT id, full_name, email, username, phone FROM users WHERE id = $1 AND tenant_id = $2 LIMIT 1`,
+          [u.id, u.tenantId]
+        )
+      ]);
+      return {
+        tenant: tRes.rows[0] ?? null,
+        adminUser: uRes.rows[0] ?? null
+      };
+    });
+  });
+
+  app.patch('/api/v1/admin/profile-settings', { preHandler: requireOrgAdminOrSettings }, async (req, reply) => {
+    const body = z
+      .object({
+        display_name: z.string().trim().min(2).max(120).optional(),
+        short_name: z.string().trim().max(40).nullable().optional(),
+        tagline: z.string().trim().max(180).nullable().optional(),
+        primary_contact_email: z.string().trim().email().optional(),
+        primary_contact_phone: z.string().trim().min(10).max(20).optional(),
+        auth_delivery_mode: z.enum(['INHERIT_PLATFORM', 'SMTP', 'WHATSAPP', 'SMS', 'ADMIN_ASSISTED']).optional(),
+        admin_full_name: z.string().trim().min(2).max(120).optional(),
+        admin_email: z.string().trim().email().optional(),
+        admin_username: z.string().trim().min(3).max(60).optional()
+      })
+      .parse(req.body ?? {});
+    const u = req.authUser!;
+
+    const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const tOld = (await client.query(`SELECT * FROM tenants WHERE id = $1 LIMIT 1`, [u.tenantId])).rows[0];
+      if (!tOld) return null;
+      const tRes = await client.query(
+        `UPDATE tenants
+         SET display_name = COALESCE($1, display_name),
+             short_name = CASE WHEN $2::text IS NOT NULL THEN $2 ELSE short_name END,
+             tagline = CASE WHEN $3::text IS NOT NULL THEN $3 ELSE tagline END,
+             primary_contact_email = COALESCE($4, primary_contact_email),
+             primary_contact_phone = COALESCE($5, primary_contact_phone),
+             auth_delivery_mode = COALESCE($6, auth_delivery_mode),
+             updated_at = now()
+         WHERE id = $7
+         RETURNING id, slug, display_name, short_name, legal_name, tagline, primary_contact_email, primary_contact_phone, auth_delivery_mode`,
+        [
+          body.display_name ?? null,
+          body.short_name !== undefined ? body.short_name : null,
+          body.tagline !== undefined ? body.tagline : null,
+          body.primary_contact_email ?? null,
+          body.primary_contact_phone ?? null,
+          body.auth_delivery_mode ?? null,
+          u.tenantId
+        ]
+      );
+
+      let adminRow: any = null;
+      if (body.admin_full_name || body.admin_email || body.admin_username) {
+        const uRes = await client.query(
+          `UPDATE users
+           SET full_name = COALESCE($1, full_name),
+               email = COALESCE($2, email),
+               username = COALESCE($3, username),
+               updated_at = now()
+           WHERE id = $4 AND tenant_id = $5
+           RETURNING id, full_name, email, username`,
+          [body.admin_full_name ?? null, body.admin_email ?? null, body.admin_username?.toLowerCase() ?? null, u.id, u.tenantId]
+        );
+        adminRow = uRes.rows[0] ?? null;
+      }
+
+      await writeAuditLog(client, {
+        tenantId: u.tenantId,
+        actorType: 'USER',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: 'ORG_ADMIN_PROFILE_SETTINGS_UPDATED',
+        entityType: 'tenants',
+        entityId: u.tenantId!,
+        newValue: body,
+        ipAddress: req.ip
+      });
+      return { tenant: tRes.rows[0], adminUser: adminRow };
+    });
+    if (!out) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Organization not found' });
+    return reply.send(out);
+  });
+
+  app.get('/api/v1/admin/payment-settings', { preHandler: requireOrgAdminOrSettings }, async (req) => {
+    const u = req.authUser!;
+    const data = await withDbContext({ isSuperAdmin: true }, async (client) => {
+      const [tRes, pRes] = await Promise.all([
+        client.query(
+          `SELECT id, tenant_id, provider, is_enabled, mode, merchant_key_id,
+                  merchant_key_secret_hint, webhook_secret_hint, verification_status,
+                  last_verified_at, last_error, updated_at
+           FROM tenant_payment_settings WHERE tenant_id = $1 LIMIT 1`,
+          [u.tenantId]
+        ),
+        client.query(`SELECT bool_or(COALESCE(allow_tenant_fallback, FALSE)) AS allow_fallback FROM payment_gateway_configs`)
+      ]);
+      return {
+        settings: tRes.rows[0] ?? {
+          tenant_id: u.tenantId,
+          provider: 'RAZORPAY',
+          is_enabled: false,
+          mode: 'TEST',
+          merchant_key_id: '',
+          merchant_key_secret_hint: null,
+          webhook_secret_hint: null,
+          verification_status: 'UNVERIFIED'
+        },
+        platformFallbackAllowed: Boolean(pRes.rows[0]?.allow_fallback),
+        webhookPath: `/api/webhooks/payments/${u.tenantId}`
+      };
+    });
+    return data;
+  });
+
+  app.put('/api/v1/admin/payment-settings', { preHandler: requireOrgAdminOrSettings }, async (req) => {
+    const u = req.authUser!;
+    const body = z
+      .object({
+        provider: z.enum(['RAZORPAY', 'CASHFREE']).default('RAZORPAY'),
+        is_enabled: z.boolean().default(false),
+        merchant_key_id: z.string().trim().max(200).optional().default(''),
+        merchant_key_secret: z.string().trim().max(200).optional().default(''),
+        webhook_secret: z.string().trim().max(200).optional().default('')
+      })
+      .parse(req.body ?? {});
+
+    return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const existing = (await client.query(`SELECT * FROM tenant_payment_settings WHERE tenant_id = $1 LIMIT 1`, [u.tenantId])).rows[0];
+      const nextKeyId = body.merchant_key_id || existing?.merchant_key_id || '';
+      const nextMode = detectGatewayMode(nextKeyId, existing?.mode || 'TEST');
+      const nextSecEnc = body.merchant_key_secret ? encryptSecretAes256Gcm(body.merchant_key_secret) : existing?.merchant_key_secret_enc ?? null;
+      const nextSecHint = body.merchant_key_secret ? `••••••••${body.merchant_key_secret.slice(-4)}` : existing?.merchant_key_secret_hint ?? null;
+      const nextWhEnc = body.webhook_secret ? encryptSecretAes256Gcm(body.webhook_secret) : existing?.webhook_secret_enc ?? null;
+      const nextWhHint = body.webhook_secret ? `••••••••${body.webhook_secret.slice(-4)}` : existing?.webhook_secret_hint ?? null;
+      const credsChanged = Boolean(body.merchant_key_secret) || nextKeyId !== (existing?.merchant_key_id || '') || body.provider !== existing?.provider;
+
+      const res = await client.query(
+        `INSERT INTO tenant_payment_settings (
+           tenant_id, provider, is_enabled, mode, merchant_key_id,
+           merchant_key_secret_enc, merchant_key_secret_hint,
+           webhook_secret_enc, webhook_secret_hint,
+           verification_status, updated_by, updated_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,now())
+         ON CONFLICT (tenant_id) DO UPDATE SET
+           provider = EXCLUDED.provider,
+           is_enabled = EXCLUDED.is_enabled,
+           mode = EXCLUDED.mode,
+           merchant_key_id = EXCLUDED.merchant_key_id,
+           merchant_key_secret_enc = EXCLUDED.merchant_key_secret_enc,
+           merchant_key_secret_hint = EXCLUDED.merchant_key_secret_hint,
+           webhook_secret_enc = EXCLUDED.webhook_secret_enc,
+           webhook_secret_hint = EXCLUDED.webhook_secret_hint,
+           verification_status = CASE WHEN $12 THEN 'UNVERIFIED' ELSE tenant_payment_settings.verification_status END,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = now()
+         RETURNING id, tenant_id, provider, is_enabled, mode, merchant_key_id,
+                   merchant_key_secret_hint, webhook_secret_hint, verification_status,
+                   last_verified_at, last_error, updated_at`,
+        [
+          u.tenantId,
+          body.provider,
+          body.is_enabled,
+          nextMode,
+          nextKeyId,
+          nextSecEnc,
+          nextSecHint,
+          nextWhEnc,
+          nextWhHint,
+          existing?.verification_status || 'UNVERIFIED',
+          u.id,
+          credsChanged
+        ]
+      );
+
+      await writeAuditLog(client, {
+        tenantId: u.tenantId,
+        actorType: 'USER',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: 'TENANT_PAYMENT_SETTINGS_UPDATED',
+        entityType: 'tenant_payment_settings',
+        entityId: res.rows[0].id,
+        newValue: { provider: body.provider, is_enabled: body.is_enabled, mode: nextMode, key_hint: nextSecHint },
+        ipAddress: req.ip
+      });
+      return { settings: res.rows[0], webhookPath: `/api/webhooks/payments/${u.tenantId}` };
+    });
+  });
+
+  app.post('/api/v1/admin/payment-settings/verify', { preHandler: requireOrgAdminOrSettings }, async (req, reply) => {
+    const u = req.authUser!;
+    const row = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const res = await client.query(`SELECT * FROM tenant_payment_settings WHERE tenant_id = $1 LIMIT 1`, [u.tenantId]);
+      return res.rows[0] ?? null;
+    });
+    if (!row) return reply.code(400).send({ error: 'NOT_CONFIGURED', message: 'Save your Payment Gateway Merchant Key ID & Secret first.' });
+    const secret = decryptSecretAes256Gcm(row.merchant_key_secret_enc) ?? '';
+    const check = await verifyGatewayCredentialsRemote({
+      provider: row.provider as DynamicGatewayProvider,
+      keyId: String(row.merchant_key_id ?? ''),
+      keySecret: secret,
+      mode: row.mode === 'LIVE' ? 'LIVE' : 'TEST'
+    });
+    const updated = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const res = await client.query(
+        `UPDATE tenant_payment_settings
+         SET verification_status = $1, mode = $2, last_verified_at = now(), last_error = $3, updated_at = now()
+         WHERE tenant_id = $4
+         RETURNING id, tenant_id, provider, is_enabled, mode, merchant_key_id, merchant_key_secret_hint, webhook_secret_hint, verification_status, last_verified_at, last_error, updated_at`,
+        [check.ok ? 'VERIFIED' : 'FAILED', check.detectedMode, check.ok ? null : check.message, u.tenantId]
+      );
+      return res.rows[0];
+    });
+    if (!check.ok) return reply.code(400).send({ error: 'VERIFY_FAILED', message: check.message, settings: updated });
+    return reply.send({ ok: true, message: check.message, settings: updated });
+  });
+
+  app.get('/api/v1/admin/smtp-settings', { preHandler: requireOrgAdminOrSettings }, async (req) => {
+    const u = req.authUser!;
+    return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const res = await client.query(
+        `SELECT id, tenant_id, enabled, use_platform_default, host, port, encryption, username,
+                secret_hint, from_name, from_email, reply_to, last_tested_at, last_test_status, last_test_error, updated_at
+         FROM tenant_smtp_settings WHERE tenant_id = $1 LIMIT 1`,
+        [u.tenantId]
+      );
+      return {
+        settings: res.rows[0] ?? {
+          tenant_id: u.tenantId,
+          enabled: true,
+          use_platform_default: true,
+          host: '',
+          port: 587,
+          encryption: 'TLS',
+          username: '',
+          secret_hint: null,
+          from_name: '',
+          from_email: '',
+          reply_to: ''
+        },
+        freeDefaultPolicy: 'Built-in Email (SMTP) is always ₹0 / included by default across all plans.'
+      };
+    });
+  });
+
+  app.put('/api/v1/admin/smtp-settings', { preHandler: requireOrgAdminOrSettings }, async (req) => {
+    const u = req.authUser!;
+    const body = z
+      .object({
+        enabled: z.boolean().default(true),
+        use_platform_default: z.boolean().default(true),
+        host: z.string().trim().max(200).optional().default(''),
+        port: z.number().int().min(1).max(65535).default(587),
+        encryption: z.enum(['TLS', 'SSL', 'NONE']).default('TLS'),
+        username: z.string().trim().max(200).optional().default(''),
+        secret: z.string().trim().max(200).optional().default(''),
+        from_name: z.string().trim().max(120).optional().default(''),
+        from_email: z.string().trim().max(200).optional().default(''),
+        reply_to: z.string().trim().max(200).optional().default('')
+      })
+      .parse(req.body ?? {});
+
+    return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const old = (await client.query(`SELECT * FROM tenant_smtp_settings WHERE tenant_id = $1 LIMIT 1`, [u.tenantId])).rows[0];
+      const nextEnc = body.secret ? encryptSecretAes256Gcm(body.secret) : old?.secret_enc ?? null;
+      const nextHint = body.secret ? `••••••••${body.secret.slice(-3)}` : old?.secret_hint ?? null;
+      const res = await client.query(
+        `INSERT INTO tenant_smtp_settings (
+           tenant_id, enabled, use_platform_default, host, port, encryption, username,
+           secret_enc, secret_hint, from_name, from_email, reply_to, updated_by, updated_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,now())
+         ON CONFLICT (tenant_id) DO UPDATE SET
+           enabled = EXCLUDED.enabled,
+           use_platform_default = EXCLUDED.use_platform_default,
+           host = EXCLUDED.host,
+           port = EXCLUDED.port,
+           encryption = EXCLUDED.encryption,
+           username = EXCLUDED.username,
+           secret_enc = EXCLUDED.secret_enc,
+           secret_hint = EXCLUDED.secret_hint,
+           from_name = EXCLUDED.from_name,
+           from_email = EXCLUDED.from_email,
+           reply_to = EXCLUDED.reply_to,
+           updated_by = EXCLUDED.updated_by,
+           updated_at = now()
+         RETURNING id, tenant_id, enabled, use_platform_default, host, port, encryption, username,
+                   secret_hint, from_name, from_email, reply_to, last_tested_at, last_test_status, last_test_error, updated_at`,
+        [
+          u.tenantId, body.enabled, body.use_platform_default, body.host, body.port, body.encryption,
+          body.username, nextEnc, nextHint, body.from_name, body.from_email, body.reply_to, u.id
+        ]
+      );
+      return { settings: res.rows[0] };
+    });
+  });
+
+  app.post('/api/v1/admin/smtp-settings/test', { preHandler: requireOrgAdminOrSettings }, async (req, reply) => {
+    const u = req.authUser!;
+    const { test_recipient } = z.object({ test_recipient: z.string().trim().email() }).parse(req.body ?? {});
+    const row = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const res = await client.query(`SELECT * FROM tenant_smtp_settings WHERE tenant_id = $1 LIMIT 1`, [u.tenantId]);
+      return res.rows[0] ?? null;
+    });
+    const result =
+      row && !row.use_platform_default && row.host
+        ? await sendViaPlatformSmtp(
+            test_recipient,
+            'One Smart ID QR — Institution SMTP Verification',
+            'Your institution built-in SMTP email channel (₹0 Free Default) is working!',
+            undefined,
+            {
+              overrideConfig: {
+                host: row.host,
+                port: Number(row.port || 587),
+                encryption: row.encryption || 'TLS',
+                username: row.username || undefined,
+                from_name: row.from_name || 'Campus Portal',
+                from_email: row.from_email || row.username || undefined,
+                reply_to: row.reply_to || undefined
+              },
+              overrideSecret: decryptSecretAes256Gcm(row.secret_enc) ?? ''
+            }
+          )
+        : await sendWithTenantOrPlatformSmtp(
+            u.tenantId,
+            test_recipient,
+            'One Smart ID QR — Email Channel Test',
+            'Platform default SMTP email delivery is connected and verified.'
+          );
+
+    if (row) {
+      await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+        await client.query(
+          `UPDATE tenant_smtp_settings SET last_tested_at = now(), last_test_status = $1, last_test_error = $2 WHERE tenant_id = $3`,
+          [result.delivered ? 'PASSED' : 'FAILED', result.error ?? null, u.tenantId]
+        );
+      });
+    }
+    if (!result.delivered) return reply.code(400).send({ error: 'SMTP_TEST_FAILED', message: result.error || 'SMTP test failed.' });
+    return reply.send({ ok: true, message: `Verified test email delivered to ${test_recipient}!` });
+  });
+
+  app.post('/api/v1/admin/share-email', { preHandler: requireOrgAdminOrSettings }, async (req, reply) => {
+    const u = req.authUser!;
+    const body = z.object({
+      recipient: z.string().trim().email(),
+      subject: z.string().trim().min(2).max(160),
+      message: z.string().trim().min(2).max(4000)
+    }).parse(req.body ?? {});
+    const res = await sendWithTenantOrPlatformSmtp(u.tenantId, body.recipient, body.subject, body.message);
+    if (!res.delivered) {
+      return reply.code(400).send({ error: 'EMAIL_SEND_FAILED', message: res.error || 'Configure SMTP under Payment & Email Setup first.' });
+    }
+    return reply.send({ ok: true, message: `Email sent cleanly to ${body.recipient}` });
   });
 }

@@ -62,6 +62,7 @@ export default function SuperTenantDetailScreen() {
   const [issuingCode, setIssuingCode] = useState(false);
   const [resetAdminPass, setResetAdminPass] = useState<{ admin_email: string; temporary_password: string } | null>(null);
   const [resettingAdminPass, setResettingAdminPass] = useState(false);
+  const [primaryAdmin, setPrimaryAdmin] = useState({ full_name: '', email: '', username: '' });
 
   const issueAccessCode = async (sendEmail = false) => {
     if (!tenant) return;
@@ -157,6 +158,11 @@ export default function SuperTenantDetailScreen() {
       }
       const t = tRes.tenant;
       setTenant(t);
+      setPrimaryAdmin({
+        full_name: t.primary_admin?.full_name ?? '',
+        email: t.primary_admin?.email ?? '',
+        username: t.primary_admin?.username ?? ''
+      });
       const savedAddons: any[] = Array.isArray(t.selected_addons) ? t.selected_addons : [];
       setSelectedAddonCodes(
         savedAddons.map((a) => String(typeof a === 'string' ? a : a?.code ?? '').trim().toUpperCase()).filter(Boolean)
@@ -335,7 +341,14 @@ export default function SuperTenantDetailScreen() {
       status: tenant.status,
       auth_delivery_mode: tenant.auth_delivery_mode || 'INHERIT_PLATFORM',
       require_first_login_pw_change: tenant.require_first_login_pw_change !== false,
-      custom_fields: customFields
+      custom_fields: customFields,
+      primary_admin: primaryAdmin.full_name || primaryAdmin.email || primaryAdmin.username
+        ? {
+            full_name: primaryAdmin.full_name.trim() || undefined,
+            email: primaryAdmin.email.trim() || undefined,
+            username: primaryAdmin.username.trim().toLowerCase() || undefined
+          }
+        : undefined
     };
 
     if (unlockSlugEdit && draftSlug !== tenant.slug) {
@@ -466,6 +479,17 @@ export default function SuperTenantDetailScreen() {
                   value={tenant.primary_contact_phone ?? ''}
                   onChangeDigits={(d) => setTenant({ ...tenant, primary_contact_phone: d })}
                 />
+              </View>
+            </View>
+
+            <View style={{ marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderColor: '#E2E8F0' }}>
+              <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#0F2747', marginBottom: 8 }}>
+                Primary Org Admin Account (Editable Here &amp; by Org Admin)
+              </Text>
+              <View style={styles.grid}>
+                <FormField label="Admin Full Name" value={primaryAdmin.full_name} onChangeText={(v) => setPrimaryAdmin((c) => ({ ...c, full_name: v }))} />
+                <FormField label="Admin Email" value={primaryAdmin.email} onChangeText={(v) => setPrimaryAdmin((c) => ({ ...c, email: v }))} />
+                <FormField label="Admin Username" autoCapitalize="none" value={primaryAdmin.username} onChangeText={(v) => setPrimaryAdmin((c) => ({ ...c, username: v }))} />
               </View>
             </View>
 

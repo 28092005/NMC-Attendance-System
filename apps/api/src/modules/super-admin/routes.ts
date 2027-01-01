@@ -494,6 +494,10 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
             'plan_name', p.name, 'plan_code', p.code
           ) FROM subscriptions s JOIN plans p ON p.id = s.plan_id
             WHERE s.tenant_id = t.id ORDER BY s.created_at DESC LIMIT 1) AS active_subscription,
+          (SELECT json_build_object(
+            'id', u.id, 'full_name', u.full_name, 'email', u.email, 'username', u.username
+          ) FROM users u WHERE u.tenant_id = t.id AND (u.is_tenant_admin = TRUE OR u.user_category = 'ADMIN')
+            ORDER BY u.is_tenant_admin DESC, u.created_at ASC LIMIT 1) AS primary_admin,
           COALESCE((SELECT json_agg(a.old_slug ORDER BY a.created_at DESC) FROM tenant_slug_aliases a WHERE a.tenant_id = t.id), '[]'::json) AS slug_aliases
         FROM tenants t
         WHERE ${isUuid ? 't.id = $1' : 'lower(t.slug) = lower($1)'}
@@ -912,6 +916,34 @@ export function registerSuperAdminRoutes(app: FastifyInstance): void {
         newValue: res.rows[0],
         ipAddress: req.ip
       });
+      if (patch.primary_admin && (patch.primary_admin.full_name || patch.primary_admin.email || patch.primary_admin.username)) {
+        const admCur = await client.query(
+          `SELECT id, full_name, email, username FROM users WHERE tenant_id = $1 AND (is_tenant_admin = TRUE OR user_category = 'ADMIN') ORDER BY is_tenant_admin DESC, created_at ASC LIMIT 1`,
+          [id]
+        );
+        if (admCur.rowCount) {
+          const adm = admCur.rows[0];
+          const nextName = patch.primary_admin.full_name?.trim() || adm.full_name;
+          const nextEmail = patch.primary_admin.email?.trim() || adm.email;
+          const nextUsername = patch.primary_admin.username?.trim().toLowerCase() || adm.username;
+          await client.query(
+            `UPDATE users SET full_name = $1, email = $2, username = $3 WHERE id = $4`,
+            [nextName, nextEmail, nextUsername, adm.id]
+          );
+          await writeAuditLog(client, {
+            tenantId: id,
+            actorType: 'SUPER_ADMIN',
+            actorId: u.id,
+            actorLabel: u.name,
+            action: 'ORG_PRIMARY_ADMIN_UPDATED',
+            entityType: 'users',
+            entityId: adm.id,
+            oldValue: adm,
+            newValue: { full_name: nextName, email: nextEmail, username: nextUsername },
+            ipAddress: req.ip
+          });
+        }
+      }
       return res.rows[0];
     });
     if (!updated) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Organization not found' });

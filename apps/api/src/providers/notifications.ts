@@ -209,3 +209,42 @@ class PlatformNotificationProvider implements NotificationProvider {
 }
 
 export const notificationProvider: NotificationProvider = new PlatformNotificationProvider();
+
+export async function sendWithTenantOrPlatformSmtp(
+  tenantId: string | null | undefined,
+  recipient: string,
+  subject: string,
+  textBody: string,
+  html?: string
+): Promise<NotificationResult> {
+  if (tenantId) {
+    try {
+      const tRow = await withDbContext({ isSuperAdmin: true }, async (client) => {
+        const res = await client.query(
+          `SELECT enabled, use_platform_default, host, port, encryption, username, secret_enc, from_name, from_email, reply_to, last_test_status
+           FROM tenant_smtp_settings WHERE tenant_id = $1 LIMIT 1`,
+          [tenantId]
+        );
+        return res.rows[0] ?? null;
+      });
+      if (tRow && tRow.enabled && !tRow.use_platform_default && tRow.host && tRow.last_test_status === 'PASSED') {
+        const secret = decryptTempQrPayload(tRow.secret_enc) ?? '';
+        return await sendViaPlatformSmtp(recipient, subject, textBody, html, {
+          overrideConfig: {
+            host: tRow.host,
+            port: Number(tRow.port || 587),
+            encryption: tRow.encryption || 'TLS',
+            username: tRow.username || undefined,
+            from_name: tRow.from_name || 'Campus Portal',
+            from_email: tRow.from_email || tRow.username || undefined,
+            reply_to: tRow.reply_to || undefined
+          },
+          overrideSecret: secret
+        });
+      }
+    } catch {
+      // fall through cleanly to Platform SMTP default
+    }
+  }
+  return sendViaPlatformSmtp(recipient, subject, textBody, html);
+}

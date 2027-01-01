@@ -1,0 +1,492 @@
+import React, { useEffect, useState } from 'react';
+import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { API_BASE_URL, apiRequest } from '@/api/client';
+import { AppShell } from '@/components/AppShell';
+import { PhoneField } from '@/components/PhoneField';
+import { Badge, Banner, Button, Card, FormField, LoadingView, NumberField, Toast, ToggleRow } from '@/components/ui';
+import { useTheme } from '@/theme/ThemeContext';
+
+const PROVIDERS = ['RAZORPAY', 'CASHFREE'] as const;
+const ENCRYPTIONS = ['TLS', 'SSL', 'NONE'] as const;
+
+export default function AdminPaymentAndEmailSettingsScreen() {
+  const { theme } = useTheme();
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+
+  // 1. Org Profile & Admin Account (no Temp Password exposed here)
+  const [orgForm, setOrgForm] = useState({
+    display_name: '',
+    short_name: '',
+    tagline: '',
+    primary_contact_email: '',
+    primary_contact_phone: '',
+    auth_delivery_mode: 'INHERIT_PLATFORM',
+    admin_full_name: '',
+    admin_email: '',
+    admin_username: ''
+  });
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  // 2. Institution Payment Gateway Settings (Parent M-Wallet Direct Settlement)
+  const [gw, setGw] = useState<any>({
+    provider: 'RAZORPAY',
+    is_enabled: false,
+    mode: 'TEST',
+    merchant_key_id: '',
+    merchant_key_secret_hint: null,
+    webhook_secret_hint: null,
+    verification_status: 'UNVERIFIED'
+  });
+  const [merchantSecret, setMerchantSecret] = useState('');
+  const [webhookSecret, setWebhookSecret] = useState('');
+  const [webhookPath, setWebhookPath] = useState('');
+  const [fallbackAllowed, setFallbackAllowed] = useState(false);
+  const [savingGw, setSavingGw] = useState(false);
+  const [verifyingGw, setVerifyingGw] = useState(false);
+
+  // 3. Built-In SMTP Settings (₹0 Free Included Default)
+  const [smtp, setSmtp] = useState<any>({
+    enabled: true,
+    use_platform_default: true,
+    host: '',
+    port: 587,
+    encryption: 'TLS',
+    username: '',
+    secret_hint: null,
+    from_name: '',
+    from_email: '',
+    reply_to: ''
+  });
+  const [smtpSecret, setSmtpSecret] = useState('');
+  const [testEmail, setTestEmail] = useState('');
+  const [savingSmtp, setSavingSmtp] = useState(false);
+  const [testingSmtp, setTestingSmtp] = useState(false);
+
+  const [shareRecipient, setShareRecipient] = useState('');
+  const [shareSubject, setShareSubject] = useState('');
+  const [shareMessage, setShareMessage] = useState('');
+  const [sendingShare, setSendingShare] = useState(false);
+
+  const origin =
+    Platform.OS === 'web' && typeof window !== 'undefined' ? window.location.origin : API_BASE_URL.replace(/\/api.*$/, '');
+  const fullWebhookUrl = webhookPath ? `${origin}${webhookPath}` : '';
+
+  const detectedMode =
+    String(gw.merchant_key_id || '').startsWith('rzp_live_') || String(gw.merchant_key_id || '').startsWith('CF_LIVE_')
+      ? 'LIVE'
+      : 'TEST';
+
+  const load = async () => {
+    setLoading(true);
+    setErr(null);
+    try {
+      const [profRes, gwRes, smtpRes] = await Promise.all([
+        apiRequest<any>('/api/v1/admin/profile-settings'),
+        apiRequest<any>('/api/v1/admin/payment-settings'),
+        apiRequest<any>('/api/v1/admin/smtp-settings')
+      ]);
+      if (profRes?.tenant) {
+        setOrgForm({
+          display_name: profRes.tenant.display_name || '',
+          short_name: profRes.tenant.short_name || '',
+          tagline: profRes.tenant.tagline || '',
+          primary_contact_email: profRes.tenant.primary_contact_email || '',
+          primary_contact_phone: profRes.tenant.primary_contact_phone || '',
+          auth_delivery_mode: profRes.tenant.auth_delivery_mode || 'INHERIT_PLATFORM',
+          admin_full_name: profRes.adminUser?.full_name || '',
+          admin_email: profRes.adminUser?.email || '',
+          admin_username: profRes.adminUser?.username || ''
+        });
+      }
+      if (gwRes?.settings) setGw(gwRes.settings);
+      setWebhookPath(gwRes?.webhookPath || '');
+      setFallbackAllowed(Boolean(gwRes?.platformFallbackAllowed));
+      if (smtpRes?.settings) setSmtp(smtpRes.settings);
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void load();
+  }, []);
+
+  const saveProfile = async () => {
+    setSavingProfile(true);
+    setErr(null);
+    try {
+      await apiRequest('/api/v1/admin/profile-settings', {
+        method: 'PATCH',
+        body: JSON.stringify(orgForm)
+      });
+      setToast('Organization & Admin profile updated cleanly.');
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setSavingProfile(false);
+    }
+  };
+
+  const savePaymentSettings = async () => {
+    setSavingGw(true);
+    setErr(null);
+    try {
+      const res = await apiRequest<any>('/api/v1/admin/payment-settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          provider: gw.provider,
+          is_enabled: Boolean(gw.is_enabled),
+          merchant_key_id: gw.merchant_key_id?.trim() || '',
+          merchant_key_secret: merchantSecret.trim() || '',
+          webhook_secret: webhookSecret.trim() || ''
+        })
+      });
+      if (res.settings) setGw(res.settings);
+      setMerchantSecret('');
+      setWebhookSecret('');
+      setToast('Institution payment gateway saved (AES-256-GCM encrypted). Run Verify Credentials to activate live checks.');
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setSavingGw(false);
+    }
+  };
+
+  const verifyPaymentSettings = async () => {
+    setVerifyingGw(true);
+    setErr(null);
+    try {
+      const res = await apiRequest<any>('/api/v1/admin/payment-settings/verify', {
+        method: 'POST',
+        body: '{}'
+      });
+      if (res.settings) setGw(res.settings);
+      setToast(res.message || 'Gateway credentials verified!');
+    } catch (e: any) {
+      setErr(e.message);
+      await load();
+    } finally {
+      setVerifyingGw(false);
+    }
+  };
+
+  const saveSmtp = async () => {
+    setSavingSmtp(true);
+    setErr(null);
+    try {
+      const res = await apiRequest<any>('/api/v1/admin/smtp-settings', {
+        method: 'PUT',
+        body: JSON.stringify({
+          enabled: Boolean(smtp.enabled),
+          use_platform_default: Boolean(smtp.use_platform_default),
+          host: smtp.host || '',
+          port: Number(smtp.port || 587),
+          encryption: smtp.encryption || 'TLS',
+          username: smtp.username || '',
+          secret: smtpSecret.trim() || '',
+          from_name: smtp.from_name || '',
+          from_email: smtp.from_email || '',
+          reply_to: smtp.reply_to || ''
+        })
+      });
+      if (res.settings) setSmtp(res.settings);
+      setSmtpSecret('');
+      setToast('Built-in Email / SMTP settings saved (₹0 Included Free).');
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setSavingSmtp(false);
+    }
+  };
+
+  const testSmtpConnection = async () => {
+    if (!testEmail.trim()) {
+      setErr('Enter a test recipient email address.');
+      return;
+    }
+    setTestingSmtp(true);
+    setErr(null);
+    try {
+      const res = await apiRequest<any>('/api/v1/admin/smtp-settings/test', {
+        method: 'POST',
+        body: JSON.stringify({ test_recipient: testEmail.trim() })
+      });
+      setToast(res.message || 'Verified SMTP test email delivered!');
+      await load();
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setTestingSmtp(false);
+    }
+  };
+
+  const sendShareEmail = async () => {
+    if (!shareRecipient.trim() || !shareSubject.trim() || !shareMessage.trim()) {
+      setErr('Enter recipient email, subject, and message to send via SMTP.');
+      return;
+    }
+    setSendingShare(true);
+    setErr(null);
+    try {
+      const res = await apiRequest<any>('/api/v1/admin/share-email', {
+        method: 'POST',
+        body: JSON.stringify({
+          recipient: shareRecipient.trim(),
+          subject: shareSubject.trim(),
+          message: shareMessage.trim()
+        })
+      });
+      setShareMessage('');
+      setToast(res.message || 'Email sent!');
+    } catch (e: any) {
+      setErr(e.message);
+    } finally {
+      setSendingShare(false);
+    }
+  };
+
+  const copyWebhook = () => {
+    if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard && fullWebhookUrl) {
+      void navigator.clipboard.writeText(fullWebhookUrl);
+    }
+    setToast('Tenant Webhook URL copied to clipboard!');
+  };
+
+  return (
+    <AppShell
+      title="Payment Gateway, Profile & Email Setup"
+      subtitle="Collect Parent m-Wallet recharges directly into your bank account, configure free ₹0 SMTP & edit Org Admin details"
+      headerRight={<Button label="Refresh" variant="outline" onPress={load} />}
+    >
+      {err ? <Banner message={err} tone="error" /> : null}
+      {loading ? (
+        <LoadingView />
+      ) : (
+        <View style={{ gap: 16 }}>
+          {/* 1. Institution Payment Gateway (B2C Parent Wallet Top-Ups) */}
+          <Card style={{ borderColor: '#0D9488', borderWidth: 2 }}>
+            <View style={styles.rowBetween}>
+              <View style={{ flex: 1, minWidth: 220 }}>
+                <Text style={[styles.secTitle, { color: theme.primary }]}>
+                  1. School / College Payment Gateway (M-Wallet Top-Ups)
+                </Text>
+                <Text style={{ fontSize: 12.5, color: '#475569' }}>
+                  Parents pay student m-Wallet recharges directly into your institution&apos;s own Razorpay or Cashfree merchant account.
+                </Text>
+              </View>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                <Badge
+                  label={detectedMode === 'LIVE' ? 'Live Production' : 'Test Mode'}
+                  color={detectedMode === 'LIVE' ? '#16A34A' : '#D97706'}
+                />
+                <Badge
+                  label={gw.verification_status || 'UNVERIFIED'}
+                  color={gw.verification_status === 'VERIFIED' ? '#16A34A' : gw.verification_status === 'FAILED' ? '#DC2626' : '#64748B'}
+                />
+              </View>
+            </View>
+
+            <Text style={styles.fieldLbl}>Gateway Provider</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+              {PROVIDERS.map((p) => {
+                const active = gw.provider === p;
+                return (
+                  <Pressable
+                    key={p}
+                    onPress={() => setGw((cur: any) => ({ ...cur, provider: p }))}
+                    style={[styles.chip, active && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}
+                  >
+                    <Text style={{ fontSize: 12.5, fontWeight: '800', color: active ? '#FFFFFF' : '#334155' }}>
+                      {p === 'RAZORPAY' ? 'Razorpay' : 'Cashfree Payments'}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <ToggleRow
+              label="Enable Online Parent M-Wallet Top-Ups"
+              description={
+                fallbackAllowed
+                  ? 'Platform Managed fallback is allowed if your own keys are blank; connect your own verified merchant keys for direct bank settlement.'
+                  : 'When disabled or unconfigured, Parent "Add Money" gracefully displays a setup notice.'
+              }
+              value={Boolean(gw.is_enabled)}
+              onChange={(v) => setGw((cur: any) => ({ ...cur, is_enabled: v }))}
+            />
+
+            <View style={styles.grid}>
+              <FormField
+                label="Merchant Key ID / App ID"
+                value={gw.merchant_key_id || ''}
+                onChangeText={(v) => setGw((cur: any) => ({ ...cur, merchant_key_id: v }))}
+                placeholder={gw.provider === 'RAZORPAY' ? 'rzp_live_... or rzp_test_...' : 'CF_TEST_... or App ID'}
+                helper={`Auto-detected from prefix: ${detectedMode === 'LIVE' ? 'Live Production' : 'Test Mode'}`}
+              />
+              <FormField
+                label={`Merchant Key Secret ${gw.merchant_key_secret_hint ? `(Saved: ${gw.merchant_key_secret_hint})` : '(AES-256 Encrypted)'}`}
+                secureTextEntry
+                value={merchantSecret}
+                onChangeText={setMerchantSecret}
+                placeholder="Enter Key Secret to set or rotate"
+              />
+              <FormField
+                label={`Webhook Secret ${gw.webhook_secret_hint ? `(Saved: ${gw.webhook_secret_hint})` : '(For UPI / Closed-Browser Verification)'}`}
+                secureTextEntry
+                value={webhookSecret}
+                onChangeText={setWebhookSecret}
+                placeholder="Webhook secret from gateway dashboard"
+              />
+            </View>
+
+            {fullWebhookUrl ? (
+              <View style={styles.webhookBox}>
+                <View style={{ flex: 1, minWidth: 220 }}>
+                  <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#0F766E' }}>
+                    YOUR INSTITUTION WEBHOOK URL (Paste in Razorpay / Cashfree Dashboard → Webhooks → order.paid / payment.captured)
+                  </Text>
+                  <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#0F2747', marginTop: 2 }} selectable>
+                    {fullWebhookUrl}
+                  </Text>
+                </View>
+                <Button label="Copy Webhook URL" variant="outline" onPress={copyWebhook} />
+              </View>
+            ) : null}
+
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 12 }}>
+              <Button label="Save Gateway Settings" variant="primary" loading={savingGw} onPress={savePaymentSettings} />
+              <Button label="Verify Gateway Credentials" variant="accent" loading={verifyingGw} onPress={verifyPaymentSettings} />
+            </View>
+          </Card>
+
+          {/* 2. Built-In Email / SMTP Setup (₹0 Included Default) */}
+          <Card style={{ borderColor: '#4F46E5', borderWidth: 1.5 }}>
+            <View style={styles.rowBetween}>
+              <View style={{ flex: 1, minWidth: 220 }}>
+                <Text style={[styles.secTitle, { color: theme.primary }]}>
+                  2. Built-In Email / SMTP Sharing (₹0 Free Default Across All Plans)
+                </Text>
+                <Text style={{ fontSize: 12.5, color: '#475569' }}>
+                  Email is always free — used for password resets, login credentials, receipts, and campus sharing. SMS &amp; WhatsApp remain separate Paid Add-Ons in Plans &amp; Billing.
+                </Text>
+              </View>
+              <Badge label="₹0 INCLUDED" color="#16A34A" />
+            </View>
+
+            <ToggleRow
+              label="Use Platform Default Email Delivery (Recommended / Zero Setup)"
+              description="Turn OFF only if you want outbound emails sent from your school/college custom SMTP server (Gmail Workspace, Zoho, Brevo, AWS SES)."
+              value={smtp.use_platform_default !== false}
+              onChange={(v) => setSmtp((cur: any) => ({ ...cur, use_platform_default: v }))}
+            />
+
+            {!smtp.use_platform_default ? (
+              <>
+                <View style={styles.grid}>
+                  <FormField label="SMTP Host" value={smtp.host || ''} onChangeText={(v) => setSmtp((c: any) => ({ ...c, host: v }))} placeholder="smtp.gmail.com" />
+                  <NumberField label="Port" allowDecimal={false} value={Number(smtp.port ?? 587)} onChange={(v) => setSmtp((c: any) => ({ ...c, port: v ?? 587 }))} />
+                  <FormField label="Username" value={smtp.username || ''} onChangeText={(v) => setSmtp((c: any) => ({ ...c, username: v }))} placeholder="noreply@school.edu" />
+                  <FormField label={`App Password / Secret ${smtp.secret_hint ? `(Saved: ${smtp.secret_hint})` : ''}`} secureTextEntry value={smtpSecret} onChangeText={setSmtpSecret} placeholder="Enter SMTP password" />
+                  <FormField label="From Name" value={smtp.from_name || ''} onChangeText={(v) => setSmtp((c: any) => ({ ...c, from_name: v }))} placeholder="KLE Campus Portal" />
+                  <FormField label="From Email" value={smtp.from_email || ''} onChangeText={(v) => setSmtp((c: any) => ({ ...c, from_email: v }))} placeholder="noreply@school.edu" />
+                </View>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+                  {ENCRYPTIONS.map((enc) => (
+                    <Pressable key={enc} onPress={() => setSmtp((c: any) => ({ ...c, encryption: enc }))} style={[styles.chip, smtp.encryption === enc && { backgroundColor: '#4F46E5', borderColor: '#4F46E5' }]}>
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: smtp.encryption === enc ? '#FFFFFF' : '#334155' }}>{enc}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              </>
+            ) : null}
+
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end' }}>
+              <View style={{ marginBottom: 12 }}>
+                <Button label="Save SMTP Settings" variant="primary" loading={savingSmtp} onPress={saveSmtp} />
+              </View>
+              <View style={{ flex: 1, minWidth: 200 }}>
+                <FormField label="Test Recipient Email" value={testEmail} onChangeText={setTestEmail} placeholder="admin@school.edu" />
+              </View>
+              <View style={{ marginBottom: 12 }}>
+                <Button label="Send Test Email" variant="accent" loading={testingSmtp} onPress={testSmtpConnection} />
+              </View>
+            </View>
+
+            <View style={{ marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderColor: '#E2E8F0', gap: 6 }}>
+              <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F2747' }}>
+                Share Credentials, Links or Notices via Email (SMTP)
+              </Text>
+              <View style={styles.grid}>
+                <FormField label="Recipient Email" value={shareRecipient} onChangeText={setShareRecipient} placeholder="staff-or-parent@example.com" />
+                <FormField label="Subject" value={shareSubject} onChangeText={setShareSubject} placeholder="Portal Login / Notice / Receipt" />
+              </View>
+              <FormField label="Message" multiline value={shareMessage} onChangeText={setShareMessage} placeholder="Write details to share via email..." />
+              <Button label="Send Email via SMTP" variant="outline" loading={sendingShare} onPress={sendShareEmail} />
+            </View>
+          </Card>
+
+          {/* 3. Organization Identity & Primary Admin Account Profile */}
+          <Card>
+            <Text style={[styles.secTitle, { color: theme.primary }]}>
+              3. Organization Identity &amp; Admin Account Profile
+            </Text>
+            <Text style={{ fontSize: 12.5, color: '#475569', marginBottom: 10 }}>
+              Update your campus details and primary Admin contact profile directly (without temporary onboarding password clutter).
+            </Text>
+            <View style={styles.grid}>
+              <FormField label="Organization Display Name" required value={orgForm.display_name} onChangeText={(v) => setOrgForm((c) => ({ ...c, display_name: v }))} />
+              <FormField label="Short Name" value={orgForm.short_name} onChangeText={(v) => setOrgForm((c) => ({ ...c, short_name: v }))} />
+              <FormField label="Portal Tagline" value={orgForm.tagline} onChangeText={(v) => setOrgForm((c) => ({ ...c, tagline: v }))} />
+              <FormField label="Contact Email" value={orgForm.primary_contact_email} onChangeText={(v) => setOrgForm((c) => ({ ...c, primary_contact_email: v }))} />
+              <PhoneField label="Contact Phone" value={orgForm.primary_contact_phone} onChangeDigits={(d) => setOrgForm((c) => ({ ...c, primary_contact_phone: d }))} />
+              <FormField label="Admin Full Name" value={orgForm.admin_full_name} onChangeText={(v) => setOrgForm((c) => ({ ...c, admin_full_name: v }))} />
+              <FormField label="Admin Email" value={orgForm.admin_email} onChangeText={(v) => setOrgForm((c) => ({ ...c, admin_email: v }))} />
+              <FormField label="Admin Username" autoCapitalize="none" value={orgForm.admin_username} onChangeText={(v) => setOrgForm((c) => ({ ...c, admin_username: v }))} />
+            </View>
+            <Text style={styles.fieldLbl}>Default Password Reset Delivery Mode</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+              {(['INHERIT_PLATFORM', 'SMTP', 'ADMIN_ASSISTED', 'WHATSAPP', 'SMS'] as const).map((m) => (
+                <Pressable
+                  key={m}
+                  onPress={() => setOrgForm((c) => ({ ...c, auth_delivery_mode: m }))}
+                  style={[styles.chip, orgForm.auth_delivery_mode === m && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: orgForm.auth_delivery_mode === m ? '#FFFFFF' : '#334155' }}>
+                    {m === 'INHERIT_PLATFORM' ? 'Use Platform Default (SMTP ₹0)' : m.replace(/_/g, ' ')}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            <Button label="Save Profile & Identity" variant="primary" loading={savingProfile} onPress={saveProfile} />
+          </Card>
+        </View>
+      )}
+      <Toast message={toast} onDismiss={() => setToast(null)} />
+    </AppShell>
+  );
+}
+
+const styles = StyleSheet.create({
+  secTitle: { fontSize: 16.5, fontWeight: '900', marginBottom: 4 },
+  fieldLbl: { fontSize: 12.5, fontWeight: '700', color: '#334155', marginBottom: 6, marginTop: 4 },
+  rowBetween: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 8 },
+  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 12 },
+  chip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFFFFF' },
+  webhookBox: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: 10,
+    backgroundColor: '#F0FDFA',
+    borderWidth: 1,
+    borderColor: '#99F6E4',
+    marginTop: 8
+  }
+});

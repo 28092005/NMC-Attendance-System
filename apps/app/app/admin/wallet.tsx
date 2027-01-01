@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { ApiError, apiRequest } from '@/api/client';
+import { Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import jsQR from 'jsqr';
+import { API_BASE_URL, ApiError, apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { TypeaheadSearch, type TypeaheadItem } from '@/components/TypeaheadSearch';
 import { Badge, Banner, Button, Card, FormField, LoadingView, NumberField, Toast } from '@/components/ui';
@@ -22,8 +23,74 @@ function formatInr(paise: number | string | null | undefined, decimals = 2): str
   return `₹${val.toLocaleString('en-IN', { minimumFractionDigits: decimals, maximumFractionDigits: decimals })}`;
 }
 
+function playPosBeep(ok: boolean) {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') return;
+  try {
+    const AudioCtx = (window as any).AudioContext || (window as any).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = ok ? 'sine' : 'sawtooth';
+    osc.frequency.value = ok ? 920 : 210;
+    gain.gain.value = 0.08;
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + (ok ? 0.14 : 0.28));
+  } catch {
+    // ignore audio block
+  }
+}
+
+function TouchPinKeypad({
+  value,
+  onChange,
+  maxLength = 6
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  maxLength?: number;
+}) {
+  const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', 'C', '0', '⌫'];
+  return (
+    <View style={{ maxWidth: 260, gap: 6 }}>
+      <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 8, paddingVertical: 6 }}>
+        {Array.from({ length: 6 }).map((_, i) => (
+          <View
+            key={i}
+            style={{
+              width: 14,
+              height: 14,
+              borderRadius: 7,
+              borderWidth: 1.5,
+              borderColor: i < value.length ? '#0F2747' : '#CBD5E1',
+              backgroundColor: i < value.length ? '#0F2747' : '#FFFFFF'
+            }}
+          />
+        ))}
+      </View>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+        {keys.map((k) => (
+          <Pressable
+            key={k}
+            onPress={() => {
+              if (k === 'C') onChange('');
+              else if (k === '⌫') onChange(value.slice(0, -1));
+              else if (value.length < maxLength) onChange(value + k);
+            }}
+            style={styles.keypadBtn}
+          >
+            <Text style={styles.keypadBtnTxt}>{k}</Text>
+          </Pressable>
+        ))}
+      </View>
+    </View>
+  );
+}
+
 export default function WalletMessScreen() {
-  const { user, activeInstitution, hasPermission, lastWsEvent } = useAuth();
+  const { user, activeInstitution, accessToken, hasPermission, lastWsEvent } = useAuth();
   const { theme } = useTheme();
   const scrollRef = useRef<ScrollView>(null);
   const transactYRef = useRef<number>(0);
@@ -34,6 +101,7 @@ export default function WalletMessScreen() {
 
   const [wallets, setWallets] = useState<any[]>([]);
   const [txns, setTxns] = useState<any[]>([]);
+  const [settlements, setSettlements] = useState<any[]>([]);
   const [search, setSearch] = useState('');
   const [qrInput, setQrInput] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -43,14 +111,23 @@ export default function WalletMessScreen() {
   const [toast, setToast] = useState<string | null>(null);
   const [receipt, setReceipt] = useState<{ status: 'SUCCESS' | 'REFUNDED' | 'FAILED'; title: string; detail: string } | null>(null);
 
+  // Camera QR Scanner state (mobile rear cam default + flip)
+  const [camOpen, setCamOpen] = useState(false);
+  const [camFacing, setCamFacing] = useState<'environment' | 'user'>('environment');
+  const [camErr, setCamErr] = useState<string | null>(null);
+  const videoRef = useRef<any>(null);
+  const canvasRef = useRef<any>(null);
+
   // Vendor POS form (zero hardcoded prices!)
   const [shopKey, setShopKey] = useState<(typeof SHOPS)[number]['key']>('CANTEEN_CHARGE');
   const [customShopName, setCustomShopName] = useState('');
   const [mealSlot, setMealSlot] = useState<(typeof MEAL_SLOTS)[number]>('LUNCH');
   const [amount, setAmount] = useState<number | null>(null);
   const [studentPin, setStudentPin] = useState('');
+  const [showPinPad, setShowPinPad] = useState(true);
   const [note, setNote] = useState('');
   const [newLimitInr, setNewLimitInr] = useState<number | null>(500);
+  const [fundCheck, setFundCheck] = useState<{ sufficient: boolean; reason: string } | null>(null);
 
   // Flexible Mess Meal Plan configuration
   const [showMealPlanPanel, setShowMealPlanPanel] = useState(false);
@@ -70,13 +147,15 @@ export default function WalletMessScreen() {
     setLoading(true);
     try {
       const qs = new URLSearchParams({ institutionId: activeInstitution.id });
-      const [wRes, tRes, mpRes] = await Promise.all([
+      const [wRes, tRes, mpRes, stRes] = await Promise.all([
         apiRequest<any>(`/api/v1/wallets?${qs.toString()}`),
         apiRequest<any>(`/api/v1/wallets/transactions?institutionId=${encodeURIComponent(activeInstitution.id)}&limit=50`),
-        apiRequest<any>(`/api/v1/mess-meal-plans?institutionId=${encodeURIComponent(activeInstitution.id)}`).catch(() => null)
+        apiRequest<any>(`/api/v1/mess-meal-plans?institutionId=${encodeURIComponent(activeInstitution.id)}`).catch(() => null),
+        apiRequest<any>(`/api/v1/wallets/settlements?institutionId=${encodeURIComponent(activeInstitution.id)}`).catch(() => ({ items: [] }))
       ]);
       setWallets(wRes.items ?? []);
       setTxns(tRes.items ?? []);
+      setSettlements(stRes?.items ?? []);
       if (mpRes?.plan) {
         setMealPlan({
           name: mpRes.plan.name || 'Standard Meal Plan',
@@ -100,7 +179,6 @@ export default function WalletMessScreen() {
     void loadAll();
   }, [loadAll]);
 
-  // Real-time WebSocket updates for wallet.tx.created / wallet.balance.updated / wallet.status.changed
   useEffect(() => {
     if (!lastWsEvent) return;
     if (
@@ -112,7 +190,6 @@ export default function WalletMessScreen() {
     }
   }, [lastWsEvent?.timestamp]);
 
-  // Properly filter wallet list live: match name prefix / word-start FIRST (never match single "s" inside "SRN...")
   const filteredWallets = useMemo(() => {
     const q = search.trim().toLowerCase();
     if (!q) return wallets;
@@ -155,17 +232,40 @@ export default function WalletMessScreen() {
           id: w.person_id,
           title: w.full_name,
           subtitle: `${w.unique_id} · ${formatStatusLabel(w.person_type)}${w.class_name ? ` · ${w.class_name}` : ''}`,
-          badge: w.has_pin ? `🔒 ₹${(Number(w.balance_paise) / 100).toFixed(0)}` : `No PIN · ₹${(Number(w.balance_paise) / 100).toFixed(0)}`,
+          badge: isVendor
+            ? w.has_pin ? '🔒 PIN Ready' : 'No PIN'
+            : w.has_pin ? `🔒 ₹${(Number(w.balance_paise) / 100).toFixed(0)}` : `No PIN · ₹${(Number(w.balance_paise) / 100).toFixed(0)}`,
           raw: w
         }));
     },
-    [wallets]
+    [wallets, isVendor]
   );
 
   const selected = useMemo(
     () => wallets.find((w) => w.person_id === selectedId) ?? null,
     [wallets, selectedId]
   );
+
+  // Live sufficiency check for Vendors (without exposing raw balance)
+  useEffect(() => {
+    if (!isVendor || !selected || !activeInstitution || !amount || amount <= 0) {
+      setFundCheck(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      apiRequest<{ sufficient: boolean; reason: string }>('/api/v1/wallets/check-balance', {
+        method: 'POST',
+        body: JSON.stringify({
+          institution_id: activeInstitution.id,
+          person_id: selected.person_id,
+          amount_inr: amount
+        })
+      })
+        .then(setFundCheck)
+        .catch(() => setFundCheck(null));
+    }, 220);
+    return () => clearTimeout(timer);
+  }, [isVendor, selected?.person_id, activeInstitution?.id, amount]);
 
   const scrollToTransact = () => {
     setTimeout(() => {
@@ -174,38 +274,133 @@ export default function WalletMessScreen() {
   };
 
   const selectPerson = (w: any) => {
+    if (selectedId === w.person_id) {
+      setSelectedId(null);
+      setReceipt(null);
+      setStudentPin('');
+      return;
+    }
     setSelectedId(w.person_id);
     setNewLimitInr(Math.round(Number(w.daily_limit_paise ?? 50000) / 100));
     setStudentPin('');
     setErr(null);
     setReceipt(null);
+    setFundCheck(null);
     scrollToTransact();
   };
 
-  const resolveQr = async () => {
-    if (!activeInstitution || !qrInput.trim()) return;
-    setBusy(true);
+  const closeSelected = () => {
+    setSelectedId(null);
+    setReceipt(null);
+    setStudentPin('');
+    setFundCheck(null);
     setErr(null);
-    try {
-      const found = await apiRequest<any>('/api/v1/wallets/resolve-qr', {
-        method: 'POST',
-        body: JSON.stringify({ institution_id: activeInstitution.id, qr_text: qrInput.trim() })
-      });
-      setQrInput('');
-      setWallets((cur) => (cur.some((w) => w.person_id === found.person_id) ? cur : [found, ...cur]));
-      selectPerson(found);
-      setToast(`Wallet opened: ${found.full_name}`);
-    } catch (e: any) {
-      setErr(e.message);
-    } finally {
-      setBusy(false);
-    }
   };
+
+  const resolveQrText = useCallback(
+    async (rawText: string) => {
+      if (!activeInstitution || !rawText.trim()) return;
+      setBusy(true);
+      setErr(null);
+      try {
+        const found = await apiRequest<any>('/api/v1/wallets/resolve-qr', {
+          method: 'POST',
+          body: JSON.stringify({ institution_id: activeInstitution.id, qr_text: rawText.trim() })
+        });
+        setQrInput('');
+        setWallets((cur) => {
+          const idx = cur.findIndex((w) => w.person_id === found.person_id);
+          if (idx >= 0) {
+            const copy = [...cur];
+            copy[idx] = { ...copy[idx], ...found };
+            return copy;
+          }
+          return [found, ...cur];
+        });
+        setSelectedId(found.person_id);
+        setStudentPin('');
+        setReceipt(null);
+        scrollToTransact();
+        setToast(`Verified Student ID: ${found.full_name}`);
+      } catch (e: any) {
+        setErr(e.message);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [activeInstitution?.id]
+  );
+
+  // Camera stream lifecycle for mobile/desktop QR scanning
+  useEffect(() => {
+    if (!camOpen || Platform.OS !== 'web') return;
+    let stream: MediaStream | null = null;
+    let rafId = 0;
+    let stopped = false;
+
+    const start = async () => {
+      setCamErr(null);
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+        setCamErr('Camera API unavailable here. Ensure HTTPS on phone or enter SRN manually.');
+        return;
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: camFacing } },
+          audio: false
+        });
+        if (stopped) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        const videoEl = videoRef.current;
+        if (videoEl) {
+          videoEl.srcObject = stream;
+          await videoEl.play().catch(() => {});
+        }
+        const tick = () => {
+          if (stopped) return;
+          const v = videoRef.current;
+          const c = canvasRef.current;
+          if (v && c && v.readyState >= 2 && v.videoWidth > 0) {
+            c.width = v.videoWidth;
+            c.height = v.videoHeight;
+            const ctx = c.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(v, 0, 0, c.width, c.height);
+              const imgData = ctx.getImageData(0, 0, c.width, c.height);
+              const code = jsQR(imgData.data, imgData.width, imgData.height);
+              if (code?.data) {
+                setCamOpen(false);
+                void resolveQrText(code.data);
+                return;
+              }
+            }
+          }
+          rafId = requestAnimationFrame(tick);
+        };
+        rafId = requestAnimationFrame(tick);
+      } catch (e: any) {
+        setCamErr(e?.message || 'Camera permission denied or HTTPS required on mobile browsers.');
+      }
+    };
+
+    void start();
+    return () => {
+      stopped = true;
+      if (rafId) cancelAnimationFrame(rafId);
+      if (stream) stream.getTracks().forEach((t) => t.stop());
+    };
+  }, [camOpen, camFacing, resolveQrText]);
 
   const submitTxn = async (isRefund: boolean) => {
     if (!activeInstitution || !selected) return;
     if (!amount || amount <= 0) {
       setErr('Enter a valid amount greater than ₹0.');
+      return;
+    }
+    if (!isRefund && (selected.is_locked || selected.wallet_status === 'frozen')) {
+      setErr(selected.is_locked ? 'Wallet is locked after 3 wrong PIN attempts.' : 'Wallet is frozen.');
       return;
     }
     if (!isRefund && !selected.has_pin) {
@@ -234,6 +429,7 @@ export default function WalletMessScreen() {
     setErr(null);
     setReceipt(null);
     try {
+      const idemKey = `pos_${user?.id || 'u'}_${selected.person_id}_${Date.now()}`;
       const res = await apiRequest<any>('/api/v1/wallets/transact', {
         method: 'POST',
         body: JSON.stringify({
@@ -243,29 +439,33 @@ export default function WalletMessScreen() {
           amount_inr: amount,
           meal_slot: txnType === 'MESS_CHARGE' ? mealSlot : null,
           shop_label: shopLabel,
+          idempotency_key: idemKey,
           pin: isRefund ? undefined : studentPin.trim(),
           reference_note: note.trim() || undefined
         })
       });
-      const bal = formatInr(res.balance_paise);
+      playPosBeep(true);
+      const balTxt = !isVendor ? ` · New Balance: ${formatInr(res.balance_paise)}` : '';
       setReceipt({
         status: isRefund ? 'REFUNDED' : 'SUCCESS',
         title: isRefund
           ? `REFUNDED ₹${amount.toFixed(2)} to ${selected.full_name}`
           : `PAYMENT SUCCESS — ₹${amount.toFixed(2)} deducted`,
-        detail: `${shopLabel} · New Balance: ${bal} · Parent notified automatically via 🔔 Bell.`
+        detail: `${shopLabel}${balTxt} · Parent notified automatically via 🔔 Bell & Email.`
       });
       setStudentPin('');
       setAmount(null);
       setNote('');
       await loadAll();
     } catch (e: any) {
+      playPosBeep(false);
       const msg = e instanceof ApiError ? e.message : 'Transaction failed';
       setReceipt({
         status: 'FAILED',
         title: `PAYMENT FAILED — ${e?.code || 'ERROR'}`,
-        detail: `${msg} · Status logged and Parent notified.`
+        detail: `${msg} · Status logged and Parent alerted.`
       });
+      setStudentPin('');
       setErr(msg);
       await loadAll();
     } finally {
@@ -331,11 +531,42 @@ export default function WalletMessScreen() {
     }
   };
 
+  const downloadSettlementCsv = async () => {
+    if (!activeInstitution) return;
+    try {
+      const res = await fetch(
+        `${API_BASE_URL}/api/v1/wallets/settlements?institutionId=${encodeURIComponent(activeInstitution.id)}&format=csv`,
+        { headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined }
+      );
+      if (!res.ok) throw new Error('Could not export settlement report.');
+      const blob = await res.blob();
+      if (Platform.OS === 'web' && typeof document !== 'undefined') {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `wallet-settlements-${new Date().toISOString().slice(0, 7)}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      }
+      setToast('Exported Vendor Settlement CSV report!');
+    } catch (e: any) {
+      setErr(e.message);
+    }
+  };
+
+  const resolvedPhotoUrl = (photo?: string | null) => {
+    if (!photo) return null;
+    if (photo.startsWith('http') || photo.startsWith('data:')) return photo;
+    return `${API_BASE_URL}${photo.startsWith('/') ? '' : '/'}${photo}`;
+  };
+
   return (
     <AppShell
       scrollRef={scrollRef}
       title="m-Wallet, Mess, Canteen & Shops"
-      subtitle="Scan Student ID QR → Student enters secret PIN → Enter amount → Instant receipt & Parent notification"
+      subtitle="Scan Student ID QR → Visual Photo Check → Student enters secret PIN → Atomic Deduction & Receipt"
       headerRight={
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
           {hasPermission('scanner.mess') || canSetLimit ? (
@@ -353,7 +584,7 @@ export default function WalletMessScreen() {
       {isAdminOversight ? (
         <Banner
           tone="info"
-          message="Admin Oversight Mode: You can view all wallet balances, transactions, daily canteen limits, and request Parent PIN Resets. To prevent misuse, Admins cannot deduct, refund, send money, or view/set student PINs."
+          message="Admin Oversight Mode: You can view wallet balances, vendor settlements, daily canteen limits, and trigger Parent PIN Resets. Admins cannot deduct, refund, or view/set secret PINs."
         />
       ) : null}
 
@@ -374,20 +605,21 @@ export default function WalletMessScreen() {
 
         {/* Step 1: Scan Student QR or Instant Search */}
         <Card style={{ overflow: 'visible' as any, zIndex: 40 }}>
-          <Text style={styles.secTitle}>1. Identify Student Wallet (Scan QR or Search)</Text>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end', marginBottom: 12 }}>
-            <View style={{ flex: 1, minWidth: 220 }}>
+          <Text style={styles.secTitle}>1. Identify Student Wallet (Camera QR Scan or Search)</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'flex-end', marginBottom: 12 }}>
+            <View style={{ flex: 1, minWidth: 210 }}>
               <Text style={styles.inputLbl}>Scan Student ID QR / Enter SRN</Text>
               <TextInput
                 value={qrInput}
                 onChangeText={setQrInput}
-                placeholder="Scan QR with handheld/phone scanner or enter SRN..."
+                placeholder="Scan QR with camera/handheld or enter SRN..."
                 placeholderTextColor="#94A3B8"
-                onSubmitEditing={resolveQr}
+                onSubmitEditing={() => void resolveQrText(qrInput)}
                 style={styles.qrInput}
               />
             </View>
-            <Button label="Open Wallet from QR" variant="primary" loading={busy} onPress={resolveQr} />
+            <Button label="📷 Scan QR Camera" variant="accent" onPress={() => setCamOpen(true)} />
+            <Button label="Open Wallet" variant="primary" loading={busy} onPress={() => void resolveQrText(qrInput)} />
           </View>
 
           <TypeaheadSearch
@@ -424,8 +656,11 @@ export default function WalletMessScreen() {
                       </Text>
                     </View>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
-                      <Badge label={w.has_pin ? '🔒 PIN Ready' : 'No PIN (Parent must set)'} color={w.has_pin ? '#0F2747' : '#D97706'} />
-                      <Badge label={`₹${formatNumber(bal.toFixed(2))}`} color={bal <= 0 ? '#DC2626' : '#166534'} />
+                      {w.is_locked ? <Badge label="🔒 LOCKED" color="#DC2626" /> : null}
+                      <Badge label={w.has_pin ? '🔒 PIN Ready' : 'No PIN'} color={w.has_pin ? '#0F2747' : '#D97706'} />
+                      {!isVendor ? (
+                        <Badge label={`₹${formatNumber(bal.toFixed(2))}`} color={bal <= 0 ? '#DC2626' : '#166534'} />
+                      ) : null}
                     </View>
                   </Pressable>
                 );
@@ -434,7 +669,7 @@ export default function WalletMessScreen() {
           </View>
         </Card>
 
-        {/* Step 2: Live POS Payment / Refund / Admin Oversight */}
+        {/* Step 2: Live POS Payment / Refund / Admin Oversight (with ✕ Close button!) */}
         {selected ? (
           <View
             onLayout={(e) => {
@@ -442,15 +677,54 @@ export default function WalletMessScreen() {
             }}
           >
             <Card style={{ borderColor: '#0D9488', borderWidth: 2 }}>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-                <View style={{ flex: 1, minWidth: 200 }}>
-                  <Text style={styles.secTitle}>2. {selected.full_name} ({selected.unique_id})</Text>
-                  <Text style={{ fontSize: 13, color: '#334155' }}>
-                    Available Balance: <Text style={{ fontWeight: '900', color: '#166534' }}>{formatInr(selected.balance_paise)}</Text>
-                    {' · '}Daily Canteen Cap: <Text style={{ fontWeight: '800' }}>{Number(selected.daily_limit_paise) > 0 ? formatInr(selected.daily_limit_paise, 0) : 'Unlimited'}</Text>
-                  </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, marginBottom: 12 }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flex: 1, minWidth: 220 }}>
+                  {resolvedPhotoUrl(selected.photo_url) ? (
+                    <Image
+                      source={{ uri: resolvedPhotoUrl(selected.photo_url)! }}
+                      style={{ width: 56, height: 56, borderRadius: 28, borderWidth: 2, borderColor: '#0D9488', backgroundColor: '#F1F5F9' }}
+                    />
+                  ) : (
+                    <View style={{ width: 56, height: 56, borderRadius: 28, backgroundColor: '#0F2747', alignItems: 'center', justifyContent: 'center' }}>
+                      <Text style={{ color: '#FFFFFF', fontWeight: '900', fontSize: 18 }}>
+                        {String(selected.full_name || 'S').slice(0, 2).toUpperCase()}
+                      </Text>
+                    </View>
+                  )}
+                  <View style={{ flex: 1, minWidth: 160 }}>
+                    <Text style={[styles.secTitle, { marginBottom: 2 }]}>
+                      2. {selected.full_name} ({selected.unique_id})
+                    </Text>
+                    <Text style={{ fontSize: 12.5, color: '#475569' }}>
+                      Class: {selected.class_name || '—'}{selected.section ? `-${selected.section}` : ''}{selected.roll_no ? ` · Roll: ${selected.roll_no}` : ''}
+                    </Text>
+                    {!isVendor ? (
+                      <Text style={{ fontSize: 13, color: '#334155', marginTop: 2 }}>
+                        Available Balance: <Text style={{ fontWeight: '900', color: '#166534' }}>{formatInr(selected.balance_paise)}</Text>
+                        {' · '}Daily Canteen Cap: <Text style={{ fontWeight: '800' }}>{Number(selected.daily_limit_paise) > 0 ? formatInr(selected.daily_limit_paise, 0) : 'Unlimited'}</Text>
+                      </Text>
+                    ) : (
+                      <Text style={{ fontSize: 12.5, fontWeight: '700', color: fundCheck ? (fundCheck.sufficient ? '#166534' : '#B91C1C') : '#0F766E', marginTop: 2 }}>
+                        {fundCheck
+                          ? fundCheck.sufficient ? '✓ Sufficient Balance Available for Bill' : `⚠ ${fundCheck.reason}`
+                          : selected.has_funds === false
+                            ? '⚠ Low Balance / Frozen'
+                            : '✓ Wallet Active (Exact balance hidden for student privacy)'}
+                      </Text>
+                    )}
+                  </View>
                 </View>
-                <Badge label={selected.has_pin ? '🔒 PIN Set by Parent' : '⚠ PIN Not Set'} color={selected.has_pin ? '#0F2747' : '#DC2626'} />
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                  {selected.is_locked ? (
+                    <Badge label="LOCKED (3 WRONG PINs)" color="#DC2626" />
+                  ) : selected.wallet_status === 'frozen' || selected.is_active === false ? (
+                    <Badge label="FROZEN" color="#D97706" />
+                  ) : (
+                    <Badge label="ACTIVE" color="#16A34A" />
+                  )}
+                  <Badge label={selected.has_pin ? '🔒 PIN Ready' : '⚠ PIN Not Set'} color={selected.has_pin ? '#0F2747' : '#DC2626'} />
+                  <Button label="✕ Close" variant="outline" onPress={closeSelected} />
+                </View>
               </View>
 
               {receipt ? (
@@ -474,7 +748,7 @@ export default function WalletMessScreen() {
               {isVendor ? (
                 <View style={{ gap: 10 }}>
                   <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#0F172A' }}>
-                    Select Shop / Counter (No hardcoded item prices — enter bill amount below)
+                    Select Shop / Counter (Live Server Check Required — Offline Deductions Blocked)
                   </Text>
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                     {SHOPS.map((s) => (
@@ -508,11 +782,24 @@ export default function WalletMessScreen() {
                     </View>
                   ) : null}
 
-                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
-                    <View style={{ flex: 1, minWidth: 140 }}>
-                      <NumberField label="Bill Amount (₹) *" value={amount} onChange={setAmount} />
-                    </View>
+                  {/* Quick amount pills for fast touch counter entry */}
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' }}>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#475569' }}>Quick Bill:</Text>
+                    {[20, 30, 50, 100, 150, 200].map((val) => (
+                      <Pressable
+                        key={val}
+                        onPress={() => setAmount(val)}
+                        style={[styles.chip, amount === val && { backgroundColor: '#F0FDFA', borderColor: '#0D9488' }]}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '800', color: amount === val ? '#0F766E' : '#334155' }}>₹{val}</Text>
+                      </Pressable>
+                    ))}
+                  </View>
+
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
                     <View style={{ flex: 1, minWidth: 160 }}>
+                      <NumberField label="Bill Amount (₹) *" value={amount} onChange={setAmount} />
+                      <FormField label="Item / Bill Note (optional)" value={note} onChangeText={setNote} placeholder="e.g. Notebook, Veg Thali" />
                       <FormField
                         label="Student Secret PIN (4–6 digits) *"
                         autoComplete="new-password"
@@ -522,10 +809,20 @@ export default function WalletMessScreen() {
                         onChangeText={(v) => setStudentPin(v.replace(/\D/g, '').slice(0, 6))}
                         placeholder="Student enters PIN"
                       />
+                      <Button
+                        label={showPinPad ? 'Hide Touch PIN Keypad' : 'Show Touch PIN Keypad'}
+                        variant="outline"
+                        onPress={() => setShowPinPad((v) => !v)}
+                      />
                     </View>
-                    <View style={{ flex: 1.5, minWidth: 170 }}>
-                      <FormField label="Item / Bill Note (optional)" value={note} onChangeText={setNote} placeholder="e.g. Notebook, Veg Thali" />
-                    </View>
+                    {showPinPad ? (
+                      <View style={{ padding: 12, borderRadius: 10, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#F8FAFC', alignItems: 'center' }}>
+                        <Text style={{ fontSize: 12, fontWeight: '800', color: '#0F2747', marginBottom: 4 }}>
+                          Hand Device to Student · Tap Secret PIN
+                        </Text>
+                        <TouchPinKeypad value={studentPin} onChange={setStudentPin} />
+                      </View>
+                    ) : null}
                   </View>
 
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
@@ -561,6 +858,29 @@ export default function WalletMessScreen() {
           </View>
         ) : null}
 
+        {/* Month-End Vendor Settlements Card */}
+        <Card>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+            <Text style={[styles.secTitle, { marginBottom: 0 }]}>Month-to-Date Vendor Settlements ({settlements.length})</Text>
+            <Button label="Export Settlements CSV" variant="outline" onPress={downloadSettlementCsv} />
+          </View>
+          {settlements.length === 0 ? (
+            <Text style={{ color: '#64748B', fontSize: 13 }}>No counter settlements recorded this month yet.</Text>
+          ) : (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              {settlements.map((s, idx) => (
+                <View key={idx} style={{ minWidth: 180, flex: 1, padding: 10, borderRadius: 9, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#F8FAFC' }}>
+                  <Text style={{ fontWeight: '800', color: '#0F2747' }}>{s.vendor_shop}</Text>
+                  <Text style={{ fontSize: 11.5, color: '#64748B' }}>{formatStatusLabel(s.txn_type)} · {s.tx_count} txn(s)</Text>
+                  <Text style={{ fontSize: 16, fontWeight: '900', color: s.txn_type === 'REFUND' ? '#2563EB' : '#166534', marginTop: 2 }}>
+                    {formatInr(s.total_paise)}
+                  </Text>
+                </View>
+              ))}
+            </View>
+          )}
+        </Card>
+
         {/* Transaction Ledger */}
         <Card>
           <Text style={styles.secTitle}>Recent Wallet Ledger ({txns.length})</Text>
@@ -581,7 +901,7 @@ export default function WalletMessScreen() {
                       <Badge label={status} color={badgeColor} />
                     </View>
                     <Text style={{ fontSize: 11.5, color: '#64748B' }}>
-                      {formatDate(t.txn_date || t.created_at)} · Bal: {formatInr(t.balance_after_paise)}
+                      {formatDate(t.txn_date || t.created_at)}{!isVendor ? ` · Bal: ${formatInr(t.balance_after_paise)}` : ''}
                       {t.reference_note ? ` · ${t.reference_note}` : ''}
                     </Text>
                   </View>
@@ -594,6 +914,45 @@ export default function WalletMessScreen() {
           )}
         </Card>
       </View>
+
+      {/* Mobile-First Rear Camera QR Scanner Modal */}
+      <Modal visible={camOpen} transparent animationType="slide" onRequestClose={() => setCamOpen(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.camModalCard}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <Text style={{ fontSize: 16, fontWeight: '900', color: '#0F2747' }}>📷 Scan Student ID QR</Text>
+              <View style={{ flexDirection: 'row', gap: 6 }}>
+                <Button label={camFacing === 'environment' ? 'Flip Front' : 'Flip Back'} variant="outline" onPress={() => setCamFacing((f) => (f === 'environment' ? 'user' : 'environment'))} />
+                <Button label="✕ Close" variant="outline" onPress={() => setCamOpen(false)} />
+              </View>
+            </View>
+            {camErr ? <Banner message={camErr} tone="error" /> : null}
+            {Platform.OS === 'web' ? (
+              <View style={{ width: '100%', aspectRatio: 4 / 3, backgroundColor: '#0F172A', borderRadius: 12, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}>
+                <video
+                  ref={videoRef}
+                  playsInline
+                  autoPlay
+                  muted
+                  style={{
+                    width: '100%',
+                    height: '100%',
+                    objectFit: 'cover',
+                    transform: camFacing === 'user' ? 'scaleX(-1)' : 'none'
+                  }}
+                />
+                <canvas ref={canvasRef} style={{ display: 'none' }} />
+              </View>
+            ) : (
+              <Text style={{ padding: 16, color: '#475569' }}>Camera scanner runs on mobile/desktop webview; enter SRN manually if unavailable.</Text>
+            )}
+            <Text style={{ fontSize: 12, color: '#64748B', marginTop: 8 }}>
+              Point rear camera at Student ID QR card. Wallet opens automatically on detection.
+            </Text>
+          </View>
+        </View>
+      </Modal>
+
       <Toast message={toast} onDismiss={() => setToast(null)} />
     </AppShell>
   );
@@ -605,5 +964,18 @@ const styles = StyleSheet.create({
   qrInput: { borderWidth: 1.5, borderColor: '#CBD5E1', borderRadius: 9, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, backgroundColor: '#FFFFFF', color: '#0F172A' },
   chip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 999, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFFFFF' },
   walletRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: 11, borderRadius: 9, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#FFFFFF' },
-  txnRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingVertical: 10, borderTopWidth: 1, borderColor: '#E2E8F0' }
+  txnRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingVertical: 10, borderTopWidth: 1, borderColor: '#E2E8F0' },
+  keypadBtn: {
+    width: 78,
+    height: 46,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
+  keypadBtnTxt: { fontSize: 18, fontWeight: '800', color: '#0F2747' },
+  modalBackdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.72)', justifyContent: 'center', alignItems: 'center', padding: 16 },
+  camModalCard: { width: '100%', maxWidth: 480, backgroundColor: '#FFFFFF', borderRadius: 16, padding: 16 }
 });
