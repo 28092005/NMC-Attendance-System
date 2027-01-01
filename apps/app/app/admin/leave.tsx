@@ -8,7 +8,18 @@ import { useAuth } from '@/state/AuthContext';
 import { useTheme } from '@/theme/ThemeContext';
 import { formatDate, formatStatusLabel } from '@/utils/format';
 
-const LEAVE_TYPES = ['FULL_DAY', 'HALF_DAY', 'SICK', 'CASUAL', 'EMERGENCY', 'OTHER'] as const;
+const LEAVE_DURATIONS = [
+  { key: 'FULL_DAY', label: 'Full Day' },
+  { key: 'HALF_DAY', label: 'Half Day' }
+] as const;
+
+const LEAVE_REASON_CATEGORIES = [
+  { key: 'SICK', label: 'Sick / Not Well' },
+  { key: 'CASUAL', label: 'Casual / Personal' },
+  { key: 'EMERGENCY', label: 'Emergency' },
+  { key: 'OFFICIAL', label: 'Official Duty' },
+  { key: 'OTHER', label: 'Others' }
+] as const;
 
 export default function StaffLeaveScreen() {
   const { user, activeInstitution, hasPermission, lastWsEvent } = useAuth();
@@ -16,10 +27,8 @@ export default function StaffLeaveScreen() {
   const canApplyLeave = hasPermission('leave.request');
   const [routedApproveLeaves, setRoutedApproveLeaves] = useState(false);
   const canApproveLeave =
-    Boolean(user?.isSuperAdmin || user?.isTenantAdmin) ||
-    routedApproveLeaves ||
-    hasPermission('leave.approve') ||
-    hasPermission('leave.substitute_assign');
+    Boolean(user?.isSuperAdmin || user?.isTenantAdmin || user?.isUnitAdmin) ||
+    routedApproveLeaves;
 
   const [leaves, setLeaves] = useState<any[]>([]);
   const [staff, setStaff] = useState<any[]>([]);
@@ -34,7 +43,8 @@ export default function StaffLeaveScreen() {
   // Apply form (explicit Name field prefilled from logged-in profile!)
   const [applicantName, setApplicantName] = useState(user?.fullName ?? '');
   const [classSection, setClassSection] = useState(user?.assignedClasses?.[0] ?? '');
-  const [leaveType, setLeaveType] = useState<(typeof LEAVE_TYPES)[number]>('FULL_DAY');
+  const [leaveDuration, setLeaveDuration] = useState<(typeof LEAVE_DURATIONS)[number]['key']>('FULL_DAY');
+  const [leaveType, setLeaveType] = useState<(typeof LEAVE_REASON_CATEGORIES)[number]['key']>('SICK');
   const [otherLeaveType, setOtherLeaveType] = useState('');
   const [startDate, setStartDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [endDate, setEndDate] = useState(() => new Date().toISOString().slice(0, 10));
@@ -121,6 +131,7 @@ export default function StaffLeaveScreen() {
           institution_id: activeInstitution.id,
           applicant_name: applicantName.trim(),
           class_section: classSection.trim() || null,
+          leave_duration: leaveDuration,
           leave_type: leaveType,
           other_reason: leaveType === 'OTHER' ? otherLeaveType.trim() : null,
           start_date: startDate,
@@ -215,40 +226,64 @@ export default function StaffLeaveScreen() {
             />
             {classes.length > 0 ? (
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
-                {classes.slice(0, 12).map((c) => (
-                  <Pressable
-                    key={c.class_section}
-                    onPress={() => setClassSection(c.class_section)}
-                    style={[styles.chip, classSection === c.class_section && { backgroundColor: theme.accent, borderColor: theme.accent }]}
-                  >
-                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: classSection === c.class_section ? '#FFFFFF' : '#334155' }}>
-                      {c.class_section}
-                    </Text>
-                  </Pressable>
-                ))}
+                {(canApproveLeave || user?.teacherScope !== 'CLASS_TEACHER'
+                  ? classes
+                  : classes.filter(
+                      (c) =>
+                        (user?.assignedClasses ?? []).includes(c.class_section) ||
+                        (user?.activeSubClasses ?? []).includes(c.class_section)
+                    )
+                )
+                  .slice(0, 12)
+                  .map((c) => (
+                    <Pressable
+                      key={c.class_section}
+                      onPress={() => setClassSection(c.class_section)}
+                      style={[styles.chip, classSection === c.class_section && { backgroundColor: theme.accent, borderColor: theme.accent }]}
+                    >
+                      <Text style={{ fontSize: 11.5, fontWeight: '700', color: classSection === c.class_section ? '#FFFFFF' : '#334155' }}>
+                        {c.class_section}
+                      </Text>
+                    </Pressable>
+                  ))}
               </View>
             ) : null}
           </View>
+          <Text style={{ fontSize: 12, fontWeight: '700', color: '#475569', marginBottom: 4 }}>Leave Duration</Text>
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
-            {LEAVE_TYPES.map((t) => (
+            {LEAVE_DURATIONS.map((d) => (
               <Pressable
-                key={t}
-                onPress={() => setLeaveType(t)}
-                style={[styles.chip, leaveType === t && { backgroundColor: theme.primary, borderColor: theme.primary }]}
+                key={d.key}
+                onPress={() => setLeaveDuration(d.key)}
+                style={[styles.chip, leaveDuration === d.key && { backgroundColor: theme.primary, borderColor: theme.primary }]}
               >
-                <Text style={{ fontSize: 12, fontWeight: '700', color: leaveType === t ? '#FFFFFF' : '#334155' }}>
-                  {t === 'OTHER' ? 'Others' : formatStatusLabel(t)}
+                <Text style={{ fontSize: 12, fontWeight: '700', color: leaveDuration === d.key ? '#FFFFFF' : '#334155' }}>
+                  {d.label}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          <Text style={{ fontSize: 12, fontWeight: '700', color: '#475569', marginBottom: 4 }}>Reason Category</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+            {LEAVE_REASON_CATEGORIES.map((r) => (
+              <Pressable
+                key={r.key}
+                onPress={() => setLeaveType(r.key)}
+                style={[styles.chip, leaveType === r.key && { backgroundColor: theme.primary, borderColor: theme.primary }]}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '700', color: leaveType === r.key ? '#FFFFFF' : '#334155' }}>
+                  {r.label}
                 </Text>
               </Pressable>
             ))}
           </View>
           {leaveType === 'OTHER' ? (
             <FormField
-              label="Specify Other Leave Type"
+              label="Specify Other Reason Category"
               required
               value={otherLeaveType}
               onChangeText={setOtherLeaveType}
-              placeholder="e.g. Bereavement, Study Leave, Duty Leave"
+              placeholder="e.g. Bereavement, Study Leave, Family Function"
             />
           ) : null}
           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
@@ -314,7 +349,8 @@ export default function StaffLeaveScreen() {
                 <View style={{ flex: 1, minWidth: 200 }}>
                   <Text style={{ fontWeight: '800', color: '#0F172A' }}>
                     {l.applicant_name}
-                    {l.class_section ? ` (${l.class_section})` : ''} · {l.leave_type === 'OTHER' && l.other_reason ? `Other (${l.other_reason})` : formatStatusLabel(l.leave_type)}
+                    {l.class_section ? ` (${l.class_section})` : ''} · {l.custom_fields?.leave_duration ? `${formatStatusLabel(l.custom_fields.leave_duration)} · ` : ''}
+                    {l.leave_type === 'OTHER' && l.other_reason ? `Other (${l.other_reason})` : formatStatusLabel(l.leave_type)}
                   </Text>
                   <Text style={{ fontSize: 12.5, color: '#475569' }}>
                     {formatDate(l.start_date)} to {formatDate(l.end_date)} — {l.reason}
@@ -332,7 +368,7 @@ export default function StaffLeaveScreen() {
                   {l.custom_fields && typeof l.custom_fields === 'object' && Object.keys(l.custom_fields).length > 0 ? (
                     <Text style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>
                       {Object.entries(l.custom_fields)
-                        .filter(([, v]) => String(v ?? '').trim() !== '')
+                        .filter(([k, v]) => k !== 'leave_duration' && String(v ?? '').trim() !== '')
                         .map(([k, v]) => `${formatStatusLabel(k)}: ${v}`)
                         .join(' · ')}
                     </Text>

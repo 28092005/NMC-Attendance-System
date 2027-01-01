@@ -8,7 +8,19 @@ import { useAuth } from '@/state/AuthContext';
 import { useTheme } from '@/theme/ThemeContext';
 import { formatStatusLabel } from '@/utils/format';
 
-const PASS_TYPES = ['EARLY_EXIT', 'HALF_DAY', 'MEDICAL', 'EMERGENCY', 'OFFICIAL', 'OTHER'] as const;
+const EXIT_TIMINGS = [
+  { key: 'EARLY_EXIT', label: 'Early Exit' },
+  { key: 'HALF_DAY', label: 'Half Day' }
+] as const;
+
+const PASS_REASON_CATEGORIES = [
+  { key: 'SICK', label: 'Not Well / Sick', apiType: 'MEDICAL' as const },
+  { key: 'MEDICAL', label: 'Medical Checkup', apiType: 'MEDICAL' as const },
+  { key: 'EMERGENCY', label: 'Emergency', apiType: 'EMERGENCY' as const },
+  { key: 'OFFICIAL', label: 'Official / Event', apiType: 'OFFICIAL' as const },
+  { key: 'OTHER', label: 'Others', apiType: 'OTHER' as const }
+] as const;
+
 const FILTER_STATUSES = [
   { key: 'ALL', label: 'All' },
   { key: 'PENDING_FINAL', label: 'Pending Principal' },
@@ -32,12 +44,13 @@ export default function GatePassesScreen() {
     wfCaps.canApprovePasses ||
     user?.isSuperAdmin ||
     user?.isTenantAdmin ||
-    hasPermission('passes.approve_final')
+    user?.isUnitAdmin
   );
   const canCheckOut = hasPermission('scanner.gate_exit') || hasPermission('passes.forgotten_issue') || canApproveFinal;
   const isClassTeacherScoped =
     !user?.isSuperAdmin &&
     !user?.isTenantAdmin &&
+    !user?.isUnitAdmin &&
     !canApproveFinal &&
     user?.teacherScope === 'CLASS_TEACHER';
 
@@ -50,7 +63,8 @@ export default function GatePassesScreen() {
   // Request form with instant auto-suggest!
   const [searchQ, setSearchQ] = useState('');
   const [selectedPerson, setSelectedPerson] = useState<any>(null);
-  const [passType, setPassType] = useState<(typeof PASS_TYPES)[number]>('EARLY_EXIT');
+  const [exitTiming, setExitTiming] = useState<(typeof EXIT_TIMINGS)[number]['key']>('EARLY_EXIT');
+  const [passReasonCategory, setPassReasonCategory] = useState<(typeof PASS_REASON_CATEGORIES)[number]['key']>('SICK');
   const [otherPassType, setOtherPassType] = useState('');
   const [reason, setReason] = useState('');
   const [exitTime, setExitTime] = useState('13:30');
@@ -118,22 +132,25 @@ export default function GatePassesScreen() {
       setErr('Please enter a reason (min 3 characters).');
       return;
     }
-    if (passType === 'OTHER' && !otherPassType.trim()) {
-      setErr('Please specify the custom gate pass type for "Others".');
+    if (passReasonCategory === 'OTHER' && !otherPassType.trim()) {
+      setErr('Please specify the custom reason category for "Others".');
       return;
     }
     setSubmitting(true);
     setErr(null);
     try {
       const today = new Date().toISOString().slice(0, 10);
+      const timingLabel = exitTiming === 'HALF_DAY' ? 'Half Day' : 'Early Exit';
+      const reasonMeta = PASS_REASON_CATEGORIES.find((r) => r.key === passReasonCategory) ?? PASS_REASON_CATEGORIES[0];
+      const categoryLabel = passReasonCategory === 'OTHER' ? otherPassType.trim() : reasonMeta.label;
       await apiRequest('/api/v1/gate-passes', {
         method: 'POST',
         body: JSON.stringify({
           institution_id: activeInstitution.id,
           person_id: selectedPerson?.id ?? user?.linkedPersonId,
-          pass_type: passType,
-          other_reason: passType === 'OTHER' ? otherPassType.trim() : null,
-          reason: reason.trim(),
+          pass_type: reasonMeta.apiType,
+          other_reason: `${timingLabel} · ${categoryLabel}`,
+          reason: `[${timingLabel} - ${categoryLabel}] ${reason.trim()}`,
           requested_exit_at: new Date(`${today}T${exitTime}:00`).toISOString()
         })
       });
@@ -204,22 +221,37 @@ export default function GatePassesScreen() {
               </View>
             ) : null}
 
+            <Text style={{ fontSize: 12, fontWeight: '700', color: '#475569', marginBottom: 4 }}>Exit Timing</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
-              {PASS_TYPES.map((t) => (
+              {EXIT_TIMINGS.map((t) => (
                 <Pressable
-                  key={t}
-                  onPress={() => setPassType(t)}
-                  style={[styles.chip, passType === t && { backgroundColor: theme.primary, borderColor: theme.primary }]}
+                  key={t.key}
+                  onPress={() => setExitTiming(t.key)}
+                  style={[styles.chip, exitTiming === t.key && { backgroundColor: theme.primary, borderColor: theme.primary }]}
                 >
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: passType === t ? '#FFFFFF' : '#334155' }}>
-                    {t === 'OTHER' ? 'Others' : formatStatusLabel(t)}
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: exitTiming === t.key ? '#FFFFFF' : '#334155' }}>
+                    {t.label}
                   </Text>
                 </Pressable>
               ))}
             </View>
-            {passType === 'OTHER' ? (
+            <Text style={{ fontSize: 12, fontWeight: '700', color: '#475569', marginBottom: 4 }}>Reason Category</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+              {PASS_REASON_CATEGORIES.map((r) => (
+                <Pressable
+                  key={r.key}
+                  onPress={() => setPassReasonCategory(r.key)}
+                  style={[styles.chip, passReasonCategory === r.key && { backgroundColor: theme.primary, borderColor: theme.primary }]}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: passReasonCategory === r.key ? '#FFFFFF' : '#334155' }}>
+                    {r.label}
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+            {passReasonCategory === 'OTHER' ? (
               <FormField
-                label="Specify Other Gate Pass Type"
+                label="Specify Other Reason Category"
                 required
                 value={otherPassType}
                 onChangeText={setOtherPassType}
@@ -307,7 +339,7 @@ export default function GatePassesScreen() {
                 <View key={p.id} style={styles.rowItem}>
                   <View style={{ flex: 1, minWidth: 200 }}>
                     <Text style={{ fontWeight: '800', color: '#0F172A' }}>
-                      {p.person_name} ({p.unique_id}) · {p.pass_type === 'OTHER' && p.other_reason ? `Other (${p.other_reason})` : formatStatusLabel(p.pass_type)}
+                      {p.person_name} ({p.unique_id}) · {p.other_reason ? p.other_reason : formatStatusLabel(p.pass_type)}
                     </Text>
                     <Text style={{ fontSize: 12.5, color: '#475569' }}>{p.reason}</Text>
                     <Text style={{ fontSize: 11.5, color: '#64748B' }}>

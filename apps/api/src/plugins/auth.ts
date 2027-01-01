@@ -235,10 +235,11 @@ export async function loadUserAccess(claims: AccessTokenClaims): Promise<AuthUse
     const isUnitAdmin = roleCodes.some((c) => c.toUpperCase() === 'UNIT_ADMIN');
     const unitIdsRaw = Array.isArray(user.unit_admin_institution_ids) ? user.unit_admin_institution_ids : [];
     const mergedUnitIds = Array.from(
-      new Set([...(user.institution_id ? [user.institution_id] : []), ...unitIdsRaw].filter(Boolean))
+      new Set([...unitIdsRaw, ...(user.institution_id ? [user.institution_id] : [])].filter(Boolean))
     );
+    // Strict unit isolation for ALL non-tenant-admin staff (Teachers, Principals, Guards, Unit Admins) assigned to specific unit(s)
     const allowedInstitutionIds =
-      isUnitAdmin && mergedUnitIds.length > 0
+      mergedUnitIds.length > 0
         ? mergedUnitIds
         : isUnitAdmin
           ? []
@@ -372,23 +373,42 @@ export async function canApproveWorkflow(
   institutionId: string,
   workflowTypes: string[]
 ): Promise<boolean> {
-  if (u.isSuperAdmin || u.isTenantAdmin || u.permissions.has('*')) return true;
+  if (u.isSuperAdmin || u.isTenantAdmin || u.isUnitAdmin || u.permissions.has('*')) return true;
   if (!u.tenantId || !institutionId || workflowTypes.length === 0) return false;
-  const res = await client.query(
-    `SELECT 1 FROM approval_routes
+
+  const isPrincipalRole = u.roleCodes.some((c) => /^(PRINCIPAL|VICE_PRINCIPAL|HEAD|DIRECTOR)$/i.test(c));
+  const routesRes = await client.query(
+    `SELECT approver_user_id, approver_role_id, backup_user_id, backup_role_id
+     FROM approval_routes
      WHERE tenant_id = $1
        AND institution_id = $2
        AND workflow_type = ANY($3::text[])
-       AND is_active = TRUE
-       AND (
-         approver_user_id = $4
-         OR backup_user_id = $4
-         OR (cardinality($5::uuid[]) > 0 AND (approver_role_id = ANY($5::uuid[]) OR backup_role_id = ANY($5::uuid[])))
-       )
-     LIMIT 1`,
-    [u.tenantId, institutionId, workflowTypes, u.id, u.roleIds]
+       AND is_active = TRUE`,
+    [u.tenantId, institutionId, workflowTypes]
   );
-  return (res.rowCount ?? 0) > 0;
+
+  // If Admin configured explicit role/user routing in Approval & Alert Routing, follow THAT strictly across all roles
+  const configured = routesRes.rows;
+  if (configured.length > 0) {
+    const hasExplicitAssignment = configured.some(
+      (r) => r.approver_user_id || r.approver_role_id || r.backup_user_id || r.backup_role_id
+    );
+    const roleSet = new Set(u.roleIds);
+    const matchedExplicit = configured.some(
+      (r) =>
+        r.approver_user_id === u.id ||
+        r.backup_user_id === u.id ||
+        (r.approver_role_id && roleSet.has(r.approver_role_id)) ||
+        (r.backup_role_id && roleSet.has(r.backup_role_id))
+    );
+    if (matchedExplicit) return true;
+    // Any row set to NULL ("Default Admin / Principal") falls back to Principal role (never regular Teacher)
+    const hasDefaultAdminFallback = configured.some((r) => !r.approver_user_id && !r.approver_role_id);
+    return hasExplicitAssignment ? hasDefaultAdminFallback && isPrincipalRole : isPrincipalRole;
+  }
+
+  // No routing configured yet -> Default Admin / Principal only
+  return isPrincipalRole;
 }
 
 export function requireSuperAdmin() {

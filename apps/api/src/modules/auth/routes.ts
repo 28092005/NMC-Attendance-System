@@ -411,10 +411,10 @@ export function registerAuthRoutes(app: FastifyInstance): void {
       const isUnitAdmin = !user.is_tenant_admin && roleCodes.some((c) => c.toUpperCase() === 'UNIT_ADMIN');
       const unitIdsRaw = Array.isArray((user as any).unit_admin_institution_ids) ? (user as any).unit_admin_institution_ids : [];
       const mergedUnitIds = Array.from(
-        new Set([...((user as any).institution_id ? [(user as any).institution_id] : []), ...unitIdsRaw].filter(Boolean))
+        new Set([...unitIdsRaw, ...((user as any).institution_id ? [(user as any).institution_id] : [])].filter(Boolean))
       );
       const allowedInstitutionIds =
-        isUnitAdmin && mergedUnitIds.length > 0
+        !user.is_tenant_admin && mergedUnitIds.length > 0
           ? mergedUnitIds
           : isUnitAdmin
             ? []

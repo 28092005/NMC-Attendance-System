@@ -9,7 +9,17 @@ import { Badge, Banner, Button, Card, FormField, LoadingView, NumberField, Toast
 import { useAuth } from '@/state/AuthContext';
 import { formatDate, formatStatusLabel } from '@/utils/format';
 
-const PARENT_PASS_TYPES = ['EARLY_EXIT', 'HALF_DAY', 'MEDICAL', 'EMERGENCY', 'OTHER'] as const;
+const PARENT_EXIT_TIMINGS = [
+  { key: 'EARLY_EXIT', label: 'Early Exit' },
+  { key: 'HALF_DAY', label: 'Half Day' }
+] as const;
+
+const PARENT_PASS_REASONS = [
+  { key: 'SICK', label: 'Not Well / Sick', apiType: 'MEDICAL' as const },
+  { key: 'MEDICAL', label: 'Doctor / Clinic', apiType: 'MEDICAL' as const },
+  { key: 'EMERGENCY', label: 'Emergency', apiType: 'EMERGENCY' as const },
+  { key: 'OTHER', label: 'Others', apiType: 'OTHER' as const }
+] as const;
 
 export default function ParentStudentPortalScreen() {
   const { pinResetToken, via } = useLocalSearchParams<{ pinResetToken?: string; via?: string }>();
@@ -19,7 +29,8 @@ export default function ParentStudentPortalScreen() {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const [passType, setPassType] = useState<(typeof PARENT_PASS_TYPES)[number]>('EARLY_EXIT');
+  const [exitTiming, setExitTiming] = useState<(typeof PARENT_EXIT_TIMINGS)[number]['key']>('EARLY_EXIT');
+  const [passReasonCategory, setPassReasonCategory] = useState<(typeof PARENT_PASS_REASONS)[number]['key']>('SICK');
   const [otherPassType, setOtherPassType] = useState('');
   const [passReason, setPassReason] = useState('');
   const [passTime, setPassTime] = useState('14:00');
@@ -267,20 +278,23 @@ export default function ParentStudentPortalScreen() {
       setErr('Enter a reason for the gate pass request.');
       return;
     }
-    if (passType === 'OTHER' && !otherPassType.trim()) {
-      setErr('Please specify the custom reason type for "Others".');
+    if (passReasonCategory === 'OTHER' && !otherPassType.trim()) {
+      setErr('Please specify the custom reason category for "Others".');
       return;
     }
     try {
       const today = new Date().toISOString().slice(0, 10);
+      const timingLabel = exitTiming === 'HALF_DAY' ? 'Half Day' : 'Early Exit';
+      const reasonMeta = PARENT_PASS_REASONS.find((r) => r.key === passReasonCategory) ?? PARENT_PASS_REASONS[0];
+      const categoryLabel = passReasonCategory === 'OTHER' ? otherPassType.trim() : reasonMeta.label;
       await apiRequest('/api/v1/gate-passes', {
         method: 'POST',
         body: JSON.stringify({
           institution_id: data.person.institution_id,
           person_id: data.person.id,
-          pass_type: passType,
-          other_reason: passType === 'OTHER' ? otherPassType.trim() : null,
-          reason: passReason.trim(),
+          pass_type: reasonMeta.apiType,
+          other_reason: `${timingLabel} · ${categoryLabel}`,
+          reason: `[${timingLabel} - ${categoryLabel}] ${passReason.trim()}`,
           requested_exit_at: new Date(`${today}T${passTime}:00`).toISOString()
         })
       });
@@ -512,13 +526,14 @@ export default function ParentStudentPortalScreen() {
           {hasPermission('passes.request') ? (
             <Card>
               <Text style={styles.secTitle}>Request Early Exit / Half-Day Gate Pass</Text>
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
-                {PARENT_PASS_TYPES.map((t) => {
-                  const active = passType === t;
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#475569', marginBottom: 4 }}>Exit Timing</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+                {PARENT_EXIT_TIMINGS.map((t) => {
+                  const active = exitTiming === t.key;
                   return (
                     <Pressable
-                      key={t}
-                      onPress={() => setPassType(t)}
+                      key={t.key}
+                      onPress={() => setExitTiming(t.key)}
                       style={{
                         paddingHorizontal: 10,
                         paddingVertical: 6,
@@ -529,14 +544,38 @@ export default function ParentStudentPortalScreen() {
                       }}
                     >
                       <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#FFFFFF' : '#334155' }}>
-                        {t === 'OTHER' ? 'Others' : formatStatusLabel(t)}
+                        {t.label}
                       </Text>
                     </Pressable>
                   );
                 })}
               </View>
-              {passType === 'OTHER' ? (
-                <FormField label="Specify Other Type" required value={otherPassType} onChangeText={setOtherPassType} placeholder="e.g. Sports meet, family pickup" />
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#475569', marginBottom: 4 }}>Reason Category</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                {PARENT_PASS_REASONS.map((r) => {
+                  const active = passReasonCategory === r.key;
+                  return (
+                    <Pressable
+                      key={r.key}
+                      onPress={() => setPassReasonCategory(r.key)}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        borderRadius: 999,
+                        borderWidth: 1,
+                        borderColor: active ? '#0F2747' : '#CBD5E1',
+                        backgroundColor: active ? '#0F2747' : '#FFFFFF'
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#FFFFFF' : '#334155' }}>
+                        {r.label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              {passReasonCategory === 'OTHER' ? (
+                <FormField label="Specify Other Reason Category" required value={otherPassType} onChangeText={setOtherPassType} placeholder="e.g. Sports meet, family pickup" />
               ) : null}
               <FormField label="Reason" required value={passReason} onChangeText={setPassReason} placeholder="e.g. Family function / clinic visit" />
               <FormField label="Requested Exit Time (HH:MM 24h)" value={passTime} onChangeText={setPassTime} />

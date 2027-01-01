@@ -49,13 +49,15 @@ export default function TeacherHomeScreen() {
   const isUnrestrictedAdmin = Boolean(
     user?.isSuperAdmin ||
     user?.isTenantAdmin ||
-    (user?.roleCodes ?? []).some((c) => /PRINCIPAL|ADMIN|VICE_PRINCIPAL|HEAD/i.test(c))
+    user?.isUnitAdmin ||
+    (user?.roleCodes ?? []).some((c) => /^(PRINCIPAL|VICE_PRINCIPAL|HEAD|DIRECTOR|SUPER_ADMIN|ORG_ADMIN|TENANT_ADMIN|UNIT_ADMIN)$/i.test(c))
   );
-  const [wfCaps, setWfCaps] = useState<{ canUnlockAttendance: boolean; canApproveLeaves: boolean }>({
+  const [wfCaps, setWfCaps] = useState<{ canUnlockAttendance: boolean; canApproveLeaves: boolean; isUnrestrictedAdmin: boolean }>({
     canUnlockAttendance: false,
-    canApproveLeaves: false
+    canApproveLeaves: false,
+    isUnrestrictedAdmin: false
   });
-  const isPrincipalOrAdmin = isUnrestrictedAdmin || wfCaps.canUnlockAttendance || hasPermission('attendance.unlock') || hasPermission('leave.substitute_assign');
+  const isPrincipalOrAdmin = Boolean(isUnrestrictedAdmin || wfCaps.isUnrestrictedAdmin || wfCaps.canUnlockAttendance);
 
   const loadClasses = useCallback(async () => {
     if (!activeInstitution) return;
@@ -68,16 +70,22 @@ export default function TeacherHomeScreen() {
       if (caps) {
         setWfCaps({
           canUnlockAttendance: Boolean(caps.canUnlockAttendance),
-          canApproveLeaves: Boolean(caps.canApproveLeaves)
+          canApproveLeaves: Boolean(caps.canApproveLeaves),
+          isUnrestrictedAdmin: Boolean(caps.isUnrestrictedAdmin)
         });
       }
-      setClasses(res.items ?? []);
-      if (res.items?.length && !selectedClass) setSelectedClass(res.items[0].class_section);
+      const classItems: Array<{ class_section: string; student_count: number }> = res.items ?? [];
+      setClasses(classItems);
+      if (classItems.length && (!selectedClass || !classItems.some((c) => c.class_section === selectedClass))) {
+        const preferred = (user?.assignedClasses ?? []).find((ac) => classItems.some((c) => c.class_section === ac))
+          ?? (user?.activeSubClasses ?? []).find((sc) => classItems.some((c) => c.class_section === sc))
+          ?? classItems[0].class_section;
+        setSelectedClass(preferred);
+      }
       const canSeeCodes =
         isUnrestrictedAdmin ||
-        Boolean(caps?.canUnlockAttendance) ||
-        hasPermission('attendance.unlock') ||
-        hasPermission('leave.substitute_assign');
+        Boolean(caps?.isUnrestrictedAdmin) ||
+        Boolean(caps?.canUnlockAttendance);
       if (canSeeCodes) {
         const [cRes, sRes] = await Promise.all([
           apiRequest<any>(`/api/v1/attendance/access-codes?institutionId=${encodeURIComponent(activeInstitution.id)}`).catch(() => ({ items: [] })),
@@ -242,7 +250,7 @@ export default function TeacherHomeScreen() {
     }
   };
 
-  const isLocked = (roll?.status === 'LOCKED' && !hasPermission('attendance.unlock')) || !canEditClass;
+  const isLocked = (roll?.status === 'LOCKED' && !wfCaps.canUnlockAttendance && !isUnrestrictedAdmin && !wfCaps.isUnrestrictedAdmin) || !canEditClass;
   const counts = {
     present: entries.filter((e) => e.status === 'PRESENT').length,
     late: entries.filter((e) => e.status === 'LATE').length,
@@ -287,7 +295,7 @@ export default function TeacherHomeScreen() {
           <Card>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8 }}>
               <Text style={[styles.secTitle, { marginBottom: 0 }]}>1. Select Class &amp; Date</Text>
-              {(isUnrestrictedAdmin || hasPermission('settings.update') || hasPermission('institutions.update')) ? (
+              {(isUnrestrictedAdmin || wfCaps.isUnrestrictedAdmin) ? (
                 <Button
                   label={showAddClass ? 'Cancel' : '+ Add Class'}
                   variant={showAddClass ? 'outline' : 'accent'}
@@ -316,6 +324,11 @@ export default function TeacherHomeScreen() {
               ) : (
                 classes.map((c) => {
                   const active = selectedClass === c.class_section;
+                  const editableChip =
+                    isUnrestrictedAdmin ||
+                    wfCaps.isUnrestrictedAdmin ||
+                    (user?.assignedClasses ?? []).includes(c.class_section) ||
+                    (user?.activeSubClasses ?? []).includes(c.class_section);
                   return (
                     <Pressable
                       key={c.class_section}
@@ -323,7 +336,7 @@ export default function TeacherHomeScreen() {
                       style={[styles.chip, active && { backgroundColor: theme.primary, borderColor: theme.primary }]}
                     >
                       <Text style={{ fontSize: 12.5, fontWeight: '700', color: active ? '#FFFFFF' : '#0F172A' }}>
-                        {c.class_section} ({formatNumber(c.student_count)})
+                        {c.class_section} ({formatNumber(c.student_count)}){!isUnrestrictedAdmin && !wfCaps.isUnrestrictedAdmin && !editableChip ? ' · View Only' : ''}
                       </Text>
                     </Pressable>
                   );
@@ -359,7 +372,7 @@ export default function TeacherHomeScreen() {
                 </View>
               ) : null}
 
-              {!hasPermission('attendance.mark') ? (
+              {!canEditClass && !hasPermission('attendance.mark') ? (
                 <FormField
                   label="Substitute Daily Class Access Code"
                   value={accessCodeInput}

@@ -515,21 +515,13 @@ export function registerAttendanceRoutes(app: FastifyInstance): void {
     return reply.send(result.roll);
   });
 
-  // 5. Daily Temporary Class Access Codes (Strictly Principal / Admin — NOT Class Teachers)
+  // 5. Daily Temporary Class Access Codes (Strictly Principal / Admin / Approval Routing Authority — NOT regular Teachers)
   app.get('/api/v1/attendance/access-codes', { preHandler: [authenticate] }, async (req, reply) => {
     const { institutionId } = z.object({ institutionId: z.string().uuid() }).parse(req.query);
     const u = req.authUser!;
-    const hasDirectPerm =
-      u.isSuperAdmin ||
-      u.isTenantAdmin ||
-      u.permissions.has('*') ||
-      u.roleCodes.some((c) => /PRINCIPAL|ADMIN|VICE_PRINCIPAL|HEAD/i.test(c)) ||
-      hasAnyPerm(u, ['attendance.unlock', 'leave.substitute_assign']);
     const items = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
-      if (!hasDirectPerm) {
-        const routed = await canApproveWorkflow(client, u, institutionId, ['ATTENDANCE_UNLOCK', 'STAFF_LEAVE']);
-        if (!routed) return null;
-      }
+      const routed = await canApproveWorkflow(client, u, institutionId, ['ATTENDANCE_UNLOCK', 'STAFF_LEAVE']);
+      if (!routed) return null;
       const res = await client.query(
         `SELECT id, class_section, valid_date, code_last4, expires_at, created_by_name, used_count, is_active, created_at
          FROM class_access_codes
@@ -556,22 +548,13 @@ export function registerAttendanceRoutes(app: FastifyInstance): void {
       })
       .parse(req.body);
     const u = req.authUser!;
-    const hasDirectPerm =
-      u.isSuperAdmin ||
-      u.isTenantAdmin ||
-      u.permissions.has('*') ||
-      u.roleCodes.some((c) => /PRINCIPAL|ADMIN|VICE_PRINCIPAL|HEAD/i.test(c)) ||
-      hasAnyPerm(u, ['attendance.unlock', 'leave.substitute_assign']);
-
     const plainCode = crypto.randomInt(100000, 999999).toString();
     const codeHash = await hashSecret(plainCode);
     const expiresAt = new Date(`${body.valid_date}T${body.expires_time}:00`);
 
     const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
-      if (!hasDirectPerm) {
-        const routed = await canApproveWorkflow(client, u, body.institution_id, ['ATTENDANCE_UNLOCK', 'STAFF_LEAVE']);
-        if (!routed) return null;
-      }
+      const routed = await canApproveWorkflow(client, u, body.institution_id, ['ATTENDANCE_UNLOCK', 'STAFF_LEAVE']);
+      if (!routed) return null;
       const res = await client.query(
         `INSERT INTO class_access_codes (tenant_id, institution_id, class_section, valid_date, code_hash, code_last4, expires_at, created_by, created_by_name)
          VALUES ($1,$2,$3,$4::date,$5,$6,$7,$8,$9)
@@ -691,13 +674,12 @@ export function registerAttendanceRoutes(app: FastifyInstance): void {
       .object({ decision: z.enum(['APPROVED', 'REJECTED']), review_note: z.string().max(300).optional() })
       .parse(req.body);
     const u = req.authUser!;
-    if (!hasAnyPerm(u, ['attendance.unlock'])) {
-      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only Principal / Admin with attendance.unlock can decide unlock requests.' });
-    }
     const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
       const urRes = await client.query('SELECT * FROM class_unlock_requests WHERE id = $1 AND tenant_id = $2', [id, u.tenantId]);
       if (!urRes.rowCount) return null;
       const ur = urRes.rows[0];
+      const routed = await canApproveWorkflow(client, u, ur.institution_id, ['ATTENDANCE_UNLOCK']);
+      if (!routed) return { forbidden: true as const };
       const upd = await client.query(
         `UPDATE class_unlock_requests
          SET status = $1, reviewed_by = $2, reviewed_by_name = $3, review_note = $4, reviewed_at = now()
@@ -721,6 +703,9 @@ export function registerAttendanceRoutes(app: FastifyInstance): void {
       return upd.rows[0];
     });
     if (!out) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Unlock request not found' });
+    if ('forbidden' in out && out.forbidden) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only Principal or Admin-configured Approval Routing roles can unlock rolls.' });
+    }
     return reply.send(out);
   });
 }
