@@ -42,6 +42,8 @@ export default function StaffAttendanceAndStudentLeaveScreen() {
   const [activeSubInfo, setActiveSubInfo] = useState<any>(null);
   const [showAddClass, setShowAddClass] = useState(false);
   const [newClassName, setNewClassName] = useState('');
+  const [showEditClass, setShowEditClass] = useState(false);
+  const [editClassName, setEditClassName] = useState('');
   const [rollDate, setRollDate] = useState(getTodayISO);
   const period = 'DAILY';
   const [roll, setRoll] = useState<any>(null);
@@ -492,13 +494,63 @@ export default function StaffAttendanceAndStudentLeaveScreen() {
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8 }}>
               <Text style={[styles.secTitle, { marginBottom: 0 }]}>1. Select Class &amp; Roll Date</Text>
               {(isUnrestrictedAdmin || wfCaps.isUnrestrictedAdmin) ? (
-                <Button
-                  label={showAddClass ? 'Cancel' : '+ Add Class'}
-                  variant={showAddClass ? 'outline' : 'accent'}
-                  onPress={() => setShowAddClass((v) => !v)}
-                />
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  {selectedClass ? (
+                    <Button
+                      label={showEditClass ? 'Cancel Edit' : 'Edit Class'}
+                      variant="outline"
+                      onPress={() => {
+                        setShowEditClass((v) => !v);
+                        setEditClassName(selectedClass);
+                      }}
+                    />
+                  ) : null}
+                  <Button
+                    label={showAddClass ? 'Cancel' : '+ Add Class'}
+                    variant={showAddClass ? 'outline' : 'accent'}
+                    onPress={() => setShowAddClass((v) => !v)}
+                  />
+                </View>
               ) : null}
             </View>
+            {showEditClass && selectedClass ? (
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'flex-end', marginBottom: 12, padding: 10, borderRadius: 10, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#CBD5E1' }}>
+                <View style={{ flex: 1, minWidth: 180 }}>
+                  <FormField
+                    label={`Rename Class "${selectedClass}"`}
+                    value={editClassName}
+                    onChangeText={setEditClassName}
+                    placeholder="e.g. X-A"
+                  />
+                </View>
+                <Button
+                  label="Save Changes"
+                  variant="primary"
+                  onPress={async () => {
+                    if (!activeInstitution || !editClassName.trim()) return;
+                    setErr(null);
+                    try {
+                      await apiRequest('/api/v1/attendance/classes', {
+                        method: 'PATCH',
+                        body: JSON.stringify({
+                          institution_id: activeInstitution.id,
+                          old_class_section: selectedClass,
+                          new_class_section: editClassName.trim()
+                        })
+                      });
+                      const nextCls = editClassName.trim();
+                      setShowEditClass(false);
+                      setSelectedClass(nextCls);
+                      setToast(`Renamed "${selectedClass}" to "${nextCls}"`);
+                      await loadClassesAndOps();
+                      await loadSheet();
+                    } catch (e: any) {
+                      setErr(e?.message || 'Could not rename class.');
+                    }
+                  }}
+                />
+              </View>
+            ) : null}
             {showAddClass ? (
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'flex-end', marginBottom: 12, padding: 10, borderRadius: 10, backgroundColor: '#F0FDFA', borderWidth: 1, borderColor: '#99F6E4' }}>
                 <View style={{ flex: 1, minWidth: 180 }}>

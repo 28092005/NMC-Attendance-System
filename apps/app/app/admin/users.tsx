@@ -8,7 +8,9 @@ import {
   type TeacherScope
 } from '@campus/shared';
 import { apiRequest } from '@/api/client';
+import { AdminPasswordVerifyModal } from '@/components/AdminPasswordVerifyModal';
 import { AppShell } from '@/components/AppShell';
+import { ConfirmActionModal } from '@/components/ConfirmActionModal';
 import { PasswordStrengthMeter } from '@/components/PasswordStrengthMeter';
 import { TypeaheadSearch, type TypeaheadItem } from '@/components/TypeaheadSearch';
 import { Badge, Banner, Button, Card, FormField, LoadingView, Toast } from '@/components/ui';
@@ -103,6 +105,9 @@ export default function UsersScreen() {
   // Modal state (shared for Create & Edit!)
   const [modalOpen, setModalOpen] = useState(false);
   const [editingUser, setEditingUser] = useState<any | null>(null);
+  const [verifyEditUser, setVerifyEditUser] = useState<any | null>(null);
+  const [statusTargetUser, setStatusTargetUser] = useState<any | null>(null);
+  const [statusBusy, setStatusBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [modalErr, setModalErr] = useState<string | null>(null);
   const [form, setForm] = useState({ first_name: '', middle_name: '', last_name: '', username: '', email: '', phoneDigits: '', password: '' });
@@ -345,6 +350,26 @@ export default function UsersScreen() {
     }
   };
 
+  const confirmToggleUserStatus = async () => {
+    if (!statusTargetUser) return;
+    setStatusBusy(true);
+    setErr(null);
+    try {
+      const nextActive = statusTargetUser.is_active === false;
+      await apiRequest(`/api/v1/users/${statusTargetUser.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: nextActive })
+      });
+      setToast(`${statusTargetUser.full_name}'s account ${nextActive ? 'reactivated' : 'deactivated'}.`);
+      setStatusTargetUser(null);
+      await load();
+    } catch (e: any) {
+      setErr(e?.message || 'Could not update account status.');
+    } finally {
+      setStatusBusy(false);
+    }
+  };
+
   const [resetTarget, setResetTarget] = useState<any | null>(null);
   const [resetBusy, setResetBusy] = useState(false);
 
@@ -479,7 +504,7 @@ export default function UsersScreen() {
               onFetch={searchUsers}
               onSelect={(item) => {
                 setUserSearch(item.title);
-                if (item.raw) openEditModal(item.raw);
+                if (item.raw) setVerifyEditUser(item.raw);
               }}
               placeholder="Type 1–2 letters to auto-suggest..."
             />
@@ -531,35 +556,36 @@ export default function UsersScreen() {
           </View>
 
           <ScrollView horizontal showsHorizontalScrollIndicator style={{ zIndex: 1 }}>
-            <View style={{ minWidth: 1040, width: '100%' }}>
+            <View style={{ minWidth: 940, width: '100%' }}>
               <View style={styles.thead}>
-                <Text style={[styles.th, { width: 200 }]}>NAME</Text>
-                <Text style={[styles.th, { width: 200 }]}>EMAIL / PHONE</Text>
-                <Text style={[styles.th, { width: 160 }]}>ROLE &amp; ACCESS</Text>
-                <Text style={[styles.th, { width: 170 }]}>CLASS / LINKED</Text>
-                <Text style={[styles.th, { width: 70 }]}>ACTIVE</Text>
-                <Text style={[styles.th, { width: 240 }]}>ACTIONS</Text>
+                <Text style={[styles.th, { width: 155 }]}>NAME</Text>
+                <Text style={[styles.th, { width: 160 }]}>EMAIL / PHONE</Text>
+                <Text style={[styles.th, { width: 115 }]}>ROLE &amp; ACCESS</Text>
+                <Text style={[styles.th, { width: 130 }]}>CLASS / LINKED</Text>
+                <Text style={[styles.th, { width: 100 }]}>STATUS</Text>
+                <Text style={[styles.th, { flex: 1, minWidth: 280, textAlign: 'right' }]}>ACTIONS</Text>
               </View>
               {filteredUsers.map((u) => {
                 const isSelf = u.id === currentUser?.id;
+                const activeAcc = u.is_active !== false;
                 return (
                   <View key={u.id} style={styles.tr}>
-                    <View style={{ width: 200, paddingRight: 10 }}>
+                    <View style={{ width: 155, paddingRight: 8 }}>
                       <Text style={{ fontWeight: '800', color: '#0F2747' }} numberOfLines={1}>
                         {u.full_name} {isSelf ? '(You)' : ''}
                       </Text>
                       <Text style={{ fontSize: 11.5, color: '#64748B' }} numberOfLines={1}>@{u.username}</Text>
                     </View>
-                    <View style={{ width: 200, paddingRight: 10 }}>
+                    <View style={{ width: 160, paddingRight: 8 }}>
                       <Text style={{ fontSize: 12.5, color: '#334155' }} numberOfLines={1}>{u.email || '—'}</Text>
                       <Text style={{ fontSize: 11.5, color: '#64748B' }} numberOfLines={1}>{u.phone || 'No phone'}</Text>
                     </View>
-                    <View style={{ width: 160, paddingRight: 10 }}>
-                      <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#0F172A' }} numberOfLines={2}>
+                    <View style={{ width: 115, paddingRight: 8 }}>
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#0F172A' }} numberOfLines={2}>
                         {(u.roles ?? []).map((r: any) => r.name).join(', ') || (u.is_tenant_admin ? 'ADMIN' : 'UNASSIGNED')}
                       </Text>
                     </View>
-                    <View style={{ width: 170, paddingRight: 10, gap: 4 }}>
+                    <View style={{ width: 130, paddingRight: 8, gap: 4 }}>
                       {scopeBadge(u)}
                       {(u.view_classes ?? []).length > 0 ? (
                         <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#4F46E5' }} numberOfLines={1}>
@@ -576,17 +602,22 @@ export default function UsersScreen() {
                         ) : null;
                       })()}
                     </View>
-                    <View style={{ width: 70 }}>
-                      <View style={[styles.activePill, { backgroundColor: u.is_active === false ? '#FEE2E2' : '#DCFCE7' }]}>
-                        <Text style={{ fontSize: 11, fontWeight: '800', color: u.is_active === false ? '#991B1B' : '#166534' }}>
-                          {u.is_active === false ? 'NO' : 'YES'}
-                        </Text>
-                      </View>
+                    <View style={{ width: 100, paddingRight: 8 }}>
+                      <Badge label={activeAcc ? 'Active' : 'Deactivated'} color={activeAcc ? '#16A34A' : '#DC2626'} />
                     </View>
-                    <View style={{ width: 240, flexDirection: 'row', alignItems: 'center', flexWrap: 'nowrap', gap: 6 }}>
-                      <Button label="Edit" variant="outline" onPress={() => openEditModal(u)} />
+                    <View style={{ flex: 1, minWidth: 280, flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                      <Button label="Edit" variant="outline" onPress={() => setVerifyEditUser(u)} />
                       <Button label="Reset PW" variant="outline" onPress={() => setResetTarget(u)} />
-                      {!isSelf && !u.is_tenant_admin ? <Button label="Delete" variant="danger" onPress={() => deleteUser(u)} /> : null}
+                      {!isSelf && !u.is_tenant_admin ? (
+                        <>
+                          <Button
+                            label={activeAcc ? 'Deactivate' : 'Reactivate'}
+                            variant={activeAcc ? 'danger' : 'accent'}
+                            onPress={() => setStatusTargetUser(u)}
+                          />
+                          <Button label="Delete" variant="danger" onPress={() => deleteUser(u)} />
+                        </>
+                      ) : null}
                     </View>
                   </View>
                 );
@@ -885,6 +916,32 @@ export default function UsersScreen() {
           </Pressable>
         </Pressable>
       </Modal>
+
+      <AdminPasswordVerifyModal
+        visible={Boolean(verifyEditUser)}
+        targetLabel={verifyEditUser ? `${verifyEditUser.full_name} (@${verifyEditUser.username})` : undefined}
+        onCancel={() => setVerifyEditUser(null)}
+        onVerified={() => {
+          const target = verifyEditUser;
+          setVerifyEditUser(null);
+          if (target) openEditModal(target);
+        }}
+      />
+
+      <ConfirmActionModal
+        visible={Boolean(statusTargetUser)}
+        title={statusTargetUser?.is_active === false ? 'Reactivate Account' : 'Deactivate Account'}
+        message={
+          statusTargetUser?.is_active === false
+            ? `Are you sure you want to reactivate ${statusTargetUser?.full_name}'s account? They will be able to sign in again.`
+            : `Are you sure you want to deactivate ${statusTargetUser?.full_name}'s account? They will immediately lose login access while historical records remain preserved.`
+        }
+        confirmLabel={statusTargetUser?.is_active === false ? 'Reactivate' : 'Deactivate'}
+        confirmVariant={statusTargetUser?.is_active === false ? 'accent' : 'danger'}
+        busy={statusBusy}
+        onCancel={() => setStatusTargetUser(null)}
+        onConfirm={() => void confirmToggleUserStatus()}
+      />
 
       <Toast message={toast} onDismiss={() => setToast(null)} />
     </AppShell>

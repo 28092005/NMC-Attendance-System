@@ -25,7 +25,7 @@ const ISO_WEEKDAY_CODES = ['SUN', 'MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT'] as c
 const DEFAULT_TYPE_OPTIONS: EventTypeOption[] = [
   { value: 'PUBLIC', label: 'Public Holiday', color: '#DC2626' },
   { value: 'INSTITUTION', label: 'Campus Event', color: '#0284C7' },
-  { value: 'VACATION', label: 'Vacation / Break', color: '#EA580C' },
+  { value: 'VACATION', label: 'Vacation / Break', color: '#4F46E5' },
   { value: 'EXAM_NO_CLASS', label: 'Exam (No Class)', color: '#7C3AED' },
   { value: 'HALF_DAY', label: 'Half Day', color: '#D97706' }
 ];

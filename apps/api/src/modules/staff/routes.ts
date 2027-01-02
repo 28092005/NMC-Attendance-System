@@ -351,12 +351,23 @@ export function registerStaffRoutes(app: FastifyInstance): void {
         actorType: 'USER',
         actorId: u.id,
         actorLabel: u.name,
-        action: 'STAFF_UPDATED',
+        action: body.is_active !== undefined && body.is_active !== old.is_active
+          ? (body.is_active ? 'STAFF_REACTIVATED' : 'STAFF_DEACTIVATED')
+          : 'STAFF_UPDATED',
         entityType: 'people',
         entityId: id,
-        newValue: { full_name: nextFull, staff_category: body.staff_category ?? old.staff_category },
+        newValue: { full_name: nextFull, staff_category: body.staff_category ?? old.staff_category, is_active: body.is_active ?? old.is_active },
         ipAddress: req.ip
       });
+      if (body.is_active !== undefined && body.is_active !== old.is_active) {
+        const linkedUsers = await client.query<{ id: string }>(
+          'UPDATE users SET is_active = $1 WHERE tenant_id = $2 AND linked_person_id = $3 RETURNING id',
+          [body.is_active, u.tenantId, id]
+        );
+        if (!body.is_active && linkedUsers.rowCount) {
+          await client.query('DELETE FROM refresh_tokens WHERE user_id = ANY($1::uuid[])', [linkedUsers.rows.map((r) => r.id)]);
+        }
+      }
       return upd.rows[0];
     });
 
@@ -394,5 +405,54 @@ export function registerStaffRoutes(app: FastifyInstance): void {
     });
     if (!deleted) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Staff member not found' });
     return reply.send({ ok: true });
+  });
+
+  // Soft Deactivate / Reactivate Staff profile + any linked portal login
+  app.patch('/api/v1/staff/:id/status', { preHandler: [authenticate] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const { is_active } = z.object({ is_active: z.boolean() }).parse(req.body ?? {});
+    const u = req.authUser!;
+    if (!canManageStaff(u)) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing permission to change staff status.' });
+    }
+    const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const oldRes = await client.query(
+        `SELECT id, institution_id, full_name, is_active FROM people WHERE id = $1 AND tenant_id = $2 AND person_type = 'STAFF' LIMIT 1`,
+        [id, u.tenantId]
+      );
+      if (!oldRes.rowCount) return null;
+      const old = oldRes.rows[0];
+      const upd = await client.query(
+        `UPDATE people SET is_active = $1, updated_at = now()
+         WHERE id = $2 AND tenant_id = $3
+         RETURNING id, institution_id, unique_id, first_name, middle_name, last_name, full_name,
+                   staff_category, class_name AS department, designation, subject_name, education_details,
+                   phone, email, gender, date_of_birth, blood_group, joining_date, address, photo_url, is_active, updated_at`,
+        [is_active, id, u.tenantId]
+      );
+      const linkedUsers = await client.query<{ id: string }>(
+        'UPDATE users SET is_active = $1 WHERE tenant_id = $2 AND linked_person_id = $3 RETURNING id',
+        [is_active, u.tenantId, id]
+      );
+      if (!is_active && linkedUsers.rowCount) {
+        await client.query('DELETE FROM refresh_tokens WHERE user_id = ANY($1::uuid[])', [linkedUsers.rows.map((r) => r.id)]);
+      }
+      await writeAuditLog(client, {
+        tenantId: u.tenantId,
+        institutionId: old.institution_id,
+        actorType: 'USER',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: is_active ? 'STAFF_REACTIVATED' : 'STAFF_DEACTIVATED',
+        entityType: 'people',
+        entityId: id,
+        oldValue: { is_active: old.is_active },
+        newValue: { is_active },
+        ipAddress: req.ip
+      });
+      return upd.rows[0];
+    });
+    if (!out) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Staff member not found' });
+    return reply.send({ item: out });
   });
 }

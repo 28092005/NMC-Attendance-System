@@ -2182,6 +2182,67 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
     return reply.code(201).send(row);
   });
 
+  app.patch('/api/v1/transport/routes/:id', { preHandler: [authenticate] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = z
+      .object({
+        route_code: z.string().trim().min(1).max(30).optional(),
+        route_name: z.string().trim().min(2).max(120).optional(),
+        vehicle_number: z.string().trim().max(40).optional(),
+        driver_name: z.string().trim().max(100).optional(),
+        driver_phone: z.string().trim().max(24).optional(),
+        stops: z.array(z.string()).optional(),
+        departure_time: z.string().trim().max(10).optional(),
+        arrival_time: z.string().trim().max(10).optional(),
+        status: z.enum(['ON_TIME', 'DELAYED', 'COMPLETED', 'INACTIVE']).optional()
+      })
+      .parse(req.body ?? {});
+    const u = req.authUser!;
+    if (!hasAnyPerm(u, ['transport.manage', 'institutions.update', 'settings.update'])) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only Admin or Transport Manager can edit bus routes.' });
+    }
+    const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const oldRes = await client.query('SELECT * FROM bus_routes WHERE id = $1 AND tenant_id = $2 LIMIT 1', [id, u.tenantId]);
+      if (!oldRes.rowCount) return null;
+      const old = oldRes.rows[0];
+      const upd = await client.query(
+        `UPDATE bus_routes
+         SET route_code = $1, route_name = $2, vehicle_number = $3, driver_name = $4,
+             driver_phone = $5, stops = $6::jsonb, departure_time = $7, arrival_time = $8, status = $9, updated_at = now()
+         WHERE id = $10 AND tenant_id = $11
+         RETURNING *`,
+        [
+          body.route_code ? body.route_code.toUpperCase() : old.route_code,
+          body.route_name ?? old.route_name,
+          body.vehicle_number ?? old.vehicle_number,
+          body.driver_name ?? old.driver_name,
+          body.driver_phone ?? old.driver_phone,
+          JSON.stringify(body.stops ?? old.stops ?? []),
+          body.departure_time ?? old.departure_time,
+          body.arrival_time ?? old.arrival_time,
+          body.status ?? old.status,
+          id,
+          u.tenantId
+        ]
+      );
+      await writeAuditLog(client, {
+        tenantId: u.tenantId,
+        institutionId: old.institution_id,
+        actorType: 'USER',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: 'BUS_ROUTE_UPDATED',
+        entityType: 'bus_routes',
+        entityId: id,
+        newValue: body,
+        ipAddress: req.ip
+      });
+      return upd.rows[0];
+    });
+    if (!out) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Bus route not found.' });
+    return reply.send({ route: out });
+  });
+
   app.put('/api/v1/transport/routes/:id/binding', { preHandler: [authenticate] }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const body = z

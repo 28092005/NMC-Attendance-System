@@ -276,6 +276,7 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
       .object({
         institutionId: z.string().uuid(),
         personType: z.enum(['STUDENT', 'STAFF', 'ALL']).optional().default('STUDENT'),
+        status: z.enum(['ACTIVE', 'INACTIVE', 'ALL']).optional().default('ACTIVE'),
         search: z.string().optional(),
         className: z.string().optional(),
         section: z.string().optional()
@@ -284,7 +285,9 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
     const u = req.authUser!;
     return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
       const params: unknown[] = [u.tenantId, q.institutionId];
-      const conds = [`p.tenant_id = $1`, `p.institution_id = $2`, `p.is_active = TRUE`];
+      const conds = [`p.tenant_id = $1`, `p.institution_id = $2`];
+      if (q.status === 'ACTIVE') conds.push(`p.is_active = TRUE`);
+      else if (q.status === 'INACTIVE') conds.push(`p.is_active = FALSE`);
       if (q.personType !== 'ALL') {
         params.push(q.personType);
         conds.push(`p.person_type = $${params.length}`);
@@ -841,5 +844,240 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
     });
 
     return reply.send(summary);
+  });
+
+  // Update admitted Student / Staff profile details (incl. soft deactivation / reactivation)
+  app.patch('/api/v1/admissions/students/:id', { preHandler: [authenticate] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = z
+      .object({
+        unique_id: z.string().trim().min(2).max(60).optional(),
+        first_name: z.string().trim().min(1).max(60).optional(),
+        middle_name: z.string().trim().max(60).optional().nullable(),
+        last_name: z.string().trim().min(1).max(60).optional(),
+        class_name: z.string().trim().max(40).optional(),
+        section: z.string().trim().max(20).optional().nullable(),
+        roll_no: z.string().trim().max(30).optional().nullable(),
+        date_of_birth: z.string().optional().nullable(),
+        gender: z.enum(['MALE', 'FEMALE', 'OTHER']).optional().nullable(),
+        blood_group: z.string().max(15).optional().nullable(),
+        phone: z.string().max(30).optional().nullable(),
+        guardian_first_name: z.string().trim().max(60).optional().nullable(),
+        guardian_middle_name: z.string().trim().max(60).optional().nullable(),
+        guardian_last_name: z.string().trim().max(60).optional().nullable(),
+        guardian_phone: z.string().max(30).optional().nullable(),
+        photo_url: z.string().max(500_000).optional().nullable(),
+        custom_data: z.record(z.any()).optional(),
+        is_active: z.boolean().optional()
+      })
+      .parse(req.body ?? {});
+    const u = req.authUser!;
+    if (!u.isTenantAdmin && !u.isSuperAdmin && !u.isUnitAdmin && !u.permissions.has('*') && !u.permissions.has('admissions.edit') && !u.permissions.has('admissions.create') && !u.permissions.has('users.manage')) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing permission to edit student records.' });
+    }
+
+    const dobCheck = body.date_of_birth !== undefined ? normalizeDobToIso(body.date_of_birth) : null;
+    if (dobCheck?.error) {
+      return reply.code(400).send({ error: 'VALIDATION_ERROR', message: dobCheck.error });
+    }
+
+    const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const oldRes = await client.query('SELECT * FROM people WHERE id = $1 AND tenant_id = $2 LIMIT 1', [id, u.tenantId]);
+      if (!oldRes.rowCount) return { code: 404 as const, message: 'Student record not found' };
+      const old = oldRes.rows[0];
+      if (u.allowedInstitutionIds && !u.allowedInstitutionIds.includes(old.institution_id)) {
+        return { code: 403 as const, message: 'Not authorized for this institution unit.' };
+      }
+
+      const nextUnique = body.unique_id ? body.unique_id.trim().toUpperCase() : old.unique_id;
+      if (nextUnique !== old.unique_id) {
+        const dup = await client.query(
+          'SELECT full_name FROM people WHERE tenant_id = $1 AND institution_id = $2 AND lower(unique_id) = lower($3) AND id <> $4 LIMIT 1',
+          [u.tenantId, old.institution_id, nextUnique, id]
+        );
+        if (dup.rowCount) {
+          return { code: 409 as const, message: `ID "${nextUnique}" is already assigned to ${dup.rows[0].full_name}.` };
+        }
+      }
+
+      const nextFirst = body.first_name !== undefined ? body.first_name.trim() : (old.first_name ?? '');
+      const nextMiddle = body.middle_name !== undefined ? (body.middle_name?.trim() || '') : (old.middle_name ?? '');
+      const nextLast = body.last_name !== undefined ? body.last_name.trim() : (old.last_name ?? '');
+      const nextFull = composeFullName(nextFirst, nextMiddle, nextLast) || old.full_name;
+
+      const isStaff = old.person_type === 'STAFF';
+      const nextGFirst = isStaff ? null : (body.guardian_first_name !== undefined ? (body.guardian_first_name?.trim() || null) : old.guardian_first_name);
+      const nextGMiddle = isStaff ? null : (body.guardian_middle_name !== undefined ? (body.guardian_middle_name?.trim() || null) : old.guardian_middle_name);
+      const nextGLast = isStaff ? null : (body.guardian_last_name !== undefined ? (body.guardian_last_name?.trim() || null) : old.guardian_last_name);
+      const nextGuardianFull = isStaff ? null : (composeFullName(nextGFirst, nextGMiddle, nextGLast) || old.guardian_name);
+
+      const nextClass = body.class_name !== undefined ? body.class_name.trim() : old.class_name;
+      const nextSection = body.section !== undefined ? (body.section?.trim() || null) : old.section;
+      const classChanged =
+        (nextClass || '').trim().toLowerCase() !== (old.class_name || '').trim().toLowerCase() ||
+        (nextSection || '').trim().toLowerCase() !== (old.section || '').trim().toLowerCase();
+      let nextRoll = isStaff ? null : (body.roll_no !== undefined ? (body.roll_no?.trim() || old.roll_no) : old.roll_no);
+      if (!isStaff && nextClass) {
+        if (classChanged && body.roll_no === undefined) {
+          nextRoll = (await computeNextClassRollNo(client, u.tenantId!, old.institution_id, nextClass, nextSection || '')).nextRollNo;
+        } else if (nextRoll) {
+          const rollConflict = await client.query(
+            `SELECT 1 FROM people
+             WHERE tenant_id = $1 AND institution_id = $2 AND person_type = 'STUDENT' AND is_active = TRUE
+               AND lower(COALESCE(class_name,'')) = lower($3) AND lower(COALESCE(section,'')) = lower($4)
+               AND lower(COALESCE(roll_no,'')) = lower($5) AND id <> $6 LIMIT 1`,
+            [u.tenantId, old.institution_id, nextClass, nextSection || '', nextRoll, id]
+          );
+          if (rollConflict.rowCount) {
+            nextRoll = (await computeNextClassRollNo(client, u.tenantId!, old.institution_id, nextClass, nextSection || '')).nextRollNo;
+          }
+        }
+      }
+      const teacher = !isStaff && nextClass
+        ? await findClassTeacherFor(client, u.tenantId!, old.institution_id, nextClass, nextSection)
+        : null;
+      const nextActive = body.is_active !== undefined ? body.is_active : old.is_active;
+
+      const upd = await client.query(
+        `UPDATE people
+         SET unique_id = $1,
+             full_name = $2,
+             first_name = $3,
+             middle_name = $4,
+             last_name = $5,
+             class_name = $6,
+             section = $7,
+             roll_no = $8,
+             date_of_birth = $9::date,
+             gender = $10,
+             blood_group = $11,
+             phone = $12,
+             guardian_name = $13,
+             guardian_first_name = $14,
+             guardian_middle_name = $15,
+             guardian_last_name = $16,
+             guardian_phone = $17,
+             photo_url = $18,
+             custom_data = $19::jsonb,
+             assigned_teacher_id = $20,
+             is_active = $21,
+             admission_status = CASE WHEN $21 THEN 'ACTIVE' ELSE 'INACTIVE' END,
+             updated_at = now()
+         WHERE id = $22 AND tenant_id = $23
+         RETURNING *`,
+        [
+          nextUnique,
+          nextFull,
+          nextFirst || null,
+          nextMiddle || null,
+          nextLast || null,
+          nextClass || null,
+          nextSection,
+          nextRoll,
+          dobCheck !== null ? dobCheck.iso : old.date_of_birth,
+          body.gender !== undefined ? body.gender : old.gender,
+          body.blood_group !== undefined ? (body.blood_group?.trim().toUpperCase() || null) : old.blood_group,
+          body.phone !== undefined ? (body.phone?.trim() || null) : old.phone,
+          nextGuardianFull,
+          nextGFirst,
+          nextGMiddle,
+          nextGLast,
+          isStaff ? null : (body.guardian_phone !== undefined ? (body.guardian_phone?.trim() || null) : old.guardian_phone),
+          body.photo_url !== undefined ? (body.photo_url || null) : old.photo_url,
+          JSON.stringify(body.custom_data !== undefined ? { ...(old.custom_data ?? {}), ...body.custom_data } : (old.custom_data ?? {})),
+          teacher?.id ?? old.assigned_teacher_id,
+          nextActive,
+          id,
+          u.tenantId
+        ]
+      );
+
+      if (body.is_active !== undefined && body.is_active !== old.is_active) {
+        const linkedUsers = await client.query<{ id: string }>(
+          'UPDATE users SET is_active = $1 WHERE tenant_id = $2 AND linked_person_id = $3 RETURNING id',
+          [nextActive, u.tenantId, id]
+        );
+        if (!nextActive && linkedUsers.rowCount) {
+          await client.query('DELETE FROM refresh_tokens WHERE user_id = ANY($1::uuid[])', [linkedUsers.rows.map((r) => r.id)]);
+        }
+      }
+
+      await writeAuditLog(client, {
+        tenantId: u.tenantId,
+        institutionId: old.institution_id,
+        actorType: 'USER',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: body.is_active !== undefined && body.is_active !== old.is_active
+          ? (nextActive ? 'STUDENT_REACTIVATED' : 'STUDENT_DEACTIVATED')
+          : 'STUDENT_UPDATED',
+        entityType: 'people',
+        entityId: id,
+        oldValue: { full_name: old.full_name, class_name: old.class_name, section: old.section, is_active: old.is_active },
+        newValue: { full_name: nextFull, class_name: nextClass, section: nextSection, is_active: nextActive },
+        ipAddress: req.ip
+      });
+      return { code: 200 as const, student: { ...upd.rows[0], assigned_teacher_name: teacher?.full_name ?? null } };
+    });
+
+    if (out.code !== 200) return reply.code(out.code).send({ error: 'ADMISSION_UPDATE_ERROR', message: out.message });
+    return reply.send({ student: out.student });
+  });
+
+  // Soft Deactivate / Reactivate Student account
+  app.patch('/api/v1/admissions/students/:id/status', { preHandler: [authenticate] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const { is_active } = z.object({ is_active: z.boolean() }).parse(req.body ?? {});
+    const u = req.authUser!;
+    if (!u.isTenantAdmin && !u.isSuperAdmin && !u.isUnitAdmin && !u.permissions.has('*') && !u.permissions.has('admissions.edit') && !u.permissions.has('users.manage')) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing permission to change student account status.' });
+    }
+    const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const oldRes = await client.query('SELECT id, institution_id, person_type, class_name, section, roll_no, full_name, is_active FROM people WHERE id = $1 AND tenant_id = $2 LIMIT 1', [id, u.tenantId]);
+      if (!oldRes.rowCount) return null;
+      const old = oldRes.rows[0];
+      let nextRoll = old.roll_no;
+      if (is_active && old.person_type === 'STUDENT' && old.class_name && old.roll_no) {
+        const conflict = await client.query(
+          `SELECT 1 FROM people WHERE tenant_id = $1 AND institution_id = $2 AND person_type = 'STUDENT' AND is_active = TRUE
+             AND lower(COALESCE(class_name,'')) = lower($3) AND lower(COALESCE(section,'')) = lower($4)
+             AND lower(COALESCE(roll_no,'')) = lower($5) AND id <> $6 LIMIT 1`,
+          [u.tenantId, old.institution_id, old.class_name, old.section || '', old.roll_no, id]
+        );
+        if (conflict.rowCount) {
+          nextRoll = (await computeNextClassRollNo(client, u.tenantId!, old.institution_id, old.class_name, old.section || '')).nextRollNo;
+        }
+      }
+      const upd = await client.query(
+        `UPDATE people
+         SET is_active = $1, roll_no = $2, admission_status = CASE WHEN $1 THEN 'ACTIVE' ELSE 'INACTIVE' END, updated_at = now()
+         WHERE id = $3 AND tenant_id = $4
+         RETURNING *`,
+        [is_active, nextRoll, id, u.tenantId]
+      );
+      const linkedUsers = await client.query<{ id: string }>(
+        'UPDATE users SET is_active = $1 WHERE tenant_id = $2 AND linked_person_id = $3 RETURNING id',
+        [is_active, u.tenantId, id]
+      );
+      if (!is_active && linkedUsers.rowCount) {
+        await client.query('DELETE FROM refresh_tokens WHERE user_id = ANY($1::uuid[])', [linkedUsers.rows.map((r) => r.id)]);
+      }
+      await writeAuditLog(client, {
+        tenantId: u.tenantId,
+        institutionId: old.institution_id,
+        actorType: 'USER',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: is_active ? 'STUDENT_REACTIVATED' : 'STUDENT_DEACTIVATED',
+        entityType: 'people',
+        entityId: id,
+        oldValue: { is_active: old.is_active },
+        newValue: { is_active },
+        ipAddress: req.ip
+      });
+      return upd.rows[0];
+    });
+    if (!out) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Student not found' });
+    return reply.send({ student: out });
   });
 }

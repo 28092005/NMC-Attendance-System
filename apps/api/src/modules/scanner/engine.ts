@@ -221,7 +221,7 @@ export async function processScanEvent(
                   eb.event_name AS event_name,
                   p.id AS p_id, p.full_name AS p_full_name, p.person_type AS p_person_type,
                   p.class_name AS p_class_name, p.section AS p_section, p.photo_url AS p_photo_url,
-                  p.unique_id AS p_unique_id
+                  p.unique_id AS p_unique_id, p.is_active AS p_is_active
            FROM id_cards c
            LEFT JOIN people p ON p.id = c.person_id
            LEFT JOIN event_pass_batches eb ON eb.id = c.event_batch_id
@@ -248,7 +248,7 @@ export async function processScanEvent(
             `SELECT tp.*,
                     p.id AS p_id, p.full_name AS p_full_name, p.person_type AS p_person_type,
                     p.class_name AS p_class_name, p.section AS p_section, p.photo_url AS p_photo_url,
-                    p.unique_id AS p_unique_id
+                    p.unique_id AS p_unique_id, p.is_active AS p_is_active
              FROM temp_id_pool tp
              LEFT JOIN people p ON p.id = tp.assigned_person_id
              WHERE tp.tenant_id=$1 AND tp.institution_id=$2 AND tp.token_hash=$3
@@ -259,7 +259,7 @@ export async function processScanEvent(
             `SELECT tp.*,
                     p.id AS p_id, p.full_name AS p_full_name, p.person_type AS p_person_type,
                     p.class_name AS p_class_name, p.section AS p_section, p.photo_url AS p_photo_url,
-                    p.unique_id AS p_unique_id
+                    p.unique_id AS p_unique_id, p.is_active AS p_is_active
              FROM temp_id_pool tp
              LEFT JOIN people p ON p.id = tp.assigned_person_id
              WHERE tp.tenant_id=$1 AND tp.institution_id=$2 AND upper(tp.pool_code)=upper($3)
@@ -342,7 +342,8 @@ export async function processScanEvent(
             p_class_name: poolRow.p_class_name,
             p_section: poolRow.p_section,
             p_photo_url: poolRow.p_photo_url,
-            p_unique_id: poolRow.p_unique_id || poolRow.assigned_srn
+            p_unique_id: poolRow.p_unique_id || poolRow.assigned_srn,
+            p_is_active: poolRow.p_is_active
           };
           signatureVerified = true;
         }
@@ -358,7 +359,8 @@ export async function processScanEvent(
             class_name: cardRow.p_class_name,
             section: cardRow.p_section,
             photo_url: cardRow.p_photo_url,
-            unique_id: cardRow.p_unique_id
+            unique_id: cardRow.p_unique_id,
+            is_active: cardRow.p_is_active
           };
         }
         meta.visitor_name = cardRow.visitor_name ?? null;
@@ -366,8 +368,11 @@ export async function processScanEvent(
         meta.event_name = cardRow.event_name ?? null;
         meta.guests_allowed = cardRow.guests_allowed ?? 1;
 
-        // 4. Card status checks
-        if (cardRow.status === 'AVAILABLE') {
+        // 4. Card & Account status checks
+        if (personRow && personRow.is_active === false) {
+          outcome = 'BLOCKED_REVOKED';
+          reasonMessage = `${personRow.full_name}'s account is deactivated — attendance & gate access disabled.`;
+        } else if (cardRow.status === 'AVAILABLE') {
           outcome = 'BLOCKED_UNAVAILABLE';
           reasonMessage = `Reusable badge ${cardRow.unique_id} is currently returned/AVAILABLE. Check it out at the Visitor Desk first.`;
         } else if (cardRow.status === 'REPLACED' || cardRow.status === 'DISABLED') {

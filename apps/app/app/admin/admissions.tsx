@@ -1,10 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { BLOOD_GROUP_OPTIONS, composeFullName, GENDER_OPTIONS, normalizeBloodGroup, normalizeClassKey, normalizeDobToIso } from '@campus/shared';
+import { BLOOD_GROUP_OPTIONS, composeFullName, extractIndianPhoneDigits, GENDER_OPTIONS, normalizeBloodGroup, normalizeClassKey, normalizeDobToIso, splitFullNameParts } from '@campus/shared';
 import { API_BASE_URL, apiRequest } from '@/api/client';
+import { AdminPasswordVerifyModal } from '@/components/AdminPasswordVerifyModal';
 import { AppShell } from '@/components/AppShell';
 import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
 import { ClockTimePicker, getCurrentHHMM, getTodayISO } from '@/components/ClockTimePicker';
+import { ConfirmActionModal } from '@/components/ConfirmActionModal';
 import { PhoneField } from '@/components/PhoneField';
 import { Badge, Banner, Button, Card, FormField, LoadingView, SelectField, Toast } from '@/components/ui';
 import { useAuth } from '@/state/AuthContext';
@@ -67,6 +69,17 @@ export default function StudentAdmissionsScreen() {
   const [searchQ, setSearchQ] = useState('');
   const [gradeFilter, setGradeFilter] = useState('ALL');
   const [divFilter, setDivFilter] = useState('ALL');
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
+
+  // Password-verified Edit Modal + Soft Deactivate Confirm Modal for Students
+  const [verifyEditTarget, setVerifyEditTarget] = useState<any | null>(null);
+  const [editModalOpen, setEditModalOpen] = useState(false);
+  const [editingStudent, setEditingStudent] = useState<any | null>(null);
+  const [editForm, setEditForm] = useState<Record<string, string>>({});
+  const [editSaving, setEditSaving] = useState(false);
+  const [editErr, setEditErr] = useState<string | null>(null);
+  const [statusTarget, setStatusTarget] = useState<any | null>(null);
+  const [statusBusy, setStatusBusy] = useState(false);
 
   // Manual Entry Form (default date = today, default time = current time!)
   const [admDate, setAdmDate] = useState(getTodayISO);
@@ -352,7 +365,7 @@ export default function StudentAdmissionsScreen() {
     setLoading(true);
     setErr(null);
     try {
-      const qs = new URLSearchParams({ institutionId: activeInstitution.id, personType: 'ALL' });
+      const qs = new URLSearchParams({ institutionId: activeInstitution.id, personType: 'ALL', status: statusFilter });
       if (searchQ.trim()) qs.set('search', searchQ.trim());
       if (gradeFilter !== 'ALL') qs.set('className', gradeFilter);
       if (divFilter !== 'ALL') qs.set('section', divFilter);
@@ -384,11 +397,119 @@ export default function StudentAdmissionsScreen() {
     } finally {
       setLoading(false);
     }
-  }, [activeInstitution?.id, searchQ, gradeFilter, divFilter]);
+  }, [activeInstitution?.id, searchQ, gradeFilter, divFilter, statusFilter]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll]);
+
+  const openStudentEditAfterVerify = (st: any) => {
+    const pSplit = splitFullNameParts(st.full_name || '', 'three');
+    const gSplit = splitFullNameParts(st.guardian_name || '', 'three');
+    const dobParsed = normalizeDobToIso(st.date_of_birth || '');
+    setEditingStudent(st);
+    setEditForm({
+      unique_id: st.unique_id || '',
+      first_name: st.first_name || pSplit.first || '',
+      middle_name: st.middle_name || pSplit.middle || '',
+      last_name: st.last_name || pSplit.last || '',
+      class_name: st.class_name || '',
+      section: st.section || '',
+      roll_no: st.roll_no || '',
+      date_of_birth: dobParsed.iso || '',
+      gender: (st.gender || '').toUpperCase(),
+      blood_group: (st.blood_group || '').toUpperCase(),
+      phone: extractIndianPhoneDigits(st.phone),
+      guardian_first_name: st.guardian_first_name || gSplit.first || '',
+      guardian_middle_name: st.guardian_middle_name || gSplit.middle || '',
+      guardian_last_name: st.guardian_last_name || gSplit.last || '',
+      guardian_phone: extractIndianPhoneDigits(st.guardian_phone)
+    });
+    setEditErr(null);
+    setEditModalOpen(true);
+  };
+
+  const saveStudentEdit = async () => {
+    if (!editingStudent) return;
+    setEditErr(null);
+    if (!editForm.first_name?.trim() || !editForm.last_name?.trim()) {
+      setEditErr('Required (*): First Name and Last Name cannot be empty.');
+      return;
+    }
+    if (editingStudent.person_type !== 'STAFF' && !editForm.class_name?.trim()) {
+      setEditErr('Required (*): Grade / Class is required for students.');
+      return;
+    }
+    let normalizedDob: string | null = null;
+    if (editForm.date_of_birth?.trim()) {
+      const dobRes = normalizeDobToIso(editForm.date_of_birth.trim());
+      if (dobRes.error || !dobRes.iso) {
+        setEditErr(dobRes.error || 'Date of Birth must be a valid past/today date in DD-MM-YYYY format.');
+        return;
+      }
+      normalizedDob = dobRes.iso;
+    }
+    if (editForm.phone?.trim() && editForm.phone.replace(/\D/g, '').length !== 10) {
+      setEditErr('Phone number must be exactly 10 digits (excluding +91).');
+      return;
+    }
+    if (editForm.guardian_phone?.trim() && editForm.guardian_phone.replace(/\D/g, '').length !== 10) {
+      setEditErr('Parent / Guardian Phone must be exactly 10 digits (excluding +91).');
+      return;
+    }
+
+    setEditSaving(true);
+    try {
+      await apiRequest(`/api/v1/admissions/students/${editingStudent.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          unique_id: editForm.unique_id?.trim().toUpperCase(),
+          first_name: editForm.first_name.trim(),
+          middle_name: editForm.middle_name?.trim() || null,
+          last_name: editForm.last_name.trim(),
+          class_name: editForm.class_name?.trim() || '',
+          section: editForm.section?.trim() || null,
+          roll_no: editForm.roll_no?.trim() || null,
+          date_of_birth: normalizedDob,
+          gender: ['MALE', 'FEMALE', 'OTHER'].includes((editForm.gender || '').toUpperCase()) ? editForm.gender.toUpperCase() : null,
+          blood_group: normalizeBloodGroup(editForm.blood_group),
+          phone: editForm.phone?.trim() ? `+91-${editForm.phone.trim()}` : null,
+          guardian_first_name: editForm.guardian_first_name?.trim() || null,
+          guardian_middle_name: editForm.guardian_middle_name?.trim() || null,
+          guardian_last_name: editForm.guardian_last_name?.trim() || null,
+          guardian_phone: editForm.guardian_phone?.trim() ? `+91-${editForm.guardian_phone.trim()}` : null
+        })
+      });
+      setToast(`Updated ${editForm.first_name.trim()} ${editForm.last_name.trim()}!`);
+      setEditModalOpen(false);
+      setEditingStudent(null);
+      await loadAll();
+    } catch (e: any) {
+      setEditErr(e?.message || 'Could not save changes.');
+    } finally {
+      setEditSaving(false);
+    }
+  };
+
+  const confirmToggleStudentStatus = async () => {
+    if (!statusTarget) return;
+    setStatusBusy(true);
+    setErr(null);
+    try {
+      const nextActive = statusTarget.is_active === false;
+      await apiRequest(`/api/v1/admissions/students/${statusTarget.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: nextActive })
+      });
+      setToast(`${statusTarget.full_name} account ${nextActive ? 'reactivated' : 'deactivated'}.`);
+      setStatusTarget(null);
+      await loadAll();
+    } catch (e: any) {
+      setErr(e?.message || 'Failed to update account status.');
+    } finally {
+      setStatusBusy(false);
+    }
+  };
 
   // Auto-generate next unique Roll No (locked / non-editable for Students) whenever Grade or Section changes
   const computeAutoRoll = useCallback(
@@ -1175,8 +1296,8 @@ export default function StudentAdmissionsScreen() {
             </View>
 
             {personType === 'STUDENT' && form.class_name?.trim() ? (
-              <View style={{ padding: 10, borderRadius: 8, marginBottom: 10, backgroundColor: matchedTeacher ? '#F0FDFA' : '#FEF3C7', borderWidth: 1, borderColor: matchedTeacher ? '#0D9488' : '#F59E0B' }}>
-                <Text style={{ fontSize: 12.5, fontWeight: '800', color: matchedTeacher ? '#0F766E' : '#92400E' }}>
+              <View style={{ padding: 10, borderRadius: 8, marginBottom: 10, backgroundColor: matchedTeacher ? '#F0FDFA' : '#F8FAFC', borderWidth: 1, borderColor: matchedTeacher ? '#0D9488' : '#CBD5E1' }}>
+                <Text style={{ fontSize: 12.5, fontWeight: '700', color: matchedTeacher ? '#0F766E' : '#475569' }}>
                   {matchedTeacher
                     ? `✓ Auto-Assigned Class Teacher: ${matchedTeacher.full_name}`
                     : `No Class Teacher assigned for ${form.class_name}${form.section ? `-${form.section}` : ''} yet — assign one in Staff Logins anytime.`}
@@ -1188,7 +1309,10 @@ export default function StudentAdmissionsScreen() {
           ) : null}
 
           <Card>
-            <Text style={styles.secTitle}>Admitted Students ({students.length})</Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+              <Text style={[styles.secTitle, { marginBottom: 0 }]}>Students &amp; Records Directory ({students.length})</Text>
+              <Button label="Download Roster CSV" variant="outline" onPress={() => downloadCsvFile('export', 'student-admissions-roster.csv')} />
+            </View>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10, alignItems: 'center' }}>
               <TextInput
                 value={searchQ}
@@ -1197,10 +1321,20 @@ export default function StudentAdmissionsScreen() {
                 placeholderTextColor="#94A3B8"
                 style={{ flex: 1, minWidth: 220, borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, color: '#0F172A', backgroundColor: '#FFFFFF' }}
               />
-              <Button label="Download Roster CSV" variant="outline" onPress={() => downloadCsvFile('export', 'student-admissions-roster.csv')} />
+              {(['ALL', 'ACTIVE', 'INACTIVE'] as const).map((stOpt) => (
+                <Pressable
+                  key={`st-${stOpt}`}
+                  onPress={() => setStatusFilter(stOpt)}
+                  style={[styles.chip, statusFilter === stOpt && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}
+                >
+                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: statusFilter === stOpt ? '#FFFFFF' : '#334155' }}>
+                    {stOpt === 'ALL' ? 'All Status' : stOpt === 'ACTIVE' ? 'Active' : 'Deactivated'}
+                  </Text>
+                </Pressable>
+              ))}
             </View>
 
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
               <Text style={{ fontSize: 12, fontWeight: '700', color: '#64748B', alignSelf: 'center' }}>Grade:</Text>
               {['ALL', ...grades].map((g) => (
                 <Pressable key={`g-${g}`} onPress={() => setGradeFilter(g)} style={[styles.chip, gradeFilter === g && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}>
@@ -1227,33 +1361,87 @@ export default function StudentAdmissionsScreen() {
                 message="No campus unit selected. If you switched to Super Admin in another tab, please sign back in as an Organization Admin to manage admissions."
               />
             ) : students.length === 0 ? (
-              <Text style={{ color: '#64748B', fontSize: 13 }}>No students match your filters yet.</Text>
+              <Text style={{ color: '#64748B', fontSize: 13 }}>No records match your filters yet.</Text>
             ) : (
-              students.map((st) => (
-                <View key={st.id} style={styles.row}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1, minWidth: 180 }}>
-                    {st.photo_url ? (
-                      Platform.OS === 'web' ? (
-                        React.createElement('img', {
-                          src: st.photo_url,
-                          alt: st.full_name,
-                          style: { width: 34, height: 40, borderRadius: 6, objectFit: 'cover', display: 'block', backgroundColor: '#E2E8F0', flexShrink: 0 }
-                        })
-                      ) : (
-                        <Image source={{ uri: st.photo_url }} style={{ width: 34, height: 40, borderRadius: 6 }} />
-                      )
-                    ) : null}
-                    <View style={{ flex: 1 }}>
-                      <Text style={{ fontWeight: '800', color: '#0F2747' }}>{st.full_name} {st.roll_no ? `(#${st.roll_no})` : ''}</Text>
-                      <Text style={{ fontSize: 12, color: '#475569' }}>
-                        SRN: {st.unique_id} · Class: {st.class_name || '—'}{st.section ? `-${st.section}` : ''}
-                        {st.guardian_phone ? ` · Parent: ${st.guardian_phone}` : ''}
-                      </Text>
-                    </View>
+              <ScrollView horizontal showsHorizontalScrollIndicator>
+                <View style={{ minWidth: 920, width: '100%' }}>
+                  <View style={styles.thead}>
+                    <Text style={[styles.th, { width: 205 }]}>STUDENT / NAME</Text>
+                    <Text style={[styles.th, { width: 125 }]}>SRN / ROLL NO</Text>
+                    <Text style={[styles.th, { width: 155 }]}>CLASS &amp; TEACHER</Text>
+                    <Text style={[styles.th, { width: 145 }]}>CONTACT</Text>
+                    <Text style={[styles.th, { width: 100 }]}>STATUS</Text>
+                    <Text style={[styles.th, { flex: 1, minWidth: 190, textAlign: 'right' }]}>ACTIONS</Text>
                   </View>
-                  <Badge label={st.assigned_teacher_name ? `👩‍🏫 ${st.assigned_teacher_name}` : 'No Class Teacher'} color={st.assigned_teacher_name ? '#0D9488' : '#64748B'} />
+                  {students.map((st) => {
+                    const activeAcc = st.is_active !== false;
+                    return (
+                      <View key={st.id} style={styles.tr}>
+                        <View style={{ width: 205, flexDirection: 'row', alignItems: 'center', gap: 10, paddingRight: 8 }}>
+                          {st.photo_url && /^(https?:\/\/|\/|data:image\/)/i.test(String(st.photo_url)) ? (
+                            Platform.OS === 'web' ? (
+                              React.createElement('img', {
+                                src: st.photo_url,
+                                alt: st.full_name,
+                                style: { width: 34, height: 38, borderRadius: 6, objectFit: 'cover', display: 'block', backgroundColor: '#E2E8F0', flexShrink: 0 }
+                              })
+                            ) : (
+                              <Image source={{ uri: st.photo_url }} style={{ width: 34, height: 38, borderRadius: 6 }} />
+                            )
+                          ) : (
+                            <View style={{ width: 34, height: 38, borderRadius: 6, backgroundColor: '#E2E8F0', alignItems: 'center', justifyContent: 'center' }}>
+                              <Text style={{ fontSize: 11, fontWeight: '800', color: '#475569' }}>
+                                {(st.full_name || 'S').slice(0, 2).toUpperCase()}
+                              </Text>
+                            </View>
+                          )}
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text style={{ fontWeight: '800', color: '#0F2747' }} numberOfLines={1}>{st.full_name}</Text>
+                            <Text style={{ fontSize: 11.5, color: '#64748B' }} numberOfLines={1}>
+                              {st.person_type === 'STAFF' ? 'Staff' : 'Student'}{st.gender ? ` · ${st.gender}` : ''}
+                            </Text>
+                          </View>
+                        </View>
+                        <View style={{ width: 125, paddingRight: 8 }}>
+                          <Text style={{ fontWeight: '700', color: '#0F172A', fontSize: 12.5 }}>{st.unique_id}</Text>
+                          <Text style={{ fontSize: 11.5, color: '#64748B' }}>{st.roll_no ? `Roll #${st.roll_no}` : '—'}</Text>
+                        </View>
+                        <View style={{ width: 155, paddingRight: 8 }}>
+                          <Text style={{ fontWeight: '700', color: '#0F172A', fontSize: 12.5 }}>
+                            {st.class_name || '—'}{st.section ? `-${st.section}` : ''}
+                          </Text>
+                          <Text style={{ fontSize: 11.5, color: st.assigned_teacher_name ? '#0F766E' : '#64748B' }} numberOfLines={1}>
+                            {st.assigned_teacher_name ? `Teacher: ${st.assigned_teacher_name}` : 'Unassigned'}
+                          </Text>
+                        </View>
+                        <View style={{ width: 145, paddingRight: 8 }}>
+                          <Text style={{ fontSize: 12, color: '#334155' }} numberOfLines={1}>
+                            {st.guardian_phone || st.phone || '—'}
+                          </Text>
+                          <Text style={{ fontSize: 11, color: '#64748B' }} numberOfLines={1}>
+                            {st.guardian_name || '—'}
+                          </Text>
+                        </View>
+                        <View style={{ width: 100, paddingRight: 8 }}>
+                          <Badge label={activeAcc ? 'Active' : 'Deactivated'} color={activeAcc ? '#16A34A' : '#DC2626'} />
+                        </View>
+                        <View style={{ flex: 1, minWidth: 190, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6 }}>
+                          {canCreateAdmission || canEditFormat ? (
+                            <>
+                              <Button label="Edit" variant="outline" onPress={() => setVerifyEditTarget(st)} />
+                              <Button
+                                label={activeAcc ? 'Deactivate' : 'Reactivate'}
+                                variant={activeAcc ? 'danger' : 'accent'}
+                                onPress={() => setStatusTarget(st)}
+                              />
+                            </>
+                          ) : null}
+                        </View>
+                      </View>
+                    );
+                  })}
                 </View>
-              ))
+              </ScrollView>
             )}
           </Card>
         </View>
@@ -1315,7 +1503,7 @@ export default function StudentAdmissionsScreen() {
                   <Text style={{ flex: 1, fontWeight: '700', color: '#0F172A' }}>{f.label} <Text style={{ color: '#64748B', fontSize: 11 }}>({f.key})</Text></Text>
                   <Button label={inc ? '✓ Included' : '+ Include'} variant={inc ? 'accent' : 'outline'} onPress={() => setColumns((cur) => (cur.includes(f.key) ? cur.filter((x) => x !== f.key) : [...cur, f.key]))} />
                   {inc ? (
-                    <Button label={req ? '* Required' : 'Optional'} variant={req ? 'danger' : 'outline'} onPress={() => setRequiredCols((cur) => (cur.includes(f.key) ? cur.filter((x) => x !== f.key) : [...cur, f.key]))} />
+                    <Button label={req ? '* Required' : 'Optional'} variant={req ? 'primary' : 'outline'} onPress={() => setRequiredCols((cur) => (cur.includes(f.key) ? cur.filter((x) => x !== f.key) : [...cur, f.key]))} />
                   ) : null}
                 </View>
               );
@@ -1479,6 +1667,119 @@ export default function StudentAdmissionsScreen() {
         </View>
       </Modal>
 
+      <AdminPasswordVerifyModal
+        visible={Boolean(verifyEditTarget)}
+        targetLabel={verifyEditTarget ? `${verifyEditTarget.full_name} (${verifyEditTarget.unique_id})` : undefined}
+        onCancel={() => setVerifyEditTarget(null)}
+        onVerified={() => {
+          const target = verifyEditTarget;
+          setVerifyEditTarget(null);
+          if (target) openStudentEditAfterVerify(target);
+        }}
+      />
+
+      <ConfirmActionModal
+        visible={Boolean(statusTarget)}
+        title={statusTarget?.is_active === false ? 'Reactivate Account' : 'Deactivate Account'}
+        message={
+          statusTarget?.is_active === false
+            ? `Are you sure you want to reactivate ${statusTarget?.full_name}'s account? They will regain attendance and portal access.`
+            : `Are you sure you want to deactivate ${statusTarget?.full_name}'s account? Attendance marking and portal login will be disabled while historical records are preserved.`
+        }
+        confirmLabel={statusTarget?.is_active === false ? 'Reactivate' : 'Deactivate'}
+        confirmVariant={statusTarget?.is_active === false ? 'accent' : 'danger'}
+        busy={statusBusy}
+        onCancel={() => setStatusTarget(null)}
+        onConfirm={() => void confirmToggleStudentStatus()}
+      />
+
+      <Modal visible={editModalOpen} transparent animationType="fade" onRequestClose={() => setEditModalOpen(false)}>
+        <Pressable style={{ flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.58)', justifyContent: 'center', alignItems: 'center', padding: 14 }} onPress={() => setEditModalOpen(false)}>
+          <Pressable style={{ width: '100%', maxWidth: 720, maxHeight: '92%', backgroundColor: '#FFFFFF', borderRadius: 14, overflow: 'hidden', borderWidth: 1, borderColor: '#CBD5E1' }} onPress={() => {}}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 18, paddingVertical: 14, borderBottomWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#F8FAFC' }}>
+              <Text style={{ fontSize: 17, fontWeight: '800', color: '#0F2747' }}>
+                Edit {editingStudent?.person_type === 'STAFF' ? 'Staff' : 'Student'} — {editingStudent?.unique_id}
+              </Text>
+              <Button label="Cancel" variant="outline" onPress={() => setEditModalOpen(false)} />
+            </View>
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: 18, gap: 10 }}>
+              {editErr ? <Banner message={editErr} tone="error" /> : null}
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                <View style={{ flex: 1, minWidth: 170 }}>
+                  <FormField label="SRN / ID" required value={editForm.unique_id ?? ''} onChangeText={(v) => setEditForm((c) => ({ ...c, unique_id: v.toUpperCase() }))} />
+                </View>
+                {editingStudent?.person_type !== 'STAFF' ? (
+                  <>
+                    <View style={{ flex: 1, minWidth: 140 }}>
+                      <FormField label="Grade / Class" required value={editForm.class_name ?? ''} onChangeText={(v) => setEditForm((c) => ({ ...c, class_name: v }))} />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 120 }}>
+                      <FormField label="Division / Section" value={editForm.section ?? ''} onChangeText={(v) => setEditForm((c) => ({ ...c, section: v }))} />
+                    </View>
+                    <View style={{ flex: 0.8, minWidth: 110 }}>
+                      <FormField label="Roll No" value={editForm.roll_no ?? ''} onChangeText={(v) => setEditForm((c) => ({ ...c, roll_no: v }))} />
+                    </View>
+                  </>
+                ) : null}
+              </View>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                <View style={{ flex: 1, minWidth: 170 }}>
+                  <FormField label="First Name" required value={editForm.first_name ?? ''} onChangeText={(v) => setEditForm((c) => ({ ...c, first_name: v }))} />
+                </View>
+                <View style={{ flex: 1, minWidth: 160 }}>
+                  <FormField label="Middle Name" value={editForm.middle_name ?? ''} onChangeText={(v) => setEditForm((c) => ({ ...c, middle_name: v }))} />
+                </View>
+                <View style={{ flex: 1, minWidth: 170 }}>
+                  <FormField label="Last Name" required value={editForm.last_name ?? ''} onChangeText={(v) => setEditForm((c) => ({ ...c, last_name: v }))} />
+                </View>
+              </View>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                <View style={{ flex: 1, minWidth: 170 }}>
+                  <SelectField label="Gender" value={editForm.gender ?? ''} placeholder="Select Gender" options={[...GENDER_OPTIONS]} onChangeValue={(v) => setEditForm((c) => ({ ...c, gender: v }))} />
+                </View>
+                <View style={{ flex: 1, minWidth: 170 }}>
+                  <SelectField label="Blood Group" value={editForm.blood_group ?? ''} placeholder="Select Blood Group" options={[...BLOOD_GROUP_OPTIONS]} onChangeValue={(v) => setEditForm((c) => ({ ...c, blood_group: v }))} />
+                </View>
+                <View style={{ flex: 1, minWidth: 190 }}>
+                  <CalendarDatePickerField
+                    label="Date of Birth (DD-MM-YYYY)"
+                    value={editForm.date_of_birth ?? ''}
+                    onChange={(v) => setEditForm((c) => ({ ...c, date_of_birth: v }))}
+                    displayFormat="dd-mm-yyyy"
+                    minYear={1940}
+                    maxYear={new Date().getFullYear()}
+                    maxDate={getTodayISO()}
+                    allowManualTyping
+                    placeholder="DD-MM-YYYY"
+                  />
+                </View>
+              </View>
+              <PhoneField label="Student / Contact Phone" value={editForm.phone ?? ''} onChangeDigits={(d) => setEditForm((c) => ({ ...c, phone: d }))} />
+              {editingStudent?.person_type !== 'STAFF' ? (
+                <>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+                    <View style={{ flex: 1, minWidth: 170 }}>
+                      <FormField label="Parent First Name" value={editForm.guardian_first_name ?? ''} onChangeText={(v) => setEditForm((c) => ({ ...c, guardian_first_name: v }))} />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 160 }}>
+                      <FormField label="Parent Middle Name" value={editForm.guardian_middle_name ?? ''} onChangeText={(v) => setEditForm((c) => ({ ...c, guardian_middle_name: v }))} />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 170 }}>
+                      <FormField label="Parent Last Name" value={editForm.guardian_last_name ?? ''} onChangeText={(v) => setEditForm((c) => ({ ...c, guardian_last_name: v }))} />
+                    </View>
+                  </View>
+                  <PhoneField label="Parent / Guardian Phone" value={editForm.guardian_phone ?? ''} onChangeDigits={(d) => setEditForm((c) => ({ ...c, guardian_phone: d }))} />
+                </>
+              ) : null}
+              <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 10, paddingTop: 8 }}>
+                <Button label="Cancel" variant="outline" onPress={() => setEditModalOpen(false)} />
+                <Button label="Save Changes" variant="primary" loading={editSaving} onPress={() => void saveStudentEdit()} />
+              </View>
+            </ScrollView>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
       <Toast message={toast} onDismiss={() => setToast(null)} />
     </AppShell>
   );
@@ -1488,5 +1789,8 @@ const styles = StyleSheet.create({
   secTitle: { fontSize: 16, fontWeight: '800', color: '#0F2747', marginBottom: 10 },
   tabPill: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: 999, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFFFFF' },
   chip: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 999, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFFFFF' },
+  thead: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10, paddingHorizontal: 10, backgroundColor: '#F8FAFC', borderTopWidth: 1, borderBottomWidth: 1, borderColor: '#E2E8F0' },
+  th: { fontSize: 11, fontWeight: '800', color: '#64748B', letterSpacing: 0.5 },
+  tr: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, paddingHorizontal: 10, borderBottomWidth: 1, borderColor: '#E2E8F0' },
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, paddingVertical: 9, borderBottomWidth: 1, borderColor: '#E2E8F0' }
 });

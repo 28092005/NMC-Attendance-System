@@ -143,7 +143,7 @@ function normalizeTplFromApi(raw: any, cat: CardCategory): CardTemplateState {
     show_fields: Array.isArray(raw.show_fields) && raw.show_fields.length > 0 ? raw.show_fields : fallback.show_fields,
     back_fields: Array.isArray(raw.back_fields) ? raw.back_fields : fallback.back_fields,
     primary_color: raw.primary_color || '#0F2747',
-    accent_color: raw.accent_color || (cat === 'QR_ID' ? '#EA580C' : '#0D9488'),
+    accent_color: raw.accent_color || '#0D9488',
     qr_size_mm: Math.max(25, Number(raw.qr_size_mm) || fallback.qr_size_mm || 26),
     quiet_zone_modules: Math.max(4, Number(raw.quiet_zone_modules) || 4),
     show_cut_lines: raw.show_cut_lines !== false,
@@ -1683,7 +1683,7 @@ export default function IdCardsScreen() {
                     <Text style={styles.secTitle}>Bulk Import & Issue Permanent QR ID Cards (EC-H)</Text>
                     <Text style={{ fontSize: 12, color: '#64748B' }}>
                       Follow the 4 quick steps below to import Students or Staff and generate long-term laminated QR ID cards.{' '}
-                      <Text onPress={() => setTab('temp')} style={{ color: '#EA580C', fontWeight: '800', textDecorationLine: 'underline' }}>
+                      <Text onPress={() => setTab('temp')} style={{ color: '#0D9488', fontWeight: '800', textDecorationLine: 'underline' }}>
                         Need a 1-day temp pass? Go to Tab 4 →
                       </Text>
                     </Text>
@@ -2196,7 +2196,7 @@ export default function IdCardsScreen() {
                   ) : null}
 
                   {reissueTarget ? (
-                    <View style={{ borderWidth: 2, borderColor: '#EA580C', borderRadius: 10, padding: 12, marginBottom: 12, backgroundColor: '#FFF7ED' }}>
+                    <View style={{ borderWidth: 1.5, borderColor: '#0D9488', borderRadius: 10, padding: 12, marginBottom: 12, backgroundColor: '#F8FAFC' }}>
                       <Text style={{ fontWeight: '800', color: '#0F2747', marginBottom: 6 }}>Reissue Permanent QR for {reissueTarget.full_name}</Text>
                       <Text style={{ fontSize: 11.5, color: '#64748B', marginBottom: 8 }}>Select a reason (or tap <b>+ Add Reason</b> / ✎ to customize the list):</Text>
                       <View style={[styles.pillRow, { alignItems: 'center' }]}>
@@ -2230,12 +2230,12 @@ export default function IdCardsScreen() {
                             );
                           }
                           return (
-                            <View key={r} style={[styles.reasonChipWrap, active && { backgroundColor: '#EA580C', borderColor: '#EA580C' }]}>
+                            <View key={r} style={[styles.reasonChipWrap, active && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}>
                               <Pressable onPress={() => setReissueReason(r)} style={{ paddingHorizontal: 8, paddingVertical: 5 }}>
                                 <Text style={{ fontWeight: '700', fontSize: 12, color: active ? '#FFF' : '#334155' }}>{label}</Text>
                               </Pressable>
                               <Pressable onPress={() => setEditingReason({ scope: 'PERM', oldVal: r, draft: label })} style={{ paddingHorizontal: 4 }}>
-                                <Text style={{ fontSize: 11, color: active ? '#FFEDD5' : '#64748B' }}>✎</Text>
+                                <Text style={{ fontSize: 11, color: active ? '#CBD5E1' : '#64748B' }}>✎</Text>
                               </Pressable>
                               {permReasons.length > 1 ? (
                                 <Pressable
@@ -2246,7 +2246,7 @@ export default function IdCardsScreen() {
                                   }}
                                   style={{ paddingRight: 6 }}
                                 >
-                                  <Text style={{ fontSize: 11, fontWeight: '900', color: active ? '#FFEDD5' : '#DC2626' }}>✕</Text>
+                                  <Text style={{ fontSize: 11, fontWeight: '900', color: active ? '#FCA5A5' : '#DC2626' }}>✕</Text>
                                 </Pressable>
                               ) : null}
                             </View>

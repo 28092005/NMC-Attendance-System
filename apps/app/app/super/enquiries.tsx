@@ -8,14 +8,14 @@ import { Badge, Banner, Button, Card, LoadingView, Toast } from '@/components/ui
 import { useTheme } from '@/theme/ThemeContext';
 
 const ENQ_STATUSES = [
-  { key: 'NEW', label: 'New', color: '#EA580C' },
+  { key: 'NEW', label: 'New', color: '#4F46E5' },
   { key: 'CONTACTED', label: 'Contacted', color: '#0284C7' },
   { key: 'ONBOARD', label: 'Onboard', color: '#16A34A' },
   { key: 'NOT_INTERESTED', label: 'Not Interested', color: '#64748B' }
 ] as const;
 
 const DEMO_STATUSES = [
-  { key: 'NEW', label: 'New', color: '#EA580C' },
+  { key: 'NEW', label: 'New', color: '#4F46E5' },
   { key: 'SCHEDULED', label: 'Scheduled', color: '#0284C7' },
   { key: 'COMPLETED', label: 'Completed', color: '#0F2747' },
   { key: 'ACCEPTED', label: 'Accepted', color: '#16A34A' },

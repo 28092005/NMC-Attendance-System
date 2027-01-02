@@ -222,6 +222,67 @@ export function registerAttendanceRoutes(app: FastifyInstance): void {
     return reply.code(201).send(row);
   });
 
+  // 2c. Rename / Edit a class/section across custom_classes, people, rolls, and leave requests
+  app.patch('/api/v1/attendance/classes', { preHandler: [authenticate] }, async (req, reply) => {
+    const body = z
+      .object({
+        institution_id: z.string().uuid(),
+        old_class_section: z.string().trim().min(1).max(60),
+        new_class_section: z.string().trim().min(1).max(60)
+      })
+      .parse(req.body ?? {});
+    const u = req.authUser!;
+    if (!hasAnyPerm(u, ['settings.update', 'institutions.update', 'attendance.unlock', 'admissions.edit'])) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only Admin or Principal can edit classes.' });
+    }
+    const oldClean = body.old_class_section.replace(/\s+/g, ' ').trim();
+    const newClean = body.new_class_section.replace(/\s+/g, ' ').trim();
+    const splitParts = newClean.includes('-') ? newClean.split('-') : [newClean, ''];
+    const newClassName = splitParts[0].trim();
+    const newSection = splitParts.slice(1).join('-').trim() || null;
+
+    await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      await client.query(
+        `INSERT INTO custom_classes (tenant_id, institution_id, class_section, created_by)
+         VALUES ($1,$2,$3,$4)
+         ON CONFLICT (tenant_id, institution_id, class_section) DO NOTHING`,
+        [u.tenantId, body.institution_id, newClean, u.id]
+      );
+      await client.query(
+        `DELETE FROM custom_classes WHERE tenant_id = $1 AND institution_id = $2 AND class_section = $3 AND $3 <> $4`,
+        [u.tenantId, body.institution_id, oldClean, newClean]
+      );
+      await client.query(
+        `UPDATE people
+         SET class_name = $1, section = $2, updated_at = now()
+         WHERE tenant_id = $3 AND institution_id = $4 AND person_type = 'STUDENT'
+           AND TRIM(COALESCE(class_name, 'Unassigned') || CASE WHEN COALESCE(section, '') <> '' THEN '-' || section ELSE '' END) = $5`,
+        [newClassName, newSection, u.tenantId, body.institution_id, oldClean]
+      );
+      await client.query(
+        `UPDATE class_rolls SET class_section = $1 WHERE tenant_id = $2 AND institution_id = $3 AND class_section = $4`,
+        [newClean, u.tenantId, body.institution_id, oldClean]
+      );
+      await client.query(
+        `UPDATE staff_leave_requests SET class_section = $1 WHERE tenant_id = $2 AND institution_id = $3 AND class_section = $4`,
+        [newClean, u.tenantId, body.institution_id, oldClean]
+      );
+      await writeAuditLog(client, {
+        tenantId: u.tenantId,
+        institutionId: body.institution_id,
+        actorType: 'USER',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: 'CLASS_RENAMED',
+        entityType: 'custom_classes',
+        newValue: { old_class_section: oldClean, new_class_section: newClean },
+        ipAddress: req.ip
+      });
+    });
+
+    return reply.send({ ok: true, old_class_section: oldClean, new_class_section: newClean });
+  });
+
   // 3. Load / Create Class Attendance Roll pre-synced with today's live QR gate scans
   app.get('/api/v1/attendance/rolls', { preHandler: [authenticate] }, async (req, reply) => {
     const q = z

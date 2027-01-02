@@ -25,6 +25,14 @@ export default function InstitutionsScreen() {
   const [dupAddr, setDupAddr] = useState('');
   const [duplicating, setDuplicating] = useState(false);
 
+  // Edit Unit state
+  const [editTarget, setEditTarget] = useState<any | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editCode, setEditCode] = useState('');
+  const [editType, setEditType] = useState<(typeof UNIT_TYPES)[number]>('SCHOOL');
+  const [editCustomType, setEditCustomType] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
+
   // Delete Unit state
   const [deleteTarget, setDeleteTarget] = useState<any | null>(null);
   const [deleteNeedsForce, setDeleteNeedsForce] = useState(false);
@@ -33,10 +41,67 @@ export default function InstitutionsScreen() {
 
   const openDuplicate = (inst: any) => {
     setDeleteTarget(null);
+    setEditTarget(null);
     setDupTarget(inst);
     setDupName(`${inst.name} — Branch 2`);
     setDupCode(`${inst.code}_B2`);
     setDupAddr('');
+  };
+
+  const openEditUnit = (inst: any) => {
+    setDeleteTarget(null);
+    setDupTarget(null);
+    setEditTarget(inst);
+    setEditName(inst.name || '');
+    setEditCode(inst.code || '');
+    setEditType((inst.unit_type || 'SCHOOL') as (typeof UNIT_TYPES)[number]);
+    setEditCustomType(inst.custom_unit_type || '');
+  };
+
+  const saveEditUnit = async () => {
+    if (!editTarget || editName.trim().length < 2 || editCode.trim().length < 2) {
+      setErr('Unit Name and Unit Code must be at least 2 characters.');
+      return;
+    }
+    if (editType === 'OTHER' && editCustomType.trim().length < 2) {
+      setErr('Enter Custom Unit Type Name (min 2 characters).');
+      return;
+    }
+    setSavingEdit(true);
+    setErr(null);
+    try {
+      await apiRequest(`/api/v1/institutions/${editTarget.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: editName.trim(),
+          code: editCode.trim().toUpperCase(),
+          unit_type: editType,
+          custom_unit_type: editType === 'OTHER' ? editCustomType.trim() : null
+        })
+      });
+      setToast(`Updated unit "${editName.trim()}"`);
+      setEditTarget(null);
+      await refreshInstitutions();
+    } catch (e: any) {
+      setErr(e?.message || 'Failed to update unit.');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
+  const toggleUnitActive = async (inst: any) => {
+    setErr(null);
+    try {
+      const nextActive = inst.is_active === false;
+      await apiRequest(`/api/v1/institutions/${inst.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: nextActive })
+      });
+      setToast(`${inst.name} ${nextActive ? 'reactivated' : 'deactivated'}.`);
+      await refreshInstitutions();
+    } catch (e: any) {
+      setErr(e?.message || 'Failed to change unit status.');
+    }
   };
 
   const confirmDeleteUnit = async (force = false) => {
@@ -143,13 +208,21 @@ export default function InstitutionsScreen() {
                 label={i.unit_type === 'OTHER' && i.custom_unit_type ? String(i.custom_unit_type).toUpperCase() : i.unit_type.replace('_', ' ')}
                 color={theme.accent}
               />
+              <Badge label={i.is_active === false ? 'Deactivated' : 'Active'} color={i.is_active === false ? '#DC2626' : '#16A34A'} />
+              <Button label="Edit" variant="outline" onPress={() => openEditUnit(i)} />
               <Button label="Duplicate Unit" variant="outline" onPress={() => openDuplicate(i)} />
+              <Button
+                label={i.is_active === false ? 'Reactivate' : 'Deactivate'}
+                variant={i.is_active === false ? 'accent' : 'danger'}
+                onPress={() => void toggleUnitActive(i)}
+              />
               {institutions.length > 1 ? (
                 <Button
                   label="Delete"
                   variant="danger"
                   onPress={() => {
                     setDupTarget(null);
+                    setEditTarget(null);
                     setDeleteNeedsForce(false);
                     setDeleteWarning(null);
                     setDeleteTarget(i);
@@ -185,6 +258,46 @@ export default function InstitutionsScreen() {
                 setDeleteWarning(null);
               }}
             />
+          </View>
+        </Card>
+      ) : null}
+
+      {editTarget ? (
+        <Card style={{ borderColor: theme.primary, borderWidth: 1.5 }}>
+          <Text style={{ fontSize: 16, fontWeight: '800', color: theme.primary, marginBottom: 8 }}>
+            Edit Unit: {editTarget.name}
+          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
+            <FormField label="Unit Code" required value={editCode} onChangeText={(v) => setEditCode(v.toUpperCase())} />
+            <FormField label="Unit Name" required value={editName} onChangeText={setEditName} />
+          </View>
+          <Text style={{ fontSize: 12.5, fontWeight: '700', color: theme.text, marginBottom: 6 }}>Unit Type</Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10 }}>
+            {UNIT_TYPES.map((ut) => (
+              <Pressable
+                key={`eu-${ut}`}
+                onPress={() => setEditType(ut)}
+                style={{
+                  paddingHorizontal: 11,
+                  paddingVertical: 8,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: editType === ut ? theme.primary : theme.border,
+                  backgroundColor: editType === ut ? theme.primary : '#FFFFFF'
+                }}
+              >
+                <Text style={{ color: editType === ut ? '#FFFFFF' : theme.text, fontWeight: '600', fontSize: 12.5 }}>
+                  {ut.replace('_', ' ')}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
+          {editType === 'OTHER' ? (
+            <FormField label="Custom Unit Type Name" required value={editCustomType} onChangeText={setEditCustomType} />
+          ) : null}
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6 }}>
+            <Button label="Save Changes" variant="primary" loading={savingEdit} onPress={() => void saveEditUnit()} />
+            <Button label="Cancel" variant="outline" onPress={() => setEditTarget(null)} />
           </View>
         </Card>
       ) : null}

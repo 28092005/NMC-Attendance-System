@@ -501,6 +501,10 @@ export function registerRbacRoutes(app: FastifyInstance): void {
         ]
       );
 
+      if (body.is_active === false) {
+        await client.query('DELETE FROM refresh_tokens WHERE user_id = $1', [id]);
+      }
+
       if (body.role_ids) {
         await client.query('DELETE FROM user_roles WHERE tenant_id = $1 AND user_id = $2', [u.tenantId, id]);
         for (const rid of body.role_ids) {
@@ -525,6 +529,49 @@ export function registerRbacRoutes(app: FastifyInstance): void {
       return { code: 200 as const, user: upd.rows[0] };
     });
     if (out.code !== 200) return reply.code(out.code).send({ error: out.code === 404 ? 'NOT_FOUND' : 'VALIDATION_ERROR', message: out.message });
+    return reply.send(out.user);
+  });
+
+  // Soft Deactivate / Reactivate staff or parent/student user login account
+  app.patch('/api/v1/users/:id/status', { preHandler: [requirePermission('users', 'manage')] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const { is_active } = z.object({ is_active: z.boolean() }).parse(req.body ?? {});
+    const u = req.authUser!;
+    if (id === u.id && !is_active) {
+      return reply.code(400).send({ error: 'SELF_DEACTIVATE', message: 'You cannot deactivate your own active account.' });
+    }
+    const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const oldRes = await client.query('SELECT id, username, full_name, is_tenant_admin, is_active FROM users WHERE id = $1 AND tenant_id = $2', [id, u.tenantId]);
+      if (!oldRes.rowCount) return { code: 404 as const, message: 'User not found' };
+      const cur = oldRes.rows[0];
+      if (cur.is_tenant_admin && !is_active) {
+        return { code: 400 as const, message: 'The primary Organization Admin account cannot be deactivated here.' };
+      }
+      if (cur.is_tenant_admin && u.allowedInstitutionIds !== null) {
+        return { code: 403 as const, message: 'Unit Admins cannot modify the root Organization Admin account.' };
+      }
+      const upd = await client.query(
+        'UPDATE users SET is_active = $1 WHERE id = $2 AND tenant_id = $3 RETURNING id, username, full_name, is_active',
+        [is_active, id, u.tenantId]
+      );
+      if (!is_active) {
+        await client.query('DELETE FROM refresh_tokens WHERE user_id = $1', [id]);
+      }
+      await writeAuditLog(client, {
+        tenantId: u.tenantId,
+        actorType: 'USER',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: is_active ? 'ACCOUNT_REACTIVATED' : 'ACCOUNT_DEACTIVATED',
+        entityType: 'users',
+        entityId: id,
+        oldValue: { is_active: cur.is_active },
+        newValue: { is_active },
+        ipAddress: req.ip
+      });
+      return { code: 200 as const, user: upd.rows[0] };
+    });
+    if (out.code !== 200) return reply.code(out.code).send({ error: 'USER_STATUS_ERROR', message: out.message });
     return reply.send(out.user);
   });
 

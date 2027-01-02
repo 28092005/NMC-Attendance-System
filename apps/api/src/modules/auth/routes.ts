@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
 import {
   adminResetPasswordSchema,
   changePasswordSchema,
@@ -1270,5 +1271,51 @@ export function registerAuthRoutes(app: FastifyInstance): void {
     });
     if (!result.ok) return reply.code(result.code).send({ error: 'PIN_FAILED', message: result.message });
     return reply.send({ ok: true, message: result.message });
+  });
+
+  // Verify currently logged-in Admin's password against their stored hash (used before opening Staff/Student Edit forms)
+  app.post('/api/v1/auth/verify-password', { preHandler: [authenticate] }, async (req, reply) => {
+    const body = z
+      .object({
+        password: z.string().min(1, 'Please enter your current password.')
+      })
+      .parse(req.body ?? {});
+    const u = req.authUser!;
+
+    const verified = await withDbContext(
+      u.isSuperAdmin ? { isSuperAdmin: true } : { tenantId: u.tenantId, userId: u.id },
+      async (client) => {
+        const res = u.isSuperAdmin
+          ? await client.query<{ password_hash: string; is_active: boolean }>(
+              'SELECT password_hash, is_active FROM platform_users WHERE id = $1 LIMIT 1',
+              [u.id]
+            )
+          : await client.query<{ password_hash: string; is_active: boolean }>(
+              'SELECT password_hash, is_active FROM users WHERE id = $1 AND tenant_id = $2 LIMIT 1',
+              [u.id, u.tenantId]
+            );
+        if (!res.rowCount || !res.rows[0].is_active) return false;
+        const ok = await verifySecret(res.rows[0].password_hash, body.password);
+        await writeAuditLog(client, {
+          tenantId: u.tenantId,
+          actorType: u.isSuperAdmin ? 'SUPER_ADMIN' : 'USER',
+          actorId: u.id,
+          actorLabel: u.name,
+          action: ok ? 'ADMIN_PASSWORD_VERIFIED' : 'ADMIN_PASSWORD_VERIFY_FAILED',
+          entityType: u.isSuperAdmin ? 'platform_users' : 'users',
+          entityId: u.id,
+          ipAddress: req.ip
+        });
+        return ok;
+      }
+    );
+
+    if (!verified) {
+      return reply.code(401).send({
+        error: 'INVALID_PASSWORD',
+        message: 'Incorrect password. Please check your Admin password and try again.'
+      });
+    }
+    return reply.send({ verified: true });
   });
 }

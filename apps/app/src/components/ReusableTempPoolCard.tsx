@@ -126,7 +126,7 @@ export function ReusableTempPoolCard({ institutionId, onToast, onError }: Reusab
         </View>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
           <Badge label={`${avail} Available`} color="#16A34A" />
-          <Badge label={`${assigned} Assigned`} color="#EA580C" />
+          <Badge label={`${assigned} Assigned`} color="#0284C7" />
           {expired > 0 ? <Badge label={`${expired} Expired`} color="#DC2626" /> : null}
         </View>
       </View>
@@ -162,7 +162,7 @@ export function ReusableTempPoolCard({ institutionId, onToast, onError }: Reusab
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
           {items.map((it) => {
             const stColor =
-              it.status === 'AVAILABLE' ? '#16A34A' : it.status === 'ASSIGNED' ? '#EA580C' : it.status === 'EXPIRED' ? '#DC2626' : '#64748B';
+              it.status === 'AVAILABLE' ? '#16A34A' : it.status === 'ASSIGNED' ? '#0284C7' : it.status === 'EXPIRED' ? '#DC2626' : '#64748B';
             return (
               <View
                 key={it.id}

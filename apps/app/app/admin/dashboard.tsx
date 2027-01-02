@@ -166,19 +166,21 @@ export default function AdminDashboardScreen() {
                 </View>
               )}
               <View style={{ flex: 1, minWidth: 180 }}>
-                <Text style={{ color: '#FCD34D', fontSize: 11, fontWeight: '800', letterSpacing: 1.2 }}>
-                  WELCOME TO YOUR ORGANIZATION PORTAL
+                <Text style={{ color: '#CBD5E1', fontSize: 10.5, fontWeight: '700', letterSpacing: 1 }}>
+                  ORGANIZATION WORKSPACE
                 </Text>
-                <Text style={{ color: '#FFFFFF', fontSize: isPhone ? 19 : 24, fontWeight: '900', marginTop: 2 }}>
+                <Text style={{ color: '#FFFFFF', fontSize: isPhone ? 19 : 22, fontWeight: '900', marginTop: 2 }}>
                   {billing?.tenant?.display_name ?? tenant?.display_name ?? 'Your Campus'}
                 </Text>
-                <Text style={{ color: '#E2E8F0', fontSize: 12.5, marginTop: 2 }}>
-                  {billing?.tenant?.tagline || 'Smart QR Attendance, Gate Safety, Hostel & Mess Management'}
-                </Text>
+                {billing?.tenant?.tagline ? (
+                  <Text style={{ color: '#E2E8F0', fontSize: 12.5, marginTop: 2 }}>
+                    {billing.tenant.tagline}
+                  </Text>
+                ) : null}
               </View>
               <View style={{ gap: 6, flexDirection: isPhone ? 'row' : 'column', flexWrap: 'wrap', alignItems: 'flex-end' }}>
-                {skuInfo ? <Badge label={skuInfo.label} color="#FCD34D" /> : null}
-                <Badge label={billing?.subscription?.plan_name ?? 'No Plan'} color="#5EEAD4" />
+                {skuInfo ? <Badge label={skuInfo.label} color="#E2E8F0" /> : null}
+                <Badge label={billing?.subscription?.plan_name ?? 'No Plan'} color="#0D9488" />
               </View>
             </View>
           </Card>
@@ -197,7 +199,7 @@ export default function AdminDashboardScreen() {
               <View style={{ marginTop: 8 }}>
                 <Badge
                   label={`${formatStatusLabel(billing?.subscription?.status)} · ${plural(billing?.daysRemaining ?? 0, 'day')} left`}
-                  color={billing?.inGracePeriod ? '#EA580C' : billing?.subscription?.status === 'ACTIVE' ? '#16A34A' : '#D97706'}
+                  color={billing?.inGracePeriod ? '#EA580C' : billing?.subscription?.status === 'ACTIVE' ? '#16A34A' : '#4F46E5'}
                 />
               </View>
             </Card>

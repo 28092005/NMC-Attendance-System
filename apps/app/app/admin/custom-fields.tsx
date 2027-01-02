@@ -29,6 +29,8 @@ export default function CustomFieldsScreen() {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [editingFieldId, setEditingFieldId] = useState<string | null>(null);
+  const [editFieldLabel, setEditFieldLabel] = useState('');
 
   const [targetEntity, setTargetEntity] = useState<EntityType>('STUDENT');
   const [label, setLabel] = useState('');
@@ -61,7 +63,7 @@ export default function CustomFieldsScreen() {
 
   const toggleFlag = async (
     f: any,
-    patch: { is_required?: boolean; is_sensitive_pii?: boolean; is_visible?: boolean; appears_in?: string[] }
+    patch: { label?: string; is_required?: boolean; is_sensitive_pii?: boolean; is_visible?: boolean; appears_in?: string[] }
   ) => {
     setErr(null);
     try {
@@ -279,10 +281,42 @@ export default function CustomFieldsScreen() {
                         <Badge label={f.target_entity} color={theme.primary} />
                         <Badge label={`Key: ${f.field_key}`} color={theme.mutedText} />
                         {f.is_visible === false ? <Badge label="Hidden" color="#64748B" /> : null}
-                        {f.is_sensitive_pii ? <Badge label="Private / DPDP" color="#EA580C" /> : null}
+                        {f.is_sensitive_pii ? <Badge label="Private / DPDP" color="#4F46E5" /> : null}
                       </View>
-                      {canManageFields ? <Button label="Delete" variant="danger" onPress={() => void removeField(f)} /> : null}
+                      {canManageFields ? (
+                        <View style={{ flexDirection: 'row', gap: 6 }}>
+                          <Button
+                            label={editingFieldId === f.id ? 'Cancel' : 'Edit'}
+                            variant="outline"
+                            onPress={() => {
+                              if (editingFieldId === f.id) {
+                                setEditingFieldId(null);
+                              } else {
+                                setEditingFieldId(f.id);
+                                setEditFieldLabel(f.label || '');
+                              }
+                            }}
+                          />
+                          <Button label="Delete" variant="danger" onPress={() => void removeField(f)} />
+                        </View>
+                      ) : null}
                     </View>
+                    {editingFieldId === f.id ? (
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, alignItems: 'center', marginBottom: 8 }}>
+                        <View style={{ flex: 1, minWidth: 180 }}>
+                          <FormField label="Field Label" value={editFieldLabel} onChangeText={setEditFieldLabel} />
+                        </View>
+                        <Button
+                          label="Save Changes"
+                          variant="primary"
+                          onPress={async () => {
+                            if (!editFieldLabel.trim()) return;
+                            await toggleFlag(f, { label: editFieldLabel.trim() });
+                            setEditingFieldId(null);
+                          }}
+                        />
+                      </View>
+                    ) : null}
 
                     <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#475569', marginBottom: 5 }}>
                       Appears in {canManageFields ? '(tap to add/remove)' : ''}:

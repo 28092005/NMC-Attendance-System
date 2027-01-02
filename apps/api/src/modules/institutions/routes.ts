@@ -657,4 +657,53 @@ export function registerInstitutionRoutes(app: FastifyInstance): void {
     if (!updated) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Institution not found' });
     return reply.send(updated);
   });
+
+  // Update Institution / Unit details or soft-deactivate / reactivate a unit
+  app.patch('/api/v1/institutions/:id', { preHandler: [requirePermission('institutions', 'update')] }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const body = z
+      .object({
+        name: z.string().trim().min(2).max(120).optional(),
+        code: z.string().trim().min(2).max(30).optional(),
+        unit_type: z.enum(['SCHOOL', 'PU_COLLEGE', 'HOSTEL_DAY', 'HOSTEL_RESIDENTIAL', 'MESS', 'CANTEEN', 'OTHER']).optional(),
+        custom_unit_type: z.string().trim().max(60).optional().nullable(),
+        is_active: z.boolean().optional()
+      })
+      .parse(req.body ?? {});
+    const u = req.authUser!;
+    const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const oldRes = await client.query('SELECT * FROM institutions WHERE id = $1 AND tenant_id = $2 LIMIT 1', [id, u.tenantId]);
+      if (!oldRes.rowCount) return { code: 404 as const, message: 'Unit not found' };
+      const old = oldRes.rows[0];
+      const nextCode = body.code ? body.code.toUpperCase() : old.code;
+      const nextName = body.name ?? old.name;
+      const nextType = body.unit_type ?? old.unit_type;
+      const nextCustomType = nextType === 'OTHER' ? (body.custom_unit_type !== undefined ? (body.custom_unit_type?.trim() || null) : old.custom_unit_type) : null;
+      const nextActive = body.is_active !== undefined ? body.is_active : old.is_active;
+
+      const upd = await client.query(
+        `UPDATE institutions
+         SET code = $1, name = $2, unit_type = $3, custom_unit_type = $4, is_active = $5, updated_at = now()
+         WHERE id = $6 AND tenant_id = $7
+         RETURNING *`,
+        [nextCode, nextName, nextType, nextCustomType, nextActive, id, u.tenantId]
+      );
+      await writeAuditLog(client, {
+        tenantId: u.tenantId,
+        institutionId: id,
+        actorType: 'USER',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: 'INSTITUTION_UPDATED',
+        entityType: 'institutions',
+        entityId: id,
+        oldValue: { code: old.code, name: old.name, unit_type: old.unit_type, is_active: old.is_active },
+        newValue: { code: nextCode, name: nextName, unit_type: nextType, is_active: nextActive },
+        ipAddress: req.ip
+      });
+      return { code: 200 as const, item: upd.rows[0] };
+    });
+    if (out.code !== 200) return reply.code(out.code).send({ error: 'INSTITUTION_ERROR', message: out.message });
+    return reply.send({ institution: out.item });
+  });
 }

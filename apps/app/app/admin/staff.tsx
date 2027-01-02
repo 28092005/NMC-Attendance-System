@@ -8,9 +8,11 @@ import {
   type StaffCategory
 } from '@campus/shared';
 import { apiRequest } from '@/api/client';
+import { AdminPasswordVerifyModal } from '@/components/AdminPasswordVerifyModal';
 import { AppShell } from '@/components/AppShell';
 import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
 import { getTodayISO } from '@/components/ClockTimePicker';
+import { ConfirmActionModal } from '@/components/ConfirmActionModal';
 import { PhoneField } from '@/components/PhoneField';
 import { Badge, Banner, Button, Card, EmptyState, FormField, LoadingView, SelectField, Toast } from '@/components/ui';
 import { useAuth } from '@/state/AuthContext';
@@ -76,6 +78,10 @@ export default function StaffListScreen() {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editingItem, setEditingItem] = useState<any | null>(null);
+  const [verifyEditTarget, setVerifyEditTarget] = useState<any | null>(null);
+  const [statusTarget, setStatusTarget] = useState<any | null>(null);
+  const [statusBusy, setStatusBusy] = useState(false);
+  const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
   const [draft, setDraft] = useState<StaffDraft>(() => emptyDraft('TEACHING'));
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [modalErr, setModalErr] = useState<string | null>(null);
@@ -120,6 +126,9 @@ export default function StaffListScreen() {
     return items.filter((s) => {
       const cat = s.staff_category === 'NON_TEACHING' ? 'NON_TEACHING' : 'TEACHING';
       if (categoryTab !== 'ALL' && cat !== categoryTab) return false;
+      const activeAcc = s.is_active !== false;
+      if (statusFilter === 'ACTIVE' && !activeAcc) return false;
+      if (statusFilter === 'INACTIVE' && activeAcc) return false;
       if (!q) return true;
       const hay = [
         s.full_name,
@@ -256,6 +265,26 @@ export default function StaffListScreen() {
     }
   };
 
+  const confirmToggleStaffStatus = async () => {
+    if (!statusTarget) return;
+    setStatusBusy(true);
+    setErr(null);
+    try {
+      const nextActive = statusTarget.is_active === false;
+      await apiRequest(`/api/v1/staff/${statusTarget.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: nextActive })
+      });
+      setToast(`${statusTarget.full_name} account ${nextActive ? 'reactivated' : 'deactivated'}.`);
+      setStatusTarget(null);
+      await loadStaff();
+    } catch (e: any) {
+      setErr(e?.message || 'Failed to update staff account status.');
+    } finally {
+      setStatusBusy(false);
+    }
+  };
+
   const formatGenderDisplay = (g?: string | null) => {
     if (!g) return '—';
     const match = GENDER_OPTIONS.find((x) => x.value === String(g).toUpperCase());
@@ -307,6 +336,19 @@ export default function StaffListScreen() {
             placeholderTextColor="#94A3B8"
             style={styles.searchInput}
           />
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {(['ALL', 'ACTIVE', 'INACTIVE'] as const).map((st) => (
+              <Pressable
+                key={`st-${st}`}
+                onPress={() => setStatusFilter(st)}
+                style={[styles.tabChip, statusFilter === st && { backgroundColor: theme.primary, borderColor: theme.primary }]}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '700', color: statusFilter === st ? '#FFFFFF' : '#334155' }}>
+                  {st === 'ALL' ? 'All Status' : st === 'ACTIVE' ? 'Active' : 'Deactivated'}
+                </Text>
+              </Pressable>
+            ))}
+          </View>
         </View>
 
         {loading ? (
@@ -317,75 +359,71 @@ export default function StaffListScreen() {
             subtitle={canManage ? 'Click "+ Add Staff Member" above to add Teaching or Non-Teaching staff details.' : 'Ask your Admin to add staff records.'}
           />
         ) : (
-          <View style={{ gap: 10 }}>
-            {filtered.map((s) => {
-              const isTeaching = s.staff_category !== 'NON_TEACHING';
-              const fullName = [s.first_name, s.middle_name, s.last_name].filter(Boolean).join(' ') || s.full_name;
-              const dobLabel = s.date_of_birth ? formatDate(s.date_of_birth) : '—';
-              const joinLabel = s.joining_date ? formatDate(s.joining_date) : '—';
-              return (
-                <View key={s.id} style={styles.staffCard}>
-                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'flex-start', gap: 10 }}>
-                    <View style={{ flex: 1, minWidth: 220 }}>
-                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6, marginBottom: 4 }}>
-                        <Text style={{ fontSize: 15.5, fontWeight: '900', color: '#0F2747' }}>{fullName}</Text>
-                        <Badge label={s.unique_id} color="#0F2747" />
-                        <Badge label={isTeaching ? 'Teaching Staff' : 'Non-Teaching Staff'} color={isTeaching ? '#0D9488' : '#6366F1'} />
-                        {s.linked_username ? <Badge label={`@${s.linked_username}`} color="#166534" /> : null}
-                      </View>
-                      <Text style={{ fontSize: 12, color: '#64748B', marginBottom: 8 }}>
-                        First: <Text style={styles.boldVal}>{s.first_name || '—'}</Text> · Middle: <Text style={styles.boldVal}>{s.middle_name || '—'}</Text> · Last: <Text style={styles.boldVal}>{s.last_name || '—'}</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator>
+            <View style={{ minWidth: 920, width: '100%' }}>
+              <View style={styles.thead}>
+                <Text style={[styles.th, { width: 185 }]}>STAFF MEMBER</Text>
+                <Text style={[styles.th, { width: 145 }]}>SUBJECT / ROLE</Text>
+                <Text style={[styles.th, { width: 150 }]}>QUALIFICATION &amp; DETAILS</Text>
+                <Text style={[styles.th, { width: 145 }]}>CONTACT &amp; BIO</Text>
+                <Text style={[styles.th, { width: 100 }]}>STATUS</Text>
+                <Text style={[styles.th, { flex: 1, minWidth: 195, textAlign: 'right' }]}>ACTIONS</Text>
+              </View>
+              {filtered.map((s) => {
+                const isTeaching = s.staff_category !== 'NON_TEACHING';
+                const fullName = [s.first_name, s.middle_name, s.last_name].filter(Boolean).join(' ') || s.full_name;
+                const activeAcc = s.is_active !== false;
+                const dobLabel = s.date_of_birth ? formatDate(s.date_of_birth) : '—';
+                return (
+                  <View key={s.id} style={styles.tr}>
+                    <View style={{ width: 185, paddingRight: 8 }}>
+                      <Text style={{ fontSize: 14, fontWeight: '800', color: '#0F2747' }} numberOfLines={1}>{fullName}</Text>
+                      <Text style={{ fontSize: 11.5, color: '#64748B', marginTop: 2 }} numberOfLines={1}>
+                        {s.unique_id} · {isTeaching ? 'Teaching' : 'Non-Teaching'}
                       </Text>
-
-                      <View style={styles.detailGrid}>
-                        <View style={styles.detailCell}>
-                          <Text style={styles.detailLbl}>{isTeaching ? 'Subject Name' : 'Area / Subject'}</Text>
-                          <Text style={styles.detailVal}>{s.subject_name || '—'}</Text>
-                        </View>
-                        <View style={styles.detailCell}>
-                          <Text style={styles.detailLbl}>Education Details</Text>
-                          <Text style={styles.detailVal}>{s.education_details || '—'}</Text>
-                        </View>
-                        <View style={styles.detailCell}>
-                          <Text style={styles.detailLbl}>Designation &amp; Dept</Text>
-                          <Text style={styles.detailVal}>{[s.designation, s.department].filter(Boolean).join(' · ') || '—'}</Text>
-                        </View>
-                        <View style={styles.detailCell}>
-                          <Text style={styles.detailLbl}>Phone &amp; Email</Text>
-                          <Text style={styles.detailVal}>{[s.phone, s.email].filter(Boolean).join(' · ') || '—'}</Text>
-                        </View>
-                        <View style={styles.detailCell}>
-                          <Text style={styles.detailLbl}>Gender &amp; Blood Group</Text>
-                          <Text style={styles.detailVal}>{formatGenderDisplay(s.gender)} · Blood: {s.blood_group || '—'}</Text>
-                        </View>
-                        <View style={styles.detailCell}>
-                          <Text style={styles.detailLbl}>DOB &amp; Joining Date</Text>
-                          <Text style={styles.detailVal}>DOB: {dobLabel} · Joined: {joinLabel}</Text>
-                        </View>
-                      </View>
-                      {s.address ? (
-                        <Text style={{ fontSize: 12, color: '#475569', marginTop: 6 }}>
-                          Address: {s.address}
-                        </Text>
-                      ) : null}
-                      {Array.isArray(s.assigned_classes) && s.assigned_classes.length > 0 ? (
-                        <Text style={{ fontSize: 12, fontWeight: '700', color: '#0F766E', marginTop: 4 }}>
-                          Assigned Classes: {s.assigned_classes.join(', ')}
-                        </Text>
+                    </View>
+                    <View style={{ width: 145, paddingRight: 8 }}>
+                      <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#0F172A' }} numberOfLines={1}>
+                        {s.subject_name || '—'}
+                      </Text>
+                      <Text style={{ fontSize: 11.5, color: '#64748B' }} numberOfLines={1}>
+                        {[s.designation, s.department].filter(Boolean).join(' · ') || '—'}
+                      </Text>
+                    </View>
+                    <View style={{ width: 150, paddingRight: 8 }}>
+                      <Text style={{ fontSize: 12.5, color: '#334155' }} numberOfLines={2}>
+                        {s.education_details || '—'}
+                      </Text>
+                    </View>
+                    <View style={{ width: 145, paddingRight: 8 }}>
+                      <Text style={{ fontSize: 12, color: '#334155' }} numberOfLines={1}>
+                        {[s.phone, s.email].filter(Boolean).join(' · ') || '—'}
+                      </Text>
+                      <Text style={{ fontSize: 11, color: '#64748B' }} numberOfLines={1}>
+                        {formatGenderDisplay(s.gender)} · {s.blood_group || '—'} · DOB: {dobLabel}
+                      </Text>
+                    </View>
+                    <View style={{ width: 100, paddingRight: 8 }}>
+                      <Badge label={activeAcc ? 'Active' : 'Deactivated'} color={activeAcc ? '#16A34A' : '#DC2626'} />
+                    </View>
+                    <View style={{ flex: 1, minWidth: 195, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6 }}>
+                      {canManage ? (
+                        <>
+                          <Button label="Edit" variant="outline" onPress={() => setVerifyEditTarget(s)} />
+                          <Button
+                            label={activeAcc ? 'Deactivate' : 'Reactivate'}
+                            variant={activeAcc ? 'danger' : 'accent'}
+                            onPress={() => setStatusTarget(s)}
+                          />
+                          <Button label="Delete" variant="danger" onPress={() => void deleteStaff(s)} />
+                        </>
                       ) : null}
                     </View>
-
-                    {canManage ? (
-                      <View style={{ flexDirection: 'row', gap: 6 }}>
-                        <Button label="Edit" variant="outline" onPress={() => openEditModal(s)} />
-                        <Button label="Delete" variant="danger" onPress={() => void deleteStaff(s)} />
-                      </View>
-                    ) : null}
                   </View>
-                </View>
-              );
-            })}
-          </View>
+                );
+              })}
+            </View>
+          </ScrollView>
         )}
       </Card>
 
@@ -585,12 +623,41 @@ export default function StaffListScreen() {
         </Pressable>
       </Modal>
 
+      <AdminPasswordVerifyModal
+        visible={Boolean(verifyEditTarget)}
+        targetLabel={verifyEditTarget ? `${verifyEditTarget.full_name} (${verifyEditTarget.unique_id})` : undefined}
+        onCancel={() => setVerifyEditTarget(null)}
+        onVerified={() => {
+          const target = verifyEditTarget;
+          setVerifyEditTarget(null);
+          if (target) openEditModal(target);
+        }}
+      />
+
+      <ConfirmActionModal
+        visible={Boolean(statusTarget)}
+        title={statusTarget?.is_active === false ? 'Reactivate Staff Account' : 'Deactivate Staff Account'}
+        message={
+          statusTarget?.is_active === false
+            ? `Are you sure you want to reactivate ${statusTarget?.full_name}'s account?`
+            : `Are you sure you want to deactivate ${statusTarget?.full_name}'s account? Their login and attendance access will be disabled while keeping historical records intact.`
+        }
+        confirmLabel={statusTarget?.is_active === false ? 'Reactivate' : 'Deactivate'}
+        confirmVariant={statusTarget?.is_active === false ? 'accent' : 'danger'}
+        busy={statusBusy}
+        onCancel={() => setStatusTarget(null)}
+        onConfirm={() => void confirmToggleStaffStatus()}
+      />
+
       <Toast message={toast} onDismiss={() => setToast(null)} />
     </AppShell>
   );
 }
 
 const styles = StyleSheet.create({
+  thead: { flexDirection: 'row', alignItems: 'center', paddingVertical: 10, paddingHorizontal: 10, backgroundColor: '#F8FAFC', borderTopWidth: 1, borderBottomWidth: 1, borderColor: '#E2E8F0' },
+  th: { fontSize: 11, fontWeight: '800', color: '#64748B', letterSpacing: 0.5 },
+  tr: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, paddingHorizontal: 10, borderBottomWidth: 1, borderColor: '#E2E8F0' },
   tabChip: {
     paddingHorizontal: 13,
     paddingVertical: 8,

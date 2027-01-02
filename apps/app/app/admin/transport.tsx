@@ -56,6 +56,18 @@ export default function TransportScreen() {
   const [delayMin, setDelayMin] = useState<number | null>(15);
   const [delayNote, setDelayNote] = useState('');
 
+  // Edit Route Modal
+  const [editRoute, setEditRoute] = useState<any | null>(null);
+  const [editRouteForm, setEditRouteForm] = useState({
+    route_code: '',
+    route_name: '',
+    vehicle_number: '',
+    driver_name: '',
+    driver_phone: '',
+    stops_text: ''
+  });
+  const [savingRouteEdit, setSavingRouteEdit] = useState(false);
+
   // Boarding log
   const [selRouteId, setSelRouteId] = useState('');
   const [selPersonId, setSelPersonId] = useState('');
@@ -589,19 +601,36 @@ export default function TransportScreen() {
                     </>
                   ) : null}
                   {isTransportAdmin ? (
-                    <Button
-                      label={bindRouteId === r.id ? 'Close Binding' : '⚙ Bind Driver / Device'}
-                      variant="outline"
-                      onPress={() => {
-                        if (bindRouteId === r.id) {
-                          setBindRouteId(null);
-                        } else {
-                          setBindRouteId(r.id);
-                          setBindDriverUserId(r.driver_user_id ?? null);
-                          setBindDeviceId(r.gps_device_id ?? '');
-                        }
-                      }}
-                    />
+                    <>
+                      <Button
+                        label="Edit Route"
+                        variant="outline"
+                        onPress={() => {
+                          setEditRoute(r);
+                          setEditRouteForm({
+                            route_code: r.route_code || '',
+                            route_name: r.route_name || '',
+                            vehicle_number: r.vehicle_number || '',
+                            driver_name: r.driver_name || '',
+                            driver_phone: String(r.driver_phone || '').replace(/^\+91-?/, '').replace(/\D/g, '').slice(-10),
+                            stops_text: Array.isArray(r.stops) ? r.stops.join(', ') : ''
+                          });
+                        }}
+                      />
+                      <Button
+                        label={bindRouteId === r.id ? 'Close Binding' : '⚙ Bind Driver / Device'}
+                        variant="outline"
+                        onPress={() => {
+                          if (bindRouteId === r.id) {
+                            setBindRouteId(null);
+                          } else {
+                            setBindRouteId(r.id);
+                            setBindDriverUserId(r.driver_user_id ?? null);
+                            setBindDeviceId(r.gps_device_id ?? '');
+                          }
+                        }}
+                      />
+                    </>
                   ) : null}
                 </View>
 
@@ -880,6 +909,56 @@ export default function TransportScreen() {
           </Card>
         ) : null}
       </View>
+
+      <Modal visible={Boolean(editRoute)} transparent animationType="fade" onRequestClose={() => setEditRoute(null)}>
+        <Pressable style={{ flex: 1, backgroundColor: 'rgba(15,23,42,0.55)', justifyContent: 'center', alignItems: 'center', padding: 16 }} onPress={() => setEditRoute(null)}>
+          <Pressable style={{ width: '100%', maxWidth: 520, backgroundColor: '#FFFFFF', borderRadius: 14, padding: 20, gap: 10 }} onPress={() => {}}>
+            <Text style={{ fontSize: 17, fontWeight: '800', color: '#0F2747' }}>
+              Edit Bus Route — {editRoute?.route_code}
+            </Text>
+            <FormField label="Route Code" required value={editRouteForm.route_code} onChangeText={(v) => setEditRouteForm((c) => ({ ...c, route_code: v.toUpperCase() }))} />
+            <FormField label="Route Name" required value={editRouteForm.route_name} onChangeText={(v) => setEditRouteForm((c) => ({ ...c, route_name: v }))} />
+            <FormField label="Vehicle Number" value={editRouteForm.vehicle_number} onChangeText={(v) => setEditRouteForm((c) => ({ ...c, vehicle_number: v }))} />
+            <FormField label="Driver Name" value={editRouteForm.driver_name} onChangeText={(v) => setEditRouteForm((c) => ({ ...c, driver_name: v }))} />
+            <PhoneField label="Driver Phone" value={editRouteForm.driver_phone} onChangeDigits={(d) => setEditRouteForm((c) => ({ ...c, driver_phone: d }))} />
+            <FormField label="Stops (comma-separated)" value={editRouteForm.stops_text} onChangeText={(v) => setEditRouteForm((c) => ({ ...c, stops_text: v }))} />
+            <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
+              <Button label="Cancel" variant="outline" onPress={() => setEditRoute(null)} />
+              <Button
+                label="Save Changes"
+                variant="primary"
+                loading={savingRouteEdit}
+                onPress={async () => {
+                  if (!editRoute) return;
+                  setSavingRouteEdit(true);
+                  setErr(null);
+                  try {
+                    await apiRequest(`/api/v1/transport/routes/${editRoute.id}`, {
+                      method: 'PATCH',
+                      body: JSON.stringify({
+                        route_code: editRouteForm.route_code.trim(),
+                        route_name: editRouteForm.route_name.trim(),
+                        vehicle_number: editRouteForm.vehicle_number.trim(),
+                        driver_name: editRouteForm.driver_name.trim(),
+                        driver_phone: editRouteForm.driver_phone ? `+91-${editRouteForm.driver_phone}` : '',
+                        stops: editRouteForm.stops_text.split(',').map((s) => s.trim()).filter(Boolean)
+                      })
+                    });
+                    setToast(`Updated route ${editRouteForm.route_code}`);
+                    setEditRoute(null);
+                    await loadAll(false);
+                  } catch (e: any) {
+                    setErr(e?.message || 'Failed to update bus route.');
+                  } finally {
+                    setSavingRouteEdit(false);
+                  }
+                }}
+              />
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
+
       <Toast message={toast} onDismiss={() => setToast(null)} />
     </AppShell>
   );
