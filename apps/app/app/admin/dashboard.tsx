@@ -284,8 +284,8 @@ export default function AdminDashboardScreen() {
             <Card style={[styles.statCard, { minWidth: isPhone ? '100%' : 240 }]}>
               <Text style={styles.widgetTitle}>⏳ Pending Approvals ({formatNumber(pendingTotal)})</Text>
               <View style={{ gap: 8 }}>
-                <Pressable style={styles.linkRow} onPress={() => router.push(`${base}/passes` as any)}>
-                  <Text style={styles.linkTxt}>Gate Passes</Text>
+                <Pressable style={styles.linkRow} onPress={() => router.push(`${base}/staff-attendance` as any)}>
+                  <Text style={styles.linkTxt}>Student Leave / Gate Passes</Text>
                   <Badge label={String(pulse?.pending?.gate_passes ?? 0)} color="#D97706" />
                 </Pressable>
                 <Pressable style={styles.linkRow} onPress={() => router.push(`${base}/leave` as any)}>

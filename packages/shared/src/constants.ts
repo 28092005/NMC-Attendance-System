@@ -111,7 +111,6 @@ export const ALL_SCREENS = [
   { key: 'admin.audit', label: 'Audit Logs', platform: 'WEB' },
   { key: 'scanner.main', label: 'QR Scanner / Guard Kiosk', platform: 'BOTH' },
   { key: 'cards.designer', label: 'ID Cards & QR Designer', platform: 'BOTH' },
-  { key: 'passes.manage', label: 'Gate & Temp Passes', platform: 'BOTH' },
   { key: 'wallet.manage', label: 'm-Wallet, Mess & Canteen', platform: 'BOTH' },
   { key: 'transport.home', label: 'Bus & Transport', platform: 'BOTH' },
   { key: 'reports.hub', label: 'Notices & Reports', platform: 'BOTH' },

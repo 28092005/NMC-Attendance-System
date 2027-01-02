@@ -44,7 +44,7 @@ export const SCREEN_KEY_TO_PATH: Record<string, string> = {
   'admin.audit': 'audit',
   'scanner.main': 'scanner',
   'cards.designer': 'id-cards',
-  'passes.manage': 'passes',
+  'passes.manage': 'staff-attendance',
   'attendance.roll': 'staff-attendance',
   'leave.manage': 'leave',
   'wallet.manage': 'wallet',

@@ -1,11 +1,11 @@
 import React from 'react';
-import GatePassesScreen from '../admin/passes';
+import StaffAttendanceAndStudentLeaveScreen from '../admin/staff-attendance';
 import { WorkspaceGuard } from '@/components/WorkspaceGuard';
 
-export default function SlugPasses() {
+export default function SlugPassesFallback() {
   return (
-    <WorkspaceGuard screenKey="passes.manage">
-      <GatePassesScreen />
+    <WorkspaceGuard screenKey={['attendance.roll', 'passes.manage']}>
+      <StaffAttendanceAndStudentLeaveScreen />
     </WorkspaceGuard>
   );
 }

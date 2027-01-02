@@ -114,13 +114,13 @@ const MODULE_GROUPS: ModuleGroupDef[] = [
   },
   {
     key: 'passes',
-    label: 'Gate & Temp Passes',
-    screens: ['passes.manage'],
+    label: 'Gate Exit & Temp Pass Permissions',
+    screens: ['attendance.roll', 'scanner.main'],
     badge: 'Staff App',
     subs: [
       {
         key: 'gate_passes',
-        label: 'Gate Pass Requests & Approvals',
+        label: 'Student Leave / Gate Pass Approvals & Temp Pass Issue',
         actions: {
           view: ['passes.read'],
           create: ['passes.request', 'passes.forgotten_issue', 'cards.temp_issue'],
@@ -390,7 +390,6 @@ const HOME_OPTIONS = [
   { key: 'attendance.roll', label: 'Attendance & Student Leave' },
   { key: 'admin.admissions', label: 'Admissions & Roster' },
   { key: 'scanner.main', label: 'QR Scanner' },
-  { key: 'passes.manage', label: 'Gate Passes' },
   { key: 'wallet.manage', label: 'm-Wallet & Mess' },
   { key: 'transport.home', label: 'Bus & Transport' },
   { key: 'reports.hub', label: 'Reports & Notices' },
