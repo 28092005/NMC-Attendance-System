@@ -215,12 +215,14 @@ export default function SuperPaymentSettingsScreen() {
                     <View style={styles.grid}>
                       <FormField
                         label="Key ID / Merchant Public Key"
+                        required={Boolean(gw.is_active && supportsLiveVerify)}
                         value={gw.public_key ?? ''}
                         onChangeText={(v) => setGateways((cur) => cur.map((x) => (x.provider === gw.provider ? { ...x, public_key: v } : x)))}
                         placeholder={gw.provider === 'RAZORPAY' ? 'rzp_live_... or rzp_test_...' : 'Merchant Key / App ID'}
                       />
                       <FormField
                         label={`Key Secret ${gw.secret_hint ? `(Saved: ${gw.secret_hint})` : '(Write-only)'}`}
+                        required={Boolean(gw.is_active && supportsLiveVerify && !gw.secret_hint)}
                         secureTextEntry
                         value={secrets[gw.provider] ?? ''}
                         onChangeText={(v) => setSecrets((cur) => ({ ...cur, [gw.provider]: v }))}

@@ -1455,7 +1455,14 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
 
       const today = new Date().toISOString().slice(0, 10);
       const expHHMM = body.expires_time ?? '23:59';
-      const expiresAt = new Date(`${today}T${expHHMM}:00`).toISOString();
+      const expiresDate = new Date(`${today}T${expHHMM}:00`);
+      if (Number.isNaN(expiresDate.getTime())) {
+        return { code: 400 as const, message: 'Invalid Valid Until time. Use HH:MM format (e.g. 23:59).' };
+      }
+      if (expiresDate.getTime() < Date.now() - 60_000) {
+        return { code: 400 as const, message: 'Valid Until time has already passed today. Pick a future time (e.g. 23:59).' };
+      }
+      const expiresAt = expiresDate.toISOString();
 
       const upd = await client.query(
         `UPDATE temp_id_pool
@@ -1523,7 +1530,12 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
       return { code: 200 as const, card: upd.rows[0], marked_present: Boolean(personId) };
     });
 
-    if (out.code !== 200) return reply.code(out.code).send({ error: 'POOL_ERROR', message: out.message });
+    if (out.code !== 200) {
+      return reply.code(out.code).send({
+        error: out.code === 400 ? 'INVALID_EXPIRY_TIME' : 'POOL_ERROR',
+        message: out.message
+      });
+    }
     return reply.send(out);
   });
 

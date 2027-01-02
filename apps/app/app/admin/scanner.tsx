@@ -119,8 +119,13 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
   const [poolAllocQrPayload, setPoolAllocQrPayload] = useState('');
   const [poolAllocSrn, setPoolAllocSrn] = useState('');
   const [poolAllocName, setPoolAllocName] = useState('');
-  const [poolAllocExpiry, setPoolAllocExpiry] = useState(() => getCurrentHHMM());
+  const [poolAllocExpiry, setPoolAllocExpiry] = useState('23:59');
   const [poolAllocBusy, setPoolAllocBusy] = useState(false);
+  const [poolErr, setPoolErr] = useState<string | null>(null);
+  const poolAllocOpenRef = useRef(false);
+  useEffect(() => {
+    poolAllocOpenRef.current = poolAllocOpen;
+  }, [poolAllocOpen]);
   const [poolPeopleHint, setPoolPeopleHint] = useState<Array<{ id: string; unique_id: string; full_name: string; class_name?: string; section?: string }>>([]);
 
   useEffect(() => {
@@ -143,10 +148,11 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
 
   const handleAllocatePoolCard = async () => {
     if (!instId || poolAllocCode.trim().length < 2 || poolAllocSrn.trim().length < 2 || poolAllocName.trim().length < 2) {
-      setErr('Enter the Temp Card code, Student SRN, and Student Name.');
+      setPoolErr('Required (*): Enter Temp Card Code, Student/Visitor SRN or ID, and Full Name.');
       return;
     }
     setPoolAllocBusy(true);
+    setPoolErr(null);
     setErr(null);
     try {
       const res = await apiRequest<any>('/api/v1/temp-pool/allocate', {
@@ -159,13 +165,15 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
           student_srn: poolAllocSrn.trim(),
           student_name: poolAllocName.trim(),
           gate_name: gateName.trim() || 'Main Gate',
-          expires_time: poolAllocExpiry
+          expires_time: poolAllocExpiry || '23:59'
         })
       });
+      const allocatedToken = poolAllocQrPayload.trim() || poolAllocCode.trim();
+      lastCamPayloadRef.current = { val: allocatedToken, ts: Date.now() };
       setLastResult({
         color: '#16A34A',
-        label: res.marked_present ? 'TEMP ID ALLOCATED · MARKED PRESENT' : 'TEMP ID ALLOCATED',
-        message: `${res.card.pool_code} assigned to ${res.card.assigned_name} (${res.card.assigned_srn}) until ${poolAllocExpiry}. Subsequent scans before expiry verify Present / Duplicate / Exit.`,
+        label: res.marked_present ? 'TEMP ID ALLOCATED · MARKED PRESENT' : 'TEMP ID ALLOCATED · ENTRY RECORDED',
+        message: `${res.card.pool_code} assigned to ${res.card.assigned_name} (${res.card.assigned_srn}) until ${poolAllocExpiry || '11:59 PM'}. Subsequent scans before expiry show Present / Duplicate / Exit.`,
         personName: res.card.assigned_name,
         uniqueId: res.card.assigned_srn,
         allowed: true
@@ -176,9 +184,10 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
       setPoolAllocQrPayload('');
       setPoolAllocSrn('');
       setPoolAllocName('');
+      setPoolErr(null);
       void loadSummaryAndFeed(true);
     } catch (e: any) {
-      setErr(e.message || 'Failed to allocate temp ID card');
+      setPoolErr(e.message || 'Failed to allocate temp ID card');
     } finally {
       setPoolAllocBusy(false);
     }
@@ -437,11 +446,12 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
 
       // Backend determined this pooled Temp ID is unassigned & Guard is scanning at Entry Gate -> open Guard form!
       if (res.needsAllocation && res.poolCard) {
+        setPoolErr(null);
         setPoolAllocCode(res.poolCard.pool_code);
         setPoolAllocQrPayload(clean);
         setPoolAllocSrn('');
         setPoolAllocName('');
-        setPoolAllocExpiry(getCurrentHHMM());
+        setPoolAllocExpiry('23:59');
         setPoolAllocOpen(true);
         setLastResult({
           color: '#0284C7',
@@ -502,7 +512,7 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
       if (cancelled || !streamRef.current) return;
       const v = videoRef.current;
       const c = canvasRef.current;
-      if (v && c && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
+      if (!poolAllocOpenRef.current && v && c && v.readyState >= 2 && v.videoWidth > 0 && v.videoHeight > 0) {
         const w = Math.min(640, v.videoWidth);
         const h = Math.round((v.videoHeight / v.videoWidth) * w);
         if (c.width !== w || c.height !== h) {
@@ -1154,7 +1164,8 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
                   label="Allocate Temp ID"
                   variant="outline"
                   onPress={() => {
-                    setPoolAllocExpiry(getCurrentHHMM());
+                    setPoolErr(null);
+                    setPoolAllocExpiry('23:59');
                     setPoolAllocOpen(true);
                   }}
                 />
@@ -1531,6 +1542,11 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
             <Text style={{ fontSize: 12.5, color: '#475569' }}>
               Verified Entry Gate session required. Link this Temp Pass to a student/visitor; later scans before expiry mark Present / Duplicate / Exit automatically.
             </Text>
+            {poolErr ? (
+              <View style={{ backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA', borderRadius: 8, padding: 10 }}>
+                <Text style={{ color: '#991B1B', fontSize: 12, fontWeight: '700' }}>{poolErr}</Text>
+              </View>
+            ) : null}
             <FormField label="Temp Card Code *" value={poolAllocCode} onChangeText={(v) => setPoolAllocCode(v.toUpperCase())} placeholder="e.g. TMP-001" />
             <FormField label="Student / Visitor SRN or ID *" value={poolAllocSrn} onChangeText={setPoolAllocSrn} placeholder="Type SRN or search..." />
             <FormField label="Full Name *" value={poolAllocName} onChangeText={setPoolAllocName} placeholder="Type name to auto-suggest..." />

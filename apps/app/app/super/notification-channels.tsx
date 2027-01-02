@@ -74,15 +74,42 @@ export default function NotificationChannelsScreen() {
   const saveChannel = async (ch: ChannelKey) => {
     const rec = channels[ch];
     if (!rec) return;
-    setBusy(`save-${ch}`);
     setErr(null);
+    const cfg = rec.config_json ?? {};
+    const rawSec = secrets[ch].trim();
+    const hostStr = String(cfg.host ?? '').trim();
+    const cleanSec = ch === 'SMTP' && /gmail/i.test(hostStr) && rawSec ? rawSec.replace(/\s+/g, '') : rawSec;
+
+    if (rec.enabled) {
+      if (ch === 'SMTP') {
+        if (!hostStr) return setErr('Required (*): Enter SMTP Host (e.g. smtp.gmail.com).');
+        if (!String(cfg.username ?? '').trim()) return setErr('Required (*): Enter SMTP Username / Email.');
+        if (!String(cfg.from_email ?? '').trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(cfg.from_email ?? '').trim())) {
+          return setErr('Required (*): Enter a valid From Email address.');
+        }
+        if (!cleanSec && !rec.has_secret) return setErr('Required (*): Enter your 16-character App Password / SMTP Key.');
+        if (/gmail/i.test(hostStr) && cleanSec && cleanSec.length !== 16) {
+          return setErr('Gmail SMTP requires a 16-character Google App Password (without spaces).');
+        }
+      } else if (ch === 'WHATSAPP') {
+        if (!String(cfg.provider ?? '').trim()) return setErr('Required (*): Enter WhatsApp Provider.');
+        if (!String(cfg.phone_number_id ?? '').trim()) return setErr('Required (*): Enter Phone Number ID.');
+        if (!cleanSec && !rec.has_secret) return setErr('Required (*): Enter WhatsApp API Token.');
+      } else if (ch === 'SMS') {
+        if (!String(cfg.gateway ?? '').trim()) return setErr('Required (*): Enter SMS Gateway.');
+        if (!String(cfg.sender_id ?? '').trim()) return setErr('Required (*): Enter DLT Sender ID.');
+        if (!cleanSec && !rec.has_secret) return setErr('Required (*): Enter SMS API Key.');
+      }
+    }
+
+    setBusy(`save-${ch}`);
     try {
       const saved = await apiRequest<ChannelRecord>(`/api/v1/super/notification-channels/${ch}`, {
         method: 'PUT',
         body: JSON.stringify({
           enabled: rec.enabled,
           config_json: rec.config_json,
-          ...(secrets[ch].trim() ? { secret: secrets[ch].trim() } : {})
+          ...(cleanSec ? { secret: cleanSec } : {})
         })
       });
       setChannels((cur) => ({ ...cur, [ch]: saved }));
@@ -176,19 +203,21 @@ export default function NotificationChannelsScreen() {
               />
 
               <View style={styles.grid}>
-                <FormField label="SMTP Host" autoComplete="off" placeholder="e.g. smtp.gmail.com" value={String(smtp.config_json.host ?? '')} onChangeText={(v) => updateCfg('SMTP', 'host', v)} />
-                <NumberField label="Port" value={Number(smtp.config_json.port ?? 587)} onChange={(v) => updateCfg('SMTP', 'port', v ?? 587)} />
-                <FormField label="SMTP Username" autoComplete="off" placeholder="e.g. noreply@domain.com" value={String(smtp.config_json.username ?? '')} onChangeText={(v) => updateCfg('SMTP', 'username', v)} />
+                <FormField label="SMTP Host" required autoComplete="off" placeholder="e.g. smtp.gmail.com" value={String(smtp.config_json.host ?? '')} onChangeText={(v) => updateCfg('SMTP', 'host', v)} />
+                <NumberField label="Port" required value={Number(smtp.config_json.port ?? 587)} onChange={(v) => updateCfg('SMTP', 'port', v ?? 587)} />
+                <FormField label="SMTP Username" required autoComplete="off" placeholder="e.g. noreply@domain.com" value={String(smtp.config_json.username ?? '')} onChangeText={(v) => updateCfg('SMTP', 'username', v)} />
                 <FormField
-                  label={smtp.has_secret ? 'Password / App Key (saved — leave blank to keep)' : 'Password / App Key'}
+                  label={smtp.has_secret ? '16-Char App Password / Key (saved — leave blank to keep)' : '16-Char App Password / SMTP Key'}
+                  required={!smtp.has_secret}
                   autoComplete="new-password"
                   secureTextEntry
-                  placeholder={smtp.has_secret ? '••••••••••••' : 'Paste app password / API key'}
+                  placeholder={smtp.has_secret ? '••••••••••••' : 'Paste 16-char Gmail App Password or API Key'}
+                  helper={/gmail/i.test(String(smtp.config_json.host ?? '')) ? 'Gmail requires 2-Step Verification + a 16-character App Password (spaces auto-trimmed).' : 'For Gmail, paste your 16-character App Password (AES-256 encrypted).'}
                   value={secrets.SMTP}
                   onChangeText={(v) => setSecrets((c) => ({ ...c, SMTP: v }))}
                 />
                 <FormField label="From Name" autoComplete="off" placeholder="Smart QR Attendance" value={String(smtp.config_json.from_name ?? '')} onChangeText={(v) => updateCfg('SMTP', 'from_name', v)} />
-                <FormField label="From Email" autoComplete="off" placeholder="noreply@domain.com" value={String(smtp.config_json.from_email ?? '')} onChangeText={(v) => updateCfg('SMTP', 'from_email', v)} />
+                <FormField label="From Email" required autoComplete="off" placeholder="noreply@domain.com" value={String(smtp.config_json.from_email ?? '')} onChangeText={(v) => updateCfg('SMTP', 'from_email', v)} />
                 <FormField label="Reply-To (optional)" autoComplete="off" placeholder="support@domain.com" value={String(smtp.config_json.reply_to ?? '')} onChangeText={(v) => updateCfg('SMTP', 'reply_to', v)} />
               </View>
 
@@ -243,10 +272,10 @@ export default function NotificationChannelsScreen() {
               </View>
               <ToggleRow label="Enable WhatsApp Channel" value={wa.enabled} onChange={(v) => updateField('WHATSAPP', { enabled: v })} />
               <View style={styles.grid}>
-                <FormField label="Provider" autoComplete="off" placeholder="META_CLOUD / GUPSHUP / TWILIO" value={String(wa.config_json.provider ?? '')} onChangeText={(v) => updateCfg('WHATSAPP', 'provider', v)} />
-                <FormField label="Phone Number ID" autoComplete="off" value={String(wa.config_json.phone_number_id ?? '')} onChangeText={(v) => updateCfg('WHATSAPP', 'phone_number_id', v)} />
+                <FormField label="Provider" required={wa.enabled} autoComplete="off" placeholder="META_CLOUD / GUPSHUP / TWILIO" value={String(wa.config_json.provider ?? '')} onChangeText={(v) => updateCfg('WHATSAPP', 'provider', v)} />
+                <FormField label="Phone Number ID" required={wa.enabled} autoComplete="off" value={String(wa.config_json.phone_number_id ?? '')} onChangeText={(v) => updateCfg('WHATSAPP', 'phone_number_id', v)} />
                 <FormField label="Template Name" autoComplete="off" value={String(wa.config_json.template_name ?? '')} onChangeText={(v) => updateCfg('WHATSAPP', 'template_name', v)} />
-                <FormField label={wa.has_secret ? 'API Token (saved — blank keeps current)' : 'API Token'} autoComplete="new-password" secureTextEntry value={secrets.WHATSAPP} onChangeText={(v) => setSecrets((c) => ({ ...c, WHATSAPP: v }))} />
+                <FormField label={wa.has_secret ? 'API Token (saved — blank keeps current)' : 'API Token'} required={wa.enabled && !wa.has_secret} autoComplete="new-password" secureTextEntry value={secrets.WHATSAPP} onChangeText={(v) => setSecrets((c) => ({ ...c, WHATSAPP: v }))} />
               </View>
               <View style={styles.testRow}>
                 <View style={{ flex: 1, minWidth: 200 }}>
@@ -270,10 +299,10 @@ export default function NotificationChannelsScreen() {
               </View>
               <ToggleRow label="Enable SMS Channel" value={sms.enabled} onChange={(v) => updateField('SMS', { enabled: v })} />
               <View style={styles.grid}>
-                <FormField label="Gateway" autoComplete="off" placeholder="MSG91 / FAST2SMS / TWILIO" value={String(sms.config_json.gateway ?? '')} onChangeText={(v) => updateCfg('SMS', 'gateway', v)} />
-                <FormField label="Sender ID" autoComplete="off" value={String(sms.config_json.sender_id ?? '')} onChangeText={(v) => updateCfg('SMS', 'sender_id', v)} />
+                <FormField label="Gateway" required={sms.enabled} autoComplete="off" placeholder="MSG91 / FAST2SMS / TWILIO" value={String(sms.config_json.gateway ?? '')} onChangeText={(v) => updateCfg('SMS', 'gateway', v)} />
+                <FormField label="Sender ID" required={sms.enabled} autoComplete="off" value={String(sms.config_json.sender_id ?? '')} onChangeText={(v) => updateCfg('SMS', 'sender_id', v)} />
                 <FormField label="DLT Template ID" autoComplete="off" value={String(sms.config_json.dlt_template_id ?? '')} onChangeText={(v) => updateCfg('SMS', 'dlt_template_id', v)} />
-                <FormField label={sms.has_secret ? 'API Key (saved — blank keeps current)' : 'API Key'} autoComplete="new-password" secureTextEntry value={secrets.SMS} onChangeText={(v) => setSecrets((c) => ({ ...c, SMS: v }))} />
+                <FormField label={sms.has_secret ? 'API Key (saved — blank keeps current)' : 'API Key'} required={sms.enabled && !sms.has_secret} autoComplete="new-password" secureTextEntry value={secrets.SMS} onChangeText={(v) => setSecrets((c) => ({ ...c, SMS: v }))} />
               </View>
               <View style={styles.testRow}>
                 <View style={{ flex: 1, minWidth: 200 }}>

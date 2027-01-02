@@ -1137,11 +1137,53 @@ export function registerSuperConsoleRoutes(app: FastifyInstance): void {
       .parse(req.body);
     const u = req.authUser!;
 
+    const cfg = body.config_json ?? {};
+    const rawSecret = body.secret ? body.secret.trim() : '';
+    const hostStr = String(cfg.host ?? '').trim();
+    const cleanSecret = channel === 'SMTP' && /gmail/i.test(hostStr) && rawSecret ? rawSecret.replace(/\s+/g, '') : rawSecret;
+
+    if (body.enabled) {
+      if (channel === 'SMTP') {
+        if (!hostStr) return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Required (*): Enter SMTP Host (e.g. smtp.gmail.com).' });
+        if (!String(cfg.username ?? '').trim()) return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Required (*): Enter SMTP Username / Email.' });
+        const fromEmail = String(cfg.from_email ?? '').trim();
+        if (!fromEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(fromEmail)) {
+          return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Required (*): Enter a valid From Email address.' });
+        }
+        const replyTo = String(cfg.reply_to ?? '').trim();
+        if (replyTo && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(replyTo)) {
+          return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Reply-To must be a valid email address.' });
+        }
+        if (/gmail/i.test(hostStr) && cleanSecret && cleanSecret.length !== 16) {
+          return reply.code(400).send({
+            error: 'VALIDATION_ERROR',
+            message: 'Gmail SMTP requires a 16-character Google App Password (without spaces).'
+          });
+        }
+      } else if (channel === 'WHATSAPP') {
+        if (!String(cfg.provider ?? '').trim()) return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Required (*): Enter WhatsApp Provider.' });
+        if (!String(cfg.phone_number_id ?? '').trim()) return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Required (*): Enter Phone Number ID.' });
+      } else if (channel === 'SMS') {
+        if (!String(cfg.gateway ?? '').trim()) return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Required (*): Enter SMS Gateway.' });
+        if (!String(cfg.sender_id ?? '').trim()) return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Required (*): Enter DLT Sender ID.' });
+      }
+    }
+
     const updated = await withDbContext({ isSuperAdmin: true, userId: u.id }, async (client) => {
       const oldRes = await client.query('SELECT * FROM platform_notification_channels WHERE channel = $1', [channel]);
       const oldRow = oldRes.rows[0];
-      const nextSecret = body.secret && body.secret.trim().length > 0 ? encryptTempQrPayload(body.secret.trim()) : oldRow?.secret_encrypted ?? null;
-      const configChanged = JSON.stringify(oldRow?.config_json ?? {}) !== JSON.stringify(body.config_json ?? {}) || Boolean(body.secret?.trim());
+      if (body.enabled && !cleanSecret && !oldRow?.secret_encrypted) {
+        throw Object.assign(
+          new Error(
+            channel === 'SMTP'
+              ? 'Required (*): Enter your 16-character App Password / SMTP Key.'
+              : `Required (*): Enter your ${channel} API Token / Key.`
+          ),
+          { statusCode: 400 }
+        );
+      }
+      const nextSecret = cleanSecret.length > 0 ? encryptTempQrPayload(cleanSecret) : oldRow?.secret_encrypted ?? null;
+      const configChanged = JSON.stringify(oldRow?.config_json ?? {}) !== JSON.stringify(cfg) || Boolean(cleanSecret);
 
       const res = await client.query(
         `UPDATE platform_notification_channels
