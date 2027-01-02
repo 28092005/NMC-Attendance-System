@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useEffect, useMemo, useState } from 'react';
+import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useTheme } from '@/theme/ThemeContext';
 
 const MONTH_NAMES = [
@@ -9,22 +9,29 @@ const MONTH_NAMES = [
 
 const DAY_HEADERS = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'] as const;
 
-const YEAR_OPTIONS = Array.from({ length: 21 }, (_, i) => 2020 + i); // 2020 - 2040
-
 function pad2(n: number): string {
   return String(n).padStart(2, '0');
 }
 
 function parseIsoDate(iso?: string): { year: number; month: number; day: number } | null {
-  if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null;
-  const [y, m, d] = iso.split('-').map(Number);
-  if (!y || m < 1 || m > 12 || d < 1 || d > 31) return null;
-  return { year: y, month: m - 1, day: d };
+  if (!iso) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) {
+    const [y, m, d] = iso.split('-').map(Number);
+    if (!y || m < 1 || m > 12 || d < 1 || d > 31) return null;
+    return { year: y, month: m - 1, day: d };
+  }
+  if (/^\d{2}-\d{2}-\d{4}$/.test(iso)) {
+    const [d, m, y] = iso.split('-').map(Number);
+    if (!y || m < 1 || m > 12 || d < 1 || d > 31) return null;
+    return { year: y, month: m - 1, day: d };
+  }
+  return null;
 }
 
-function formatReadable(iso?: string): string {
+function formatReadable(iso?: string, format: 'readable' | 'dd-mm-yyyy' = 'readable'): string {
   const p = parseIsoDate(iso);
   if (!p) return '';
+  if (format === 'dd-mm-yyyy') return `${pad2(p.day)}-${pad2(p.month + 1)}-${p.year}`;
   return `${pad2(p.day)} ${MONTH_NAMES[p.month].slice(0, 3)} ${p.year}`;
 }
 
@@ -36,6 +43,11 @@ export function CalendarDatePickerField({
   error,
   helper,
   placeholder = 'Tap calendar to select date',
+  displayFormat = 'readable',
+  minYear,
+  maxYear,
+  maxDate,
+  allowManualTyping = false,
   testID
 }: {
   label: string;
@@ -45,19 +57,42 @@ export function CalendarDatePickerField({
   error?: string;
   helper?: string;
   placeholder?: string;
+  displayFormat?: 'readable' | 'dd-mm-yyyy';
+  minYear?: number;
+  maxYear?: number;
+  maxDate?: string;
+  allowManualTyping?: boolean;
   testID?: string;
 }) {
   const { theme } = useTheme();
   const parsed = parseIsoDate(value);
   const now = new Date();
+  const todayIso = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+  const effMinYear = minYear ?? (displayFormat === 'dd-mm-yyyy' ? 1940 : 2020);
+  const maxParsed = parseIsoDate(maxDate);
+  const effMaxYear = maxYear ?? (maxParsed ? maxParsed.year : displayFormat === 'dd-mm-yyyy' ? now.getFullYear() : 2040);
+  const yearOptions = useMemo(() => {
+    const arr: number[] = [];
+    for (let y = effMaxYear; y >= effMinYear; y--) arr.push(y);
+    return displayFormat === 'dd-mm-yyyy' ? arr : [...arr].reverse();
+  }, [effMinYear, effMaxYear, displayFormat]);
+
   const [open, setOpen] = useState(false);
-  const [viewYear, setViewYear] = useState(parsed?.year ?? now.getFullYear());
+  const [viewYear, setViewYear] = useState(parsed?.year ?? Math.min(now.getFullYear(), effMaxYear));
   const [viewMonth, setViewMonth] = useState(parsed?.month ?? now.getMonth());
   const [mode, setMode] = useState<'days' | 'months' | 'years'>('days');
+  const [draftText, setDraftText] = useState(() => formatReadable(value, 'dd-mm-yyyy'));
+  const [localErr, setLocalErr] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraftText(formatReadable(value, 'dd-mm-yyyy'));
+    if (!value) setLocalErr(null);
+  }, [value]);
 
   const openPicker = () => {
     const p = parseIsoDate(value);
-    setViewYear(p?.year ?? now.getFullYear());
+    const defaultYr = p?.year ?? Math.min(now.getFullYear(), effMaxYear);
+    setViewYear(Math.max(effMinYear, Math.min(effMaxYear, defaultYr)));
     setViewMonth(p?.month ?? now.getMonth());
     setMode('days');
     setOpen(true);
@@ -76,7 +111,7 @@ export function CalendarDatePickerField({
   const goPrevMonth = () => {
     if (viewMonth === 0) {
       setViewMonth(11);
-      setViewYear((y) => Math.max(2020, y - 1));
+      setViewYear((y) => Math.max(effMinYear, y - 1));
     } else {
       setViewMonth((m) => m - 1);
     }
@@ -85,24 +120,65 @@ export function CalendarDatePickerField({
   const goNextMonth = () => {
     if (viewMonth === 11) {
       setViewMonth(0);
-      setViewYear((y) => Math.min(2040, y + 1));
+      setViewYear((y) => Math.min(effMaxYear, y + 1));
     } else {
       setViewMonth((m) => m + 1);
     }
   };
 
   const selectDay = (d: number) => {
-    onChange(`${viewYear}-${pad2(viewMonth + 1)}-${pad2(d)}`);
+    const iso = `${viewYear}-${pad2(viewMonth + 1)}-${pad2(d)}`;
+    if (maxDate && iso > maxDate) return;
+    setLocalErr(null);
+    onChange(iso);
     setOpen(false);
   };
 
   const selectToday = () => {
-    const t = new Date();
-    onChange(`${t.getFullYear()}-${pad2(t.getMonth() + 1)}-${pad2(t.getDate())}`);
+    if (maxDate && todayIso > maxDate) return;
+    setLocalErr(null);
+    onChange(todayIso);
     setOpen(false);
   };
 
-  const todayIso = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
+  const handleManualInput = (raw: string) => {
+    const digits = raw.replace(/\D/g, '').slice(0, 8);
+    let formatted = digits;
+    if (digits.length > 4) formatted = `${digits.slice(0, 2)}-${digits.slice(2, 4)}-${digits.slice(4)}`;
+    else if (digits.length > 2) formatted = `${digits.slice(0, 2)}-${digits.slice(2)}`;
+    setDraftText(formatted);
+    if (digits.length === 0) {
+      setLocalErr(null);
+      onChange('');
+      return;
+    }
+    if (digits.length < 8) {
+      setLocalErr('Type full DD-MM-YYYY (e.g. 15-05-2011) or tap 📅');
+      return;
+    }
+    const day = Number(digits.slice(0, 2));
+    const month = Number(digits.slice(2, 4));
+    const year = Number(digits.slice(4, 8));
+    if (year < effMinYear || year > effMaxYear || month < 1 || month > 12 || day < 1 || day > 31) {
+      setLocalErr(`Enter a valid date between ${effMinYear} and ${effMaxYear}.`);
+      return;
+    }
+    const dt = new Date(Date.UTC(year, month - 1, day));
+    if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) {
+      setLocalErr('Invalid calendar day for selected month.');
+      return;
+    }
+    const iso = `${String(year).padStart(4, '0')}-${pad2(month)}-${pad2(day)}`;
+    if (maxDate && iso > maxDate) {
+      setLocalErr('Future dates are not allowed.');
+      return;
+    }
+    setLocalErr(null);
+    onChange(iso);
+  };
+
+  const effectiveErr = error || localErr || undefined;
+  const canUseToday = !maxDate || todayIso <= maxDate;
 
   return (
     <View style={styles.fieldWrap}>
@@ -113,28 +189,54 @@ export function CalendarDatePickerField({
         </Text>
       ) : null}
 
-      <Pressable
-        testID={testID}
-        onPress={openPicker}
-        style={[
-          styles.trigger,
-          {
-            borderColor: error ? theme.danger : theme.border,
-            borderWidth: error ? 1.5 : 1,
-            backgroundColor: error ? '#FEF2F2' : '#FFFFFF'
-          }
-        ]}
-      >
-        <Text style={{ flex: 1, fontSize: 15, color: value ? theme.text : '#94A3B8', fontWeight: value ? '600' : '400' }}>
-          {value ? formatReadable(value) : placeholder}
-        </Text>
-        <View style={[styles.iconBox, { backgroundColor: `${theme.accent}18` }]}>
-          <Text style={{ fontSize: 17 }}>📅</Text>
+      {allowManualTyping || displayFormat === 'dd-mm-yyyy' ? (
+        <View
+          style={[
+            styles.trigger,
+            {
+              borderColor: effectiveErr ? theme.danger : theme.border,
+              borderWidth: effectiveErr ? 1.5 : 1,
+              backgroundColor: effectiveErr ? '#FEF2F2' : '#FFFFFF'
+            }
+          ]}
+        >
+          <TextInput
+            testID={testID}
+            value={draftText}
+            onChangeText={handleManualInput}
+            placeholder={placeholder === 'Tap calendar to select date' ? 'DD-MM-YYYY' : placeholder}
+            placeholderTextColor="#94A3B8"
+            keyboardType="numeric"
+            style={{ flex: 1, fontSize: 15, color: theme.text, fontWeight: '600', paddingVertical: 8 }}
+          />
+          <Pressable onPress={openPicker} style={[styles.iconBox, { backgroundColor: `${theme.accent}18` }]}>
+            <Text style={{ fontSize: 17 }}>📅</Text>
+          </Pressable>
         </View>
-      </Pressable>
+      ) : (
+        <Pressable
+          testID={testID}
+          onPress={openPicker}
+          style={[
+            styles.trigger,
+            {
+              borderColor: effectiveErr ? theme.danger : theme.border,
+              borderWidth: effectiveErr ? 1.5 : 1,
+              backgroundColor: effectiveErr ? '#FEF2F2' : '#FFFFFF'
+            }
+          ]}
+        >
+          <Text style={{ flex: 1, fontSize: 15, color: value ? theme.text : '#94A3B8', fontWeight: value ? '600' : '400' }}>
+            {value ? formatReadable(value, displayFormat) : placeholder}
+          </Text>
+          <View style={[styles.iconBox, { backgroundColor: `${theme.accent}18` }]}>
+            <Text style={{ fontSize: 17 }}>📅</Text>
+          </View>
+        </Pressable>
+      )}
 
-      {error ? (
-        <Text style={[styles.errorText, { color: theme.danger }]}>{error}</Text>
+      {effectiveErr ? (
+        <Text style={[styles.errorText, { color: theme.danger }]}>{effectiveErr}</Text>
       ) : helper ? (
         <Text style={[styles.helper, { color: theme.mutedText }]}>{helper}</Text>
       ) : null}
@@ -203,28 +305,30 @@ export function CalendarDatePickerField({
                 })}
               </View>
             ) : mode === 'years' ? (
-              <View style={styles.choiceGrid}>
-                {YEAR_OPTIONS.map((yr) => {
-                  const active = yr === viewYear;
-                  return (
-                    <Pressable
-                      key={yr}
-                      onPress={() => {
-                        setViewYear(yr);
-                        setMode('days');
-                      }}
-                      style={[
-                        styles.choiceCell,
-                        active && { backgroundColor: '#0F2747', borderColor: '#0F2747' }
-                      ]}
-                    >
-                      <Text style={{ fontWeight: '700', fontSize: 13, color: active ? '#FFFFFF' : '#0F172A' }}>
-                        {yr}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
-              </View>
+              <ScrollView style={{ maxHeight: 240 }} showsVerticalScrollIndicator>
+                <View style={styles.choiceGrid}>
+                  {yearOptions.map((yr) => {
+                    const active = yr === viewYear;
+                    return (
+                      <Pressable
+                        key={yr}
+                        onPress={() => {
+                          setViewYear(yr);
+                          setMode('days');
+                        }}
+                        style={[
+                          styles.choiceCell,
+                          active && { backgroundColor: '#0F2747', borderColor: '#0F2747' }
+                        ]}
+                      >
+                        <Text style={{ fontWeight: '700', fontSize: 13, color: active ? '#FFFFFF' : '#0F172A' }}>
+                          {yr}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
+              </ScrollView>
             ) : (
               <>
                 <View style={styles.weekRow}>
@@ -241,16 +345,19 @@ export function CalendarDatePickerField({
                       return <View key={`e-${idx}`} style={styles.dayCell} />;
                     }
                     const iso = `${viewYear}-${pad2(viewMonth + 1)}-${pad2(d)}`;
-                    const isSelected = iso === value;
+                    const isDisabled = Boolean(maxDate && iso > maxDate);
+                    const isSelected = iso === (parseIsoDate(value) ? `${parseIsoDate(value)!.year}-${pad2(parseIsoDate(value)!.month + 1)}-${pad2(parseIsoDate(value)!.day)}` : '');
                     const isToday = iso === todayIso;
                     return (
                       <Pressable
                         key={iso}
+                        disabled={isDisabled}
                         onPress={() => selectDay(d)}
                         style={[
                           styles.dayCell,
                           isToday && !isSelected && styles.todayCell,
-                          isSelected && styles.selectedCell
+                          isSelected && styles.selectedCell,
+                          isDisabled && { opacity: 0.3 }
                         ]}
                       >
                         <Text
@@ -270,13 +377,15 @@ export function CalendarDatePickerField({
             )}
 
             <View style={styles.calFooter}>
-              <Pressable onPress={() => { onChange(''); setOpen(false); }} style={styles.footBtn}>
+              <Pressable onPress={() => { onChange(''); setLocalErr(null); setOpen(false); }} style={styles.footBtn}>
                 <Text style={{ color: '#64748B', fontWeight: '700', fontSize: 13 }}>Clear</Text>
               </Pressable>
               <View style={{ flexDirection: 'row', gap: 8 }}>
-                <Pressable onPress={selectToday} style={[styles.footBtn, { backgroundColor: '#F0FDFA', borderColor: '#0D9488' }]}>
-                  <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 13 }}>Today</Text>
-                </Pressable>
+                {canUseToday ? (
+                  <Pressable onPress={selectToday} style={[styles.footBtn, { backgroundColor: '#F0FDFA', borderColor: '#0D9488' }]}>
+                    <Text style={{ color: '#0F766E', fontWeight: '800', fontSize: 13 }}>Today</Text>
+                  </Pressable>
+                ) : null}
                 <Pressable onPress={() => setOpen(false)} style={[styles.footBtn, { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}>
                   <Text style={{ color: '#FFFFFF', fontWeight: '800', fontSize: 13 }}>Close</Text>
                 </Pressable>

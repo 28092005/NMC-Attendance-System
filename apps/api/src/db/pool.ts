@@ -1,6 +1,10 @@
 import pg from 'pg';
 import { env } from '../config/env.js';
 
+// Return SQL DATE (OID 1082) verbatim as "YYYY-MM-DD" strings so local timezone offsets
+// (e.g. IST UTC+05:30) never shift birth dates or calendar dates back by 1 day on JSON serialize.
+pg.types.setTypeParser(1082, (val: string) => val);
+
 const { Pool } = pg;
 
 export const runtimePool = new Pool({

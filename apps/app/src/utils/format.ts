@@ -28,6 +28,27 @@ export function formatDate(value?: string | Date | null): string {
   });
 }
 
+/** Standard 12-hour AM/PM time formatting from "HH:MM" or ISO string. */
+export function formatTime12h(value?: string | Date | null): string {
+  if (!value) return '—';
+  const raw = value instanceof Date ? `${String(value.getHours()).padStart(2, '0')}:${String(value.getMinutes()).padStart(2, '0')}` : String(value).trim();
+  const m = raw.match(/^(\d{1,2}):(\d{2})/);
+  if (m) {
+    const h24 = Number(m[1]);
+    const min = Number(m[2]);
+    if (h24 >= 0 && h24 <= 23 && min >= 0 && min <= 59) {
+      const period = h24 >= 12 ? 'PM' : 'AM';
+      const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+      return `${String(h12).padStart(2, '0')}:${String(min).padStart(2, '0')} ${period}`;
+    }
+  }
+  const d = new Date(raw);
+  if (!Number.isNaN(d.getTime())) {
+    return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+  }
+  return raw;
+}
+
 /** Human-readable status badge text (never raw SHOUTING_SNAKE_CASE). */
 export function formatStatusLabel(raw?: string | null): string {
   if (!raw) return 'None';

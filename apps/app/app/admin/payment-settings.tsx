@@ -180,9 +180,33 @@ export default function AdminPaymentAndEmailSettingsScreen() {
   };
 
   const saveSmtp = async () => {
-    setSavingSmtp(true);
     setErr(null);
+    if (smtp.enabled !== false && !smtp.use_platform_default) {
+      if (!String(smtp.host || '').trim()) {
+        setErr('Required (*): Enter SMTP Host (e.g. smtp.gmail.com).');
+        return;
+      }
+      if (!String(smtp.username || '').trim()) {
+        setErr('Required (*): Enter SMTP Username / Email.');
+        return;
+      }
+      if (!String(smtp.from_email || '').trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(smtp.from_email || '').trim())) {
+        setErr('Required (*): Enter a valid From Email address.');
+        return;
+      }
+      const cleanSec = /gmail/i.test(String(smtp.host || '')) ? smtpSecret.replace(/\s+/g, '') : smtpSecret.trim();
+      if (!cleanSec && !smtp.secret_hint) {
+        setErr('Required (*): Enter your 16-character App Password / SMTP Key.');
+        return;
+      }
+      if (/gmail/i.test(String(smtp.host || '')) && cleanSec && cleanSec.length !== 16) {
+        setErr('Gmail SMTP requires a 16-character Google App Password (without spaces).');
+        return;
+      }
+    }
+    setSavingSmtp(true);
     try {
+      const cleanSec = /gmail/i.test(String(smtp.host || '')) ? smtpSecret.replace(/\s+/g, '') : smtpSecret.trim();
       const res = await apiRequest<any>('/api/v1/admin/smtp-settings', {
         method: 'PUT',
         body: JSON.stringify({
@@ -192,7 +216,7 @@ export default function AdminPaymentAndEmailSettingsScreen() {
           port: Number(smtp.port || 587),
           encryption: smtp.encryption || 'TLS',
           username: smtp.username || '',
-          secret: smtpSecret.trim() || '',
+          secret: cleanSec,
           from_name: smtp.from_name || '',
           from_email: smtp.from_email || '',
           reply_to: smtp.reply_to || ''
@@ -200,7 +224,7 @@ export default function AdminPaymentAndEmailSettingsScreen() {
       });
       if (res.settings) setSmtp(res.settings);
       setSmtpSecret('');
-      setToast('Built-in Email / SMTP settings saved (₹0 Included Free).');
+      setToast('Built-in Email / SMTP settings saved (₹0 Included Free). Run "Send Test Email" to verify live delivery.');
     } catch (e: any) {
       setErr(e.message);
     } finally {
@@ -429,11 +453,31 @@ export default function AdminPaymentAndEmailSettingsScreen() {
                   2. Built-In Email / SMTP Sharing (₹0 Free Default Across All Plans)
                 </Text>
                 <Text style={{ fontSize: 12.5, color: '#475569' }}>
-                  Email is always free — used for password resets, login credentials, receipts, and campus sharing. SMS &amp; WhatsApp remain separate Paid Add-Ons in Plans &amp; Billing.
+                  Works with Gmail 16-char App Password, Brevo, Zoho, Resend SMTP, AWS SES, or Outlook. Used for password resets, login credentials, receipts &amp; campus sharing.
                 </Text>
               </View>
-              <Badge label="₹0 INCLUDED" color="#16A34A" />
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                <Badge label="₹0 INCLUDED" color="#16A34A" />
+                {smtp.use_platform_default !== false ? (
+                  <Badge label="PLATFORM DEFAULT" color="#0D9488" />
+                ) : smtp.enabled && smtp.last_test_status === 'PASSED' ? (
+                  <Badge label="ACTIVE & VERIFIED ✓" color="#166534" />
+                ) : smtp.last_test_status === 'FAILED' ? (
+                  <Badge label="TEST FAILED ✕" color="#DC2626" />
+                ) : smtp.enabled ? (
+                  <Badge label="ENABLED · UNTESTED" color="#D97706" />
+                ) : (
+                  <Badge label="DISABLED" color="#64748B" />
+                )}
+              </View>
             </View>
+
+            <ToggleRow
+              label="Enable Institution Email / SMTP"
+              description="Allow outbound password-reset, credential & sharing emails through email (SMTP)."
+              value={smtp.enabled !== false}
+              onChange={(v) => setSmtp((cur: any) => ({ ...cur, enabled: v }))}
+            />
 
             <ToggleRow
               label="Use Platform Default Email Delivery (Recommended / Zero Setup)"
@@ -445,21 +489,39 @@ export default function AdminPaymentAndEmailSettingsScreen() {
             {!smtp.use_platform_default ? (
               <>
                 <View style={styles.grid}>
-                  <FormField label="SMTP Host" autoComplete="off" autoCapitalize="none" value={smtp.host || ''} onChangeText={(v) => setSmtp((c: any) => ({ ...c, host: v }))} placeholder="smtp.gmail.com" />
-                  <NumberField label="Port" allowDecimal={false} value={Number(smtp.port ?? 587)} onChange={(v) => setSmtp((c: any) => ({ ...c, port: v ?? 587 }))} />
-                  <FormField label="Username" autoComplete="off" autoCapitalize="none" value={smtp.username || ''} onChangeText={(v) => setSmtp((c: any) => ({ ...c, username: v }))} placeholder="noreply@school.edu" />
-                  <FormField label={`App Password / Secret ${smtp.secret_hint ? `(Saved: ${smtp.secret_hint})` : ''}`} autoComplete="new-password" secureTextEntry value={smtpSecret} onChangeText={setSmtpSecret} placeholder="Enter SMTP password" />
+                  <FormField label="SMTP Host" required autoComplete="off" autoCapitalize="none" value={smtp.host || ''} onChangeText={(v) => setSmtp((c: any) => ({ ...c, host: v }))} placeholder="e.g. smtp.gmail.com" />
+                  <NumberField label="Port" required allowDecimal={false} value={Number(smtp.port ?? 587)} onChange={(v) => setSmtp((c: any) => ({ ...c, port: v ?? 587 }))} />
+                  <FormField label="SMTP Username" required autoComplete="off" autoCapitalize="none" value={smtp.username || ''} onChangeText={(v) => setSmtp((c: any) => ({ ...c, username: v }))} placeholder="noreply@school.edu" />
+                  <FormField
+                    label={`16-Char App Password / Secret ${smtp.secret_hint ? `(Saved: ${smtp.secret_hint})` : ''}`}
+                    required={!smtp.secret_hint}
+                    autoComplete="new-password"
+                    secureTextEntry
+                    value={smtpSecret}
+                    onChangeText={setSmtpSecret}
+                    placeholder={smtp.secret_hint ? '•••••••••••• (leave blank to keep)' : '16-char Google App Password or API Key'}
+                    helper={/gmail/i.test(String(smtp.host || '')) ? 'For Gmail: enable 2-Step Verification and paste your 16-character Google App Password (spaces auto-trimmed).' : 'Enter your SMTP / App Password or relay API secret (AES-256 encrypted).'}
+                  />
                   <FormField label="From Name" value={smtp.from_name || ''} onChangeText={(v) => setSmtp((c: any) => ({ ...c, from_name: v }))} placeholder="KLE Campus Portal" />
-                  <FormField label="From Email" autoComplete="off" autoCapitalize="none" value={smtp.from_email || ''} onChangeText={(v) => setSmtp((c: any) => ({ ...c, from_email: v }))} placeholder="noreply@school.edu" />
+                  <FormField label="From Email" required autoComplete="off" autoCapitalize="none" value={smtp.from_email || ''} onChangeText={(v) => setSmtp((c: any) => ({ ...c, from_email: v }))} placeholder="noreply@school.edu" />
+                  <FormField label="Reply-To (optional)" autoComplete="off" autoCapitalize="none" value={smtp.reply_to || ''} onChangeText={(v) => setSmtp((c: any) => ({ ...c, reply_to: v }))} placeholder="support@school.edu" />
                 </View>
+                <Text style={styles.fieldLbl}>Encryption</Text>
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
                   {ENCRYPTIONS.map((enc) => (
-                    <Pressable key={enc} onPress={() => setSmtp((c: any) => ({ ...c, encryption: enc }))} style={[styles.chip, smtp.encryption === enc && { backgroundColor: '#4F46E5', borderColor: '#4F46E5' }]}>
-                      <Text style={{ fontSize: 12, fontWeight: '700', color: smtp.encryption === enc ? '#FFFFFF' : '#334155' }}>{enc}</Text>
+                    <Pressable key={enc} onPress={() => setSmtp((c: any) => ({ ...c, encryption: enc }))} style={[styles.chip, (smtp.encryption || 'TLS') === enc && { backgroundColor: '#4F46E5', borderColor: '#4F46E5' }]}>
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: (smtp.encryption || 'TLS') === enc ? '#FFFFFF' : '#334155' }}>{enc}</Text>
                     </Pressable>
                   ))}
                 </View>
               </>
+            ) : null}
+
+            {smtp.last_tested_at ? (
+              <Text style={{ fontSize: 12, color: smtp.last_test_status === 'PASSED' ? '#166534' : '#B91C1C', marginBottom: 8 }}>
+                Last tested: {new Date(smtp.last_tested_at).toLocaleString()} · Status: {smtp.last_test_status}
+                {smtp.last_test_error ? ` · ${smtp.last_test_error}` : ''}
+              </Text>
             ) : null}
 
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end' }}>

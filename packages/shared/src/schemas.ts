@@ -593,30 +593,41 @@ export const createRoleSchema = z.object({
   permission_keys: z.array(z.string()).default([])
 });
 
-export const createUserSchema = z.object({
-  email: z.string().email().optional().nullable(),
-  phone: z
-    .string()
-    .optional()
-    .nullable()
-    .refine((v) => !v || v.trim() === '' || isValidIndianPhone10(v), {
-      message: 'Phone number must be exactly 10 digits (excluding +91 country code).'
-    }),
-  username: z.string().min(3).max(60),
-  full_name: z.string().min(2).max(120),
-  password: z.string().min(8),
-  is_tenant_admin: z.boolean().default(false),
-  role_ids: z.array(z.string().uuid()).default([]),
-  institution_id: z.string().uuid().optional().nullable(),
-  unit_admin_institution_ids: z.array(z.string().uuid()).optional().default([]),
-  linked_person_id: z.string().uuid().optional().nullable(),
-  teacher_scope: z.enum(TEACHER_SCOPES).default('ALL_CLASSES'),
-  assigned_classes: z.array(z.string().trim().min(1).max(60)).default([]),
-  view_classes: z.array(z.string().trim().min(1).max(60)).default([])
-});
+export const createUserSchema = z
+  .object({
+    email: z.string().email().optional().nullable(),
+    phone: z
+      .string()
+      .optional()
+      .nullable()
+      .refine((v) => !v || v.trim() === '' || isValidIndianPhone10(v), {
+        message: 'Phone number must be exactly 10 digits (excluding +91 country code).'
+      }),
+    username: z.string().min(3).max(60),
+    full_name: z.string().min(2).max(120).optional(),
+    first_name: z.string().trim().min(1).max(60).optional(),
+    middle_name: z.string().trim().max(60).optional().nullable(),
+    last_name: z.string().trim().min(1).max(60).optional(),
+    password: z.string().min(8),
+    is_tenant_admin: z.boolean().default(false),
+    role_ids: z.array(z.string().uuid()).default([]),
+    institution_id: z.string().uuid().optional().nullable(),
+    unit_admin_institution_ids: z.array(z.string().uuid()).optional().default([]),
+    linked_person_id: z.string().uuid().optional().nullable(),
+    teacher_scope: z.enum(TEACHER_SCOPES).default('ALL_CLASSES'),
+    assigned_classes: z.array(z.string().trim().min(1).max(60)).default([]),
+    view_classes: z.array(z.string().trim().min(1).max(60)).default([])
+  })
+  .refine(
+    (d) => Boolean((d.full_name && d.full_name.trim().length >= 2) || (d.first_name && d.last_name)),
+    { message: 'Provide either full_name or first_name + last_name', path: ['full_name'] }
+  );
 
 export const updateUserSchema = z.object({
   full_name: z.string().min(2).max(120).optional(),
+  first_name: z.string().trim().min(1).max(60).optional(),
+  middle_name: z.string().trim().max(60).optional().nullable(),
+  last_name: z.string().trim().min(1).max(60).optional(),
   email: z.string().email().optional().nullable(),
   phone: z
     .string()
@@ -733,7 +744,7 @@ export function evaluateGateEntryTime(
 // ==========================================
 // MODULE 2: PEOPLE, ID CARD TEMPLATES & QR SCHEMAS
 // ==========================================
-export const personCreateSchema = z.object({
+const personBaseSchema = z.object({
   institution_id: z.string().uuid(),
   unique_id: z
     .string()
@@ -742,20 +753,35 @@ export const personCreateSchema = z.object({
     .max(50)
     .regex(/^[A-Za-z0-9_ -]+$/, 'Unique ID may only contain letters, numbers, hyphens, underscores, or spaces'),
   person_type: z.enum(['STUDENT', 'STAFF']).default('STUDENT'),
-  full_name: z.string().trim().min(2, 'Full name is required').max(150),
+  full_name: z.string().trim().min(2, 'Full name is required').max(150).optional(),
+  first_name: z.string().trim().min(1).max(60).optional(),
+  middle_name: z.string().trim().max(60).optional().nullable(),
+  last_name: z.string().trim().min(1).max(60).optional(),
   class_name: z.string().trim().max(60).optional().nullable(),
   section: z.string().trim().max(20).optional().nullable(),
   gender: z.enum(['MALE', 'FEMALE', 'OTHER']).optional().nullable(),
-  date_of_birth: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable(),
+  date_of_birth: z
+    .string()
+    .regex(/^(\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{4})$/, 'Date of birth must be DD-MM-YYYY or YYYY-MM-DD')
+    .optional()
+    .nullable(),
   blood_group: z.string().trim().max(10).optional().nullable(),
   phone: z.string().trim().max(24).optional().nullable(),
   guardian_name: z.string().trim().max(120).optional().nullable(),
+  guardian_first_name: z.string().trim().max(60).optional().nullable(),
+  guardian_middle_name: z.string().trim().max(60).optional().nullable(),
+  guardian_last_name: z.string().trim().max(60).optional().nullable(),
   guardian_phone: z.string().trim().max(24).optional().nullable(),
   photo_url: z.string().trim().max(500).optional().nullable(),
   custom_data: z.record(z.any()).optional().default({})
 });
 
-export const personUpdateSchema = personCreateSchema.omit({ institution_id: true }).partial();
+export const personCreateSchema = personBaseSchema.refine(
+  (d) => Boolean((d.full_name && d.full_name.trim().length >= 2) || (d.first_name && d.last_name)),
+  { message: 'First Name and Last Name (or Full Name) are required', path: ['full_name'] }
+);
+
+export const personUpdateSchema = personBaseSchema.omit({ institution_id: true }).partial();
 
 export const cardFieldStyleSchema = z.object({
   side: z.enum(['FRONT', 'BACK']).optional(),

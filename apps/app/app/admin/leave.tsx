@@ -3,6 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
+import { ClockTimePicker, getCurrentHHMM, getTodayISO } from '@/components/ClockTimePicker';
 import { Badge, Banner, Button, Card, FormField, LoadingView, Toast } from '@/components/ui';
 import { useAuth } from '@/state/AuthContext';
 import { useTheme } from '@/theme/ThemeContext';
@@ -46,8 +47,8 @@ export default function StaffLeaveScreen() {
   const [leaveDuration, setLeaveDuration] = useState<(typeof LEAVE_DURATIONS)[number]['key']>('FULL_DAY');
   const [leaveType, setLeaveType] = useState<(typeof LEAVE_REASON_CATEGORIES)[number]['key']>('SICK');
   const [otherLeaveType, setOtherLeaveType] = useState('');
-  const [startDate, setStartDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [endDate, setEndDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [startDate, setStartDate] = useState(getTodayISO);
+  const [endDate, setEndDate] = useState(getTodayISO);
   const [reason, setReason] = useState('');
   const [subNote, setSubNote] = useState('');
 
@@ -59,7 +60,7 @@ export default function StaffLeaveScreen() {
   // Approve/substitute panel
   const [assignTarget, setAssignTarget] = useState<any>(null);
   const [subUserId, setSubUserId] = useState<string>('');
-  const [subExpires, setSubExpires] = useState('17:00');
+  const [subExpires, setSubExpires] = useState(getCurrentHHMM);
   const [reviewNote, setReviewNote] = useState('');
 
   const loadAll = useCallback(async () => {
@@ -327,7 +328,7 @@ export default function StaffLeaveScreen() {
                 </Pressable>
               ))}
             </View>
-            <FormField label="Substitute Access Expires At (HH:MM)" value={subExpires} onChangeText={setSubExpires} placeholder="17:00" />
+            <ClockTimePicker label="Substitute Access Expires At" value={subExpires} onChange={setSubExpires} />
             <FormField label="Review / Rejection Note (optional)" value={reviewNote} onChangeText={setReviewNote} placeholder="e.g. Approved with Prof. Sharma covering X-A" />
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
               <Button label="Approve Leave" variant="accent" onPress={() => decide(assignTarget.id, 'APPROVED')} />

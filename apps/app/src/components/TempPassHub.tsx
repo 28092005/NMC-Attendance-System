@@ -3,6 +3,7 @@ import { Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextIn
 import { DEFAULT_TEMP_PASS_REASONS, formatIssueReasonLabel } from '@campus/shared';
 import { API_BASE_URL, apiRequest } from '@/api/client';
 import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
+import { getCurrentTime12hParts, getTodayISO } from '@/components/ClockTimePicker';
 import { ReusableTempPoolCard } from '@/components/ReusableTempPoolCard';
 import { Badge, Button, Card, FormField, NumberField } from '@/components/ui';
 import { useAuth } from '@/state/AuthContext';
@@ -120,10 +121,10 @@ export function TempPassHub({
   const [tempBulkAppliedSearch, setTempBulkAppliedSearch] = useState('');
   const [tempBulkPersonIds, setTempBulkPersonIds] = useState<string[]>([]);
   const [tempCount, setTempCount] = useState<number | null>(null);
-  const [tempValidDate, setTempValidDate] = useState('');
-  const [tempHour12, setTempHour12] = useState('');
-  const [tempMin, setTempMin] = useState('');
-  const [tempPeriod, setTempPeriod] = useState<'AM' | 'PM'>('PM');
+  const [tempValidDate, setTempValidDate] = useState(getTodayISO);
+  const [tempHour12, setTempHour12] = useState(() => getCurrentTime12hParts().hour12);
+  const [tempMin, setTempMin] = useState(() => getCurrentTime12hParts().min);
+  const [tempPeriod, setTempPeriod] = useState<'AM' | 'PM'>(() => getCurrentTime12hParts().period);
   const [tempMaxScans, setTempMaxScans] = useState<number | null>(null);
   const [tempReturnReq, setTempReturnReq] = useState(true);
   const [tempReason, setTempReason] = useState('');
@@ -140,10 +141,10 @@ export function TempPassHub({
   const [visPhone, setVisPhone] = useState('');
   const [visPurpose, setVisPurpose] = useState('');
   const [visWhomToMeet, setVisWhomToMeet] = useState('');
-  const [visValidDate, setVisValidDate] = useState('');
-  const [visHour12, setVisHour12] = useState('');
-  const [visMin, setVisMin] = useState('');
-  const [visPeriod, setVisPeriod] = useState<'AM' | 'PM'>('PM');
+  const [visValidDate, setVisValidDate] = useState(getTodayISO);
+  const [visHour12, setVisHour12] = useState(() => getCurrentTime12hParts().hour12);
+  const [visMin, setVisMin] = useState(() => getCurrentTime12hParts().min);
+  const [visPeriod, setVisPeriod] = useState<'AM' | 'PM'>(() => getCurrentTime12hParts().period);
   const [visMaxScans, setVisMaxScans] = useState<number | null>(null);
   const [visReturnReq, setVisReturnReq] = useState(false);
   const [checkingInVisitor, setCheckingInVisitor] = useState(false);
@@ -151,10 +152,10 @@ export function TempPassHub({
 
   // Event / Annual Day / Family Pass Form
   const [evtName, setEvtName] = useState('');
-  const [evtDate, setEvtDate] = useState('');
-  const [evtHour12, setEvtHour12] = useState('');
-  const [evtMin, setEvtMin] = useState('');
-  const [evtPeriod, setEvtPeriod] = useState<'AM' | 'PM'>('PM');
+  const [evtDate, setEvtDate] = useState(getTodayISO);
+  const [evtHour12, setEvtHour12] = useState(() => getCurrentTime12hParts().hour12);
+  const [evtMin, setEvtMin] = useState(() => getCurrentTime12hParts().min);
+  const [evtPeriod, setEvtPeriod] = useState<'AM' | 'PM'>(() => getCurrentTime12hParts().period);
   const [evtGuestsPerPass, setEvtGuestsPerPass] = useState<number | null>(null);
   const [evtMaxScans, setEvtMaxScans] = useState<number | null>(null);
   const [evtReturnReq, setEvtReturnReq] = useState(false);

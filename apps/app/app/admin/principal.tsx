@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
+import { ClockTimePicker, getCurrentHHMM } from '@/components/ClockTimePicker';
 import { Badge, Banner, Button, Card, FormField, LoadingView, Toast } from '@/components/ui';
 import { LiveBusMap } from '@/components/LiveBusMap';
 import { useAuth } from '@/state/AuthContext';
@@ -29,7 +30,7 @@ export default function PrincipalHomeScreen() {
   const [toast, setToast] = useState<string | null>(null);
   const [reviewLeaveTarget, setReviewLeaveTarget] = useState<any>(null);
   const [subUserId, setSubUserId] = useState('');
-  const [subExpiresTime, setSubExpiresTime] = useState('17:00');
+  const [subExpiresTime, setSubExpiresTime] = useState(getCurrentHHMM);
   const [leaveReviewNote, setLeaveReviewNote] = useState('');
 
   // Quick broadcast notice
@@ -305,7 +306,7 @@ export default function PrincipalHomeScreen() {
                     />
                   ))}
                 </View>
-                <FormField label="Temp Substitute Code Valid Until (HH:MM 24h)" value={subExpiresTime} onChangeText={setSubExpiresTime} placeholder="17:00" />
+                <ClockTimePicker label="Temp Substitute Code Valid Until" value={subExpiresTime} onChange={setSubExpiresTime} />
                 <FormField label="Optional Approval / Rejection Note" value={leaveReviewNote} onChangeText={setLeaveReviewNote} placeholder="e.g. Confirmed substitute for today" />
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                   <Button label="Confirm Approve" variant="accent" onPress={() => decideLeave(reviewLeaveTarget.id, 'APPROVED')} />

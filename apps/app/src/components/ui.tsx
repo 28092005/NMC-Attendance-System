@@ -10,6 +10,7 @@ import {
   View,
   type TextInputProps
 } from 'react-native';
+import { ClockTimePicker, getCurrentHHMM } from '@/components/ClockTimePicker';
 import { useTheme } from '@/theme/ThemeContext';
 
 export function Card({ children, style }: { children: React.ReactNode; style?: any }) {
@@ -138,16 +139,14 @@ export function FormField({
 }
 
 /**
- * Cross-platform HH:MM time picker.
- * Renders native HTML5 `<input type="time">` on web and validated HH:MM TextInput on mobile.
+ * Standard 12-hour AM/PM clock time picker (emits 24h HH:MM for schema compatibility).
  */
 export function TimePickerField({
   label,
   value,
   onChange,
   helper,
-  required,
-  testID
+  required
 }: {
   label: string;
   value: string;
@@ -159,40 +158,12 @@ export function TimePickerField({
   const { theme } = useTheme();
   return (
     <View style={styles.fieldWrap}>
-      <Text style={[styles.label, { color: theme.text }]}>
-        {label}
-        {required ? <Text style={{ color: theme.danger, fontWeight: '800' }}> *</Text> : null}
-      </Text>
-      {Platform.OS === 'web' ? (
-        // @ts-ignore web-only native time input for accessible picker UX
-        <input
-          type="time"
-          data-testid={testID}
-          value={value}
-          onChange={(e: any) => onChange(e.target.value)}
-          style={{
-            height: 48,
-            paddingLeft: 12,
-            paddingRight: 12,
-            borderRadius: 8,
-            border: `1px solid ${theme.border}`,
-            fontSize: 16,
-            color: theme.text,
-            backgroundColor: '#FFFFFF',
-            fontFamily: 'inherit',
-            width: '100%',
-            boxSizing: 'border-box'
-          }}
-        />
-      ) : (
-        <TextInput
-          testID={testID}
-          value={value}
-          onChangeText={onChange}
-          placeholder="HH:MM"
-          style={[styles.input, { color: theme.text, borderColor: theme.border, backgroundColor: '#FFFFFF' }]}
-        />
-      )}
+      <ClockTimePicker
+        label={label}
+        required={required}
+        value={value || getCurrentHHMM()}
+        onChange={onChange}
+      />
       {helper ? <Text style={[styles.helper, { color: theme.mutedText }]}>{helper}</Text> : null}
     </View>
   );

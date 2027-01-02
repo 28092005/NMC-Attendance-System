@@ -16,6 +16,7 @@ import {
   CARD_FRONT_FIELD_OPTIONS,
   CARD_QR_FRONT_FIELD_OPTIONS,
   cardTemplateUpdateSchema,
+  composeFullName,
   computeSyncedFieldPositions,
   DEFAULT_NORMALIZATION_RULES,
   DEFAULT_SRN_FORMAT,
@@ -23,9 +24,11 @@ import {
   getEffectiveFieldRule,
   issuePermanentCardSchema,
   issueTempPassesSchema,
+  normalizeDobToIso,
   personCreateSchema,
   personUpdateSchema,
   resolveCardDimensions,
+  splitFullNameParts,
   summarizeFieldRule,
   type CardCategory
 } from '@campus/shared';
@@ -509,15 +512,24 @@ export function registerCardRoutes(app: FastifyInstance): void {
           [u.tenantId, body.person_type]
         );
         const cfLabels = new Map(cfRes.rows.map((f) => [f.field_key, f.label]));
+        const isStaff = body.person_type === 'STAFF';
+        const composedName = composeFullName(body.first_name, isStaff ? null : body.middle_name, body.last_name) || (body.full_name ?? '').trim();
+        const composedGuardian = isStaff
+          ? null
+          : (composeFullName(body.guardian_first_name, body.guardian_middle_name, body.guardian_last_name) || body.guardian_name || null);
+        const dobCheck = normalizeDobToIso(body.date_of_birth);
+        if (dobCheck.error) {
+          return { validationError: dobCheck.error };
+        }
         const checked = applyRowFieldRules(
           {
             unique_id: body.unique_id,
-            full_name: body.full_name,
+            full_name: composedName,
             class_name: body.class_name ?? null,
             section: body.section ?? null,
             blood_group: body.blood_group ?? null,
             phone: body.phone ?? null,
-            guardian_name: body.guardian_name ?? null,
+            guardian_name: composedGuardian,
             guardian_phone: body.guardian_phone ?? null,
             photo_url: body.photo_url ?? null
           },
@@ -530,13 +542,23 @@ export function registerCardRoutes(app: FastifyInstance): void {
         }
         const normFields = checked.fields;
         const normCustom = checked.customData;
+        const pParts = body.first_name
+          ? { first: body.first_name.trim(), middle: isStaff ? '' : String(body.middle_name ?? '').trim(), last: String(body.last_name ?? '').trim() }
+          : splitFullNameParts(normFields.full_name, isStaff ? 'two' : 'three');
+        const gParts = normFields.guardian_name
+          ? body.guardian_first_name
+            ? { first: body.guardian_first_name.trim(), middle: String(body.guardian_middle_name ?? '').trim(), last: String(body.guardian_last_name ?? '').trim() }
+            : splitFullNameParts(normFields.guardian_name, 'three')
+          : { first: '', middle: '', last: '' };
 
         const res = await client.query(
           `INSERT INTO people (
              tenant_id, institution_id, unique_id, person_type, full_name,
+             first_name, middle_name, last_name,
              class_name, section, gender, date_of_birth, blood_group,
-             phone, guardian_name, guardian_phone, photo_url, custom_data, created_by
-           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::jsonb,$16)
+             phone, guardian_name, guardian_first_name, guardian_middle_name, guardian_last_name,
+             guardian_phone, photo_url, custom_data, created_by
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21::jsonb,$22)
            RETURNING *`,
           [
             u.tenantId,
@@ -544,13 +566,19 @@ export function registerCardRoutes(app: FastifyInstance): void {
             normFields.unique_id,
             body.person_type,
             normFields.full_name,
+            pParts.first || null,
+            isStaff ? null : (pParts.middle || null),
+            pParts.last || null,
             normFields.class_name ?? null,
             normFields.section ?? null,
             body.gender ?? null,
-            body.date_of_birth ?? null,
+            dobCheck.iso,
             normFields.blood_group ?? null,
             normFields.phone ?? null,
             normFields.guardian_name ?? null,
+            isStaff ? null : (gParts.first || null),
+            isStaff ? null : (gParts.middle || null),
+            isStaff ? null : (gParts.last || null),
             normFields.guardian_phone ?? null,
             normFields.photo_url ?? null,
             JSON.stringify(normCustom),
@@ -624,15 +652,38 @@ export function registerCardRoutes(app: FastifyInstance): void {
           [u.tenantId, nextType]
         );
         const cfLabels = new Map(cfRes.rows.map((f) => [f.field_key, f.label]));
+        const isStaff = nextType === 'STAFF';
+        const nextName =
+          body.first_name !== undefined || body.last_name !== undefined
+            ? composeFullName(
+                body.first_name ?? old.first_name,
+                isStaff ? null : (body.middle_name !== undefined ? body.middle_name : old.middle_name),
+                body.last_name ?? old.last_name
+              ) || old.full_name
+            : (body.full_name ?? old.full_name);
+        const nextGuardian = isStaff
+          ? null
+          : body.guardian_first_name !== undefined || body.guardian_last_name !== undefined
+            ? composeFullName(
+                body.guardian_first_name ?? old.guardian_first_name,
+                body.guardian_middle_name !== undefined ? body.guardian_middle_name : old.guardian_middle_name,
+                body.guardian_last_name ?? old.guardian_last_name
+              ) || null
+            : (body.guardian_name !== undefined ? body.guardian_name : old.guardian_name);
+        const dobCheck: { iso: string | null; error?: string } =
+          body.date_of_birth !== undefined ? normalizeDobToIso(body.date_of_birth) : { iso: old.date_of_birth };
+        if (dobCheck.error) {
+          return { validationError: dobCheck.error };
+        }
         const checked = applyRowFieldRules(
           {
             unique_id: body.unique_id ?? old.unique_id,
-            full_name: body.full_name ?? old.full_name,
+            full_name: nextName,
             class_name: body.class_name !== undefined ? body.class_name : old.class_name,
             section: body.section !== undefined ? body.section : old.section,
             blood_group: body.blood_group !== undefined ? body.blood_group : old.blood_group,
             phone: body.phone !== undefined ? body.phone : old.phone,
-            guardian_name: body.guardian_name !== undefined ? body.guardian_name : old.guardian_name,
+            guardian_name: nextGuardian,
             guardian_phone: body.guardian_phone !== undefined ? body.guardian_phone : old.guardian_phone,
             photo_url: body.photo_url !== undefined ? body.photo_url : old.photo_url
           },
@@ -645,6 +696,23 @@ export function registerCardRoutes(app: FastifyInstance): void {
         }
         const nextUniqueId = checked.fields.unique_id;
         const normPatch = checked.fields;
+        const pParts =
+          body.first_name !== undefined || body.last_name !== undefined
+            ? {
+                first: String(body.first_name ?? old.first_name ?? '').trim(),
+                middle: isStaff ? '' : String(body.middle_name !== undefined ? (body.middle_name ?? '') : (old.middle_name ?? '')).trim(),
+                last: String(body.last_name ?? old.last_name ?? '').trim()
+              }
+            : splitFullNameParts(normPatch.full_name, isStaff ? 'two' : 'three');
+        const gParts = normPatch.guardian_name
+          ? body.guardian_first_name !== undefined || body.guardian_last_name !== undefined
+            ? {
+                first: String(body.guardian_first_name ?? old.guardian_first_name ?? '').trim(),
+                middle: String(body.guardian_middle_name !== undefined ? (body.guardian_middle_name ?? '') : (old.guardian_middle_name ?? '')).trim(),
+                last: String(body.guardian_last_name ?? old.guardian_last_name ?? '').trim()
+              }
+            : splitFullNameParts(normPatch.guardian_name, 'three')
+          : { first: '', middle: '', last: '' };
         const mergedCustom =
           body.custom_data !== undefined
             ? { ...(old.custom_data ?? {}), ...checked.customData }
@@ -652,22 +720,31 @@ export function registerCardRoutes(app: FastifyInstance): void {
 
         const res = await client.query(
           `UPDATE people
-           SET unique_id=$1, person_type=$2, full_name=$3, class_name=$4, section=$5,
-               gender=$6, date_of_birth=$7, blood_group=$8, phone=$9,
-               guardian_name=$10, guardian_phone=$11, photo_url=$12, custom_data=$13::jsonb
-           WHERE id=$14 AND tenant_id=$15
+           SET unique_id=$1, person_type=$2, full_name=$3,
+               first_name=$4, middle_name=$5, last_name=$6,
+               class_name=$7, section=$8,
+               gender=$9, date_of_birth=$10, blood_group=$11, phone=$12,
+               guardian_name=$13, guardian_first_name=$14, guardian_middle_name=$15, guardian_last_name=$16,
+               guardian_phone=$17, photo_url=$18, custom_data=$19::jsonb
+           WHERE id=$20 AND tenant_id=$21
            RETURNING *`,
           [
             nextUniqueId,
             nextType,
             normPatch.full_name,
+            pParts.first || null,
+            isStaff ? null : (pParts.middle || null),
+            pParts.last || null,
             normPatch.class_name,
             normPatch.section,
             body.gender !== undefined ? body.gender : old.gender,
-            body.date_of_birth !== undefined ? body.date_of_birth : old.date_of_birth,
+            dobCheck.iso,
             normPatch.blood_group,
             normPatch.phone,
             normPatch.guardian_name,
+            isStaff ? null : (gParts.first || null),
+            isStaff ? null : (gParts.middle || null),
+            isStaff ? null : (gParts.last || null),
             normPatch.guardian_phone,
             normPatch.photo_url,
             JSON.stringify(mergedCustom),

@@ -1997,7 +1997,7 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
     });
   });
 
-  app.put('/api/v1/admin/smtp-settings', { preHandler: requireOrgAdminOrSettings }, async (req) => {
+  app.put('/api/v1/admin/smtp-settings', { preHandler: requireOrgAdminOrSettings }, async (req, reply) => {
     const u = req.authUser!;
     const body = z
       .object({
@@ -2014,15 +2014,56 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
       })
       .parse(req.body ?? {});
 
-    return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+    // Validate & normalize custom SMTP fields cleanly in real time
+    const normalizedSecret =
+      /gmail/i.test(body.host) && body.secret
+        ? body.secret.replace(/\s+/g, '')
+        : body.secret.trim();
+
+    if (body.enabled && !body.use_platform_default) {
+      if (!body.host.trim()) {
+        return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Required (*): Enter SMTP Host (e.g. smtp.gmail.com).' });
+      }
+      if (!body.username.trim()) {
+        return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Required (*): Enter SMTP Username / Email.' });
+      }
+      if (!body.from_email.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.from_email.trim())) {
+        return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Required (*): Enter a valid From Email address.' });
+      }
+      if (body.reply_to.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.reply_to.trim())) {
+        return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Reply-To must be a valid email address.' });
+      }
+      if (/gmail/i.test(body.host) && normalizedSecret && normalizedSecret.length !== 16) {
+        return reply.code(400).send({
+          error: 'VALIDATION_ERROR',
+          message: 'Gmail SMTP requires a 16-character Google App Password (without spaces). Enable 2-Step Verification and generate a 16-character App Password in your Google Account.'
+        });
+      }
+    }
+
+    const saved = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
       const old = (await client.query(`SELECT * FROM tenant_smtp_settings WHERE tenant_id = $1 LIMIT 1`, [u.tenantId])).rows[0];
-      const nextEnc = body.secret ? encryptSecretAes256Gcm(body.secret) : old?.secret_enc ?? null;
-      const nextHint = body.secret ? `••••••••${body.secret.slice(-3)}` : old?.secret_hint ?? null;
+      if (body.enabled && !body.use_platform_default && !normalizedSecret && !old?.secret_enc) {
+        throw Object.assign(new Error('Required (*): Enter your 16-character App Password / SMTP Key.'), { statusCode: 400 });
+      }
+      const nextEnc = normalizedSecret ? encryptSecretAes256Gcm(normalizedSecret) : old?.secret_enc ?? null;
+      const nextHint = normalizedSecret ? `••••••••${normalizedSecret.slice(-3)}` : old?.secret_hint ?? null;
+      const cfgChanged =
+        !old ||
+        Boolean(normalizedSecret) ||
+        Boolean(old.use_platform_default) !== body.use_platform_default ||
+        String(old.host || '') !== body.host ||
+        Number(old.port || 587) !== body.port ||
+        String(old.encryption || 'TLS') !== body.encryption ||
+        String(old.username || '') !== body.username ||
+        String(old.from_email || '') !== body.from_email;
+
       const res = await client.query(
         `INSERT INTO tenant_smtp_settings (
            tenant_id, enabled, use_platform_default, host, port, encryption, username,
-           secret_enc, secret_hint, from_name, from_email, reply_to, updated_by, updated_at
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,now())
+           secret_enc, secret_hint, from_name, from_email, reply_to,
+           last_test_status, last_test_error, updated_by, updated_at
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,NULL,NULL,$13,now())
          ON CONFLICT (tenant_id) DO UPDATE SET
            enabled = EXCLUDED.enabled,
            use_platform_default = EXCLUDED.use_platform_default,
@@ -2035,26 +2076,35 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
            from_name = EXCLUDED.from_name,
            from_email = EXCLUDED.from_email,
            reply_to = EXCLUDED.reply_to,
+           last_test_status = CASE WHEN $14 THEN NULL ELSE tenant_smtp_settings.last_test_status END,
+           last_test_error = CASE WHEN $14 THEN NULL ELSE tenant_smtp_settings.last_test_error END,
            updated_by = EXCLUDED.updated_by,
            updated_at = now()
          RETURNING id, tenant_id, enabled, use_platform_default, host, port, encryption, username,
                    secret_hint, from_name, from_email, reply_to, last_tested_at, last_test_status, last_test_error, updated_at`,
         [
           u.tenantId, body.enabled, body.use_platform_default, body.host, body.port, body.encryption,
-          body.username, nextEnc, nextHint, body.from_name, body.from_email, body.reply_to, u.id
+          body.username, nextEnc, nextHint, body.from_name, body.from_email, body.reply_to, u.id, cfgChanged
         ]
       );
       return { settings: res.rows[0] };
     });
+    return reply.send(saved);
   });
 
   app.post('/api/v1/admin/smtp-settings/test', { preHandler: requireOrgAdminOrSettings }, async (req, reply) => {
     const u = req.authUser!;
-    const { test_recipient } = z.object({ test_recipient: z.string().trim().email() }).parse(req.body ?? {});
+    const { test_recipient } = z.object({ test_recipient: z.string().trim().email('Enter a valid test recipient email address') }).parse(req.body ?? {});
     const row = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
       const res = await client.query(`SELECT * FROM tenant_smtp_settings WHERE tenant_id = $1 LIMIT 1`, [u.tenantId]);
       return res.rows[0] ?? null;
     });
+    if (row && !row.use_platform_default && (!row.host || !row.username || !row.secret_enc)) {
+      return reply.code(400).send({
+        error: 'VALIDATION_ERROR',
+        message: 'Save your SMTP Host, Username, and 16-character App Password / Key before running Test SMTP.'
+      });
+    }
     const result =
       row && !row.use_platform_default && row.host
         ? await sendViaPlatformSmtp(

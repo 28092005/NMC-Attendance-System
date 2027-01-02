@@ -72,6 +72,7 @@ export default function TransportScreen() {
   const busCanvasRef = useRef<any>(null);
   const busStreamRef = useRef<any>(null);
   const busLoopRef = useRef<any>(null);
+  const busQrCaptureRef = useRef<any>(null);
   const lastBusScanRef = useRef<{ val: string; ts: number }>({ val: '', ts: 0 });
 
   const stopBusCamera = useCallback(() => {
@@ -90,8 +91,18 @@ export default function TransportScreen() {
 
   const startBusCamera = async () => {
     setErr(null);
-    if (Platform.OS !== 'web' || typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      setErr('Camera access requires HTTPS (or localhost) in a supported browser. You can still use USB/SRN input below.');
+    const insecureHttp =
+      Platform.OS === 'web' &&
+      typeof window !== 'undefined' &&
+      window.isSecureContext === false;
+
+    if (Platform.OS !== 'web' || typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || insecureHttp) {
+      if (Platform.OS === 'web' && busQrCaptureRef.current) {
+        busQrCaptureRef.current.click();
+        setErr('Browser live stream requires HTTPS or localhost. Opened device camera capture — snap a photo of the Student ID QR!');
+      } else {
+        setErr('Camera access requires HTTPS (or localhost) in a supported browser. You can still use Snap QR Photo or USB/SRN input below.');
+      }
       return;
     }
     try {
@@ -99,8 +110,50 @@ export default function TransportScreen() {
       busStreamRef.current = stream;
       setBusCamActive(true);
     } catch (e: any) {
-      setErr(`Camera error: ${e?.message || 'Permission denied or HTTPS required.'}`);
+      setErr(
+        e?.name === 'NotAllowedError'
+          ? 'Camera permission blocked. Allow camera in browser bar OR tap "Snap QR Photo" below.'
+          : e?.name === 'NotFoundError'
+            ? 'No camera device detected. Tap "Snap QR Photo" or enter SRN manually.'
+            : `Camera error: ${e?.message || 'Permission denied or HTTPS required.'}`
+      );
     }
+  };
+
+  const handleBusQrPhoto = (e: any) => {
+    const file = e?.target?.files?.[0];
+    if (!file || Platform.OS !== 'web') return;
+    setErr(null);
+    const objUrl = URL.createObjectURL(file);
+    const img = new window.Image();
+    img.onload = () => {
+      try {
+        const w = Math.min(1200, img.naturalWidth || img.width || 800);
+        const h = Math.min(1200, img.naturalHeight || img.height || 800);
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, w, h);
+          const imgData = ctx.getImageData(0, 0, w, h);
+          const code = jsQR(imgData.data, imgData.width, imgData.height);
+          if (code?.data) {
+            void scanBusQr(code.data);
+          } else {
+            setErr('No QR code detected in that photo. Retake closer in bright light or type SRN manually.');
+          }
+        }
+      } finally {
+        URL.revokeObjectURL(objUrl);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      setErr('Could not read the selected image.');
+    };
+    img.src = objUrl;
+    e.target.value = '';
   };
 
   // Live GPS broadcasting
@@ -672,6 +725,12 @@ export default function TransportScreen() {
                 variant={busCamActive ? 'danger' : 'primary'}
                 onPress={() => (busCamActive ? stopBusCamera() : void startBusCamera())}
               />
+              {Platform.OS === 'web' ? (
+                <>
+                  <input ref={busQrCaptureRef} type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={handleBusQrPhoto} />
+                  <Button label="📱 Snap QR Photo" variant="outline" onPress={() => busQrCaptureRef.current?.click()} />
+                </>
+              ) : null}
             </View>
             {busCamActive && Platform.OS === 'web' ? (
               <View style={{ marginBottom: 10, borderRadius: 10, overflow: 'hidden', borderWidth: 2, borderColor: '#0D9488', maxWidth: 380 }}>
@@ -704,10 +763,13 @@ export default function TransportScreen() {
               </Text>
               <Button label="Exit Full Screen" variant="danger" onPress={() => setBusFullscreen(false)} />
             </View>
-            <View style={{ flexDirection: 'row', gap: 8 }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
               <Button label="🟢 Pickup Scan" variant={direction === 'PICKUP' ? 'accent' : 'outline'} onPress={() => setDirection('PICKUP')} />
               <Button label="🔵 Drop Scan" variant={direction === 'DROP' ? 'accent' : 'outline'} onPress={() => setDirection('DROP')} />
               <Button label={busCamActive ? 'Stop Camera' : 'Start Camera'} variant={busCamActive ? 'danger' : 'primary'} onPress={() => (busCamActive ? stopBusCamera() : void startBusCamera())} />
+              {Platform.OS === 'web' ? (
+                <Button label="📱 Snap QR Photo" variant="outline" onPress={() => busQrCaptureRef.current?.click()} />
+              ) : null}
             </View>
             {scanFeedback ? <Banner tone={scanFeedback.ok ? 'success' : 'error'} message={scanFeedback.text} /> : null}
             <FormField label="" value={qrText} onChangeText={setQrText} placeholder="Scan Student ID QR or enter SRN..." />

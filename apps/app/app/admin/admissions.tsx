@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { normalizeClassKey } from '@campus/shared';
+import { composeFullName, normalizeClassKey, normalizeDobToIso } from '@campus/shared';
 import { API_BASE_URL, apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
@@ -74,12 +74,18 @@ export default function StudentAdmissionsScreen() {
     id_suffix: '101',
     unique_id: '',
     roll_no: '01',
+    first_name: '',
+    middle_name: '',
+    last_name: '',
     full_name: '',
     class_name: '',
     section: '',
-    date_of_birth: getTodayISO(),
+    date_of_birth: '',
     gender: '',
     blood_group: '',
+    guardian_first_name: '',
+    guardian_middle_name: '',
+    guardian_last_name: '',
     guardian_name: '',
     guardian_phone: '',
     phone: '',
@@ -100,6 +106,8 @@ export default function StudentAdmissionsScreen() {
   const canvasRef = useRef<any>(null);
   const streamRef = useRef<any>(null);
   const photoUploadRef = useRef<any>(null);
+  const photoCaptureUserRef = useRef<any>(null);
+  const photoCaptureEnvRef = useRef<any>(null);
 
   const isInsecureHttp =
     Platform.OS === 'web' &&
@@ -139,17 +147,28 @@ export default function StudentAdmissionsScreen() {
     setCamCapturedUrl(null);
     setCamSourceMode(sourceMode);
     setCamFacing(desiredFacing);
-    setCamOpen(true);
 
-    if (Platform.OS !== 'web' || typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+    if (Platform.OS !== 'web' || typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || isInsecureHttp) {
       stopCamTracks();
-      setCamNotice(
-        isInsecureHttp
-          ? 'Camera stream requires HTTPS or http://localhost on browsers. Open on localhost / HTTPS to stream live camera, or tap "Upload Image" below.'
-          : 'Live camera API is unavailable in this browser. Tap "Upload Image" below.'
-      );
+      if (Platform.OS === 'web') {
+        const capRef = desiredFacing === 'environment' ? photoCaptureEnvRef.current : photoCaptureUserRef.current;
+        if (capRef) {
+          // Seamless native device camera capture fallback on HTTP LAN IPs (no broken blocking error popup!)
+          capRef.click();
+          setToast(
+            isInsecureHttp
+              ? 'Opened native device camera (live preview stream requires HTTPS or localhost).'
+              : 'Opened device camera capture.'
+          );
+          return;
+        }
+      }
+      setCamOpen(true);
+      setCamNotice('Live camera API is unavailable in this browser. Tap "Upload Image" below.');
       return;
     }
+
+    setCamOpen(true);
 
     stopCamTracks();
 
@@ -505,12 +524,32 @@ export default function StudentAdmissionsScreen() {
     }
   };
 
+  const composedFullName = useMemo(
+    () =>
+      composeFullName(
+        form.first_name,
+        personType === 'STUDENT' ? form.middle_name : '',
+        form.last_name
+      ) || form.full_name?.trim() || '',
+    [form.first_name, form.middle_name, form.last_name, form.full_name, personType]
+  );
+
+  const composedGuardianName = useMemo(
+    () =>
+      composeFullName(
+        form.guardian_first_name,
+        form.guardian_middle_name,
+        form.guardian_last_name
+      ) || form.guardian_name?.trim() || '',
+    [form.guardian_first_name, form.guardian_middle_name, form.guardian_last_name, form.guardian_name]
+  );
+
   const addStudent = async () => {
     if (!activeInstitution) return;
     setErr(null);
     const isStaff = personType === 'STAFF';
-    if (!cleanIdSuffix || !form.full_name?.trim()) {
-      setErr(`Required (*): Enter the remaining ${isStaff ? 'Staff ID' : 'SRN'} number after "${activePrefix}" and Full Name.`);
+    if (!cleanIdSuffix || !form.first_name?.trim() || !form.last_name?.trim()) {
+      setErr(`Required (*): Enter remaining ${isStaff ? 'Staff ID' : 'SRN'} number after "${activePrefix}", First Name, and Last Name.`);
       return;
     }
     if (!isStaff && !form.class_name?.trim()) {
@@ -520,6 +559,15 @@ export default function StudentAdmissionsScreen() {
     if (srnDuplicate) {
       setErr(`${isStaff ? 'Staff ID' : 'SRN'} "${composedUniqueId}" is already assigned to ${srnDuplicate.full_name}. IDs cannot repeat.`);
       return;
+    }
+    let normalizedDob: string | null = null;
+    if (form.date_of_birth?.trim()) {
+      const dobRes = normalizeDobToIso(form.date_of_birth.trim());
+      if (dobRes.error || !dobRes.iso) {
+        setErr(dobRes.error || 'Date of Birth must be a valid past/today date in DD-MM-YYYY format.');
+        return;
+      }
+      normalizedDob = dobRes.iso;
     }
     if (!isStaff && form.guardian_phone?.trim() && form.guardian_phone.replace(/\D/g, '').length !== 10) {
       setErr('Parent / Guardian Phone must be exactly 10 digits (excluding +91).');
@@ -547,13 +595,19 @@ export default function StudentAdmissionsScreen() {
           id_suffix: cleanIdSuffix,
           unique_id: composedUniqueId,
           roll_no: isStaff ? null : (form.roll_no?.trim() || null),
-          full_name: form.full_name.trim(),
+          first_name: form.first_name.trim(),
+          middle_name: isStaff ? null : (form.middle_name?.trim() || null),
+          last_name: form.last_name.trim(),
+          full_name: composedFullName,
           class_name: isStaff ? '' : form.class_name.trim(),
           section: isStaff ? '' : (form.section?.trim() || ''),
-          date_of_birth: form.date_of_birth?.trim() || null,
+          date_of_birth: normalizedDob,
           gender: ['MALE', 'FEMALE', 'OTHER'].includes((form.gender || '').toUpperCase()) ? form.gender.toUpperCase() : null,
           blood_group: form.blood_group?.trim() || null,
-          guardian_name: isStaff ? null : (form.guardian_name?.trim() || null),
+          guardian_first_name: isStaff ? null : (form.guardian_first_name?.trim() || null),
+          guardian_middle_name: isStaff ? null : (form.guardian_middle_name?.trim() || null),
+          guardian_last_name: isStaff ? null : (form.guardian_last_name?.trim() || null),
+          guardian_name: isStaff ? null : (composedGuardianName || null),
           guardian_phone: isStaff ? null : (form.guardian_phone?.trim() || null),
           phone: form.phone?.trim() || null,
           photo_url: form.photo_url || null,
@@ -564,12 +618,18 @@ export default function StudentAdmissionsScreen() {
         id_suffix: '',
         unique_id: '',
         roll_no: isStaff ? '' : String(students.length + 2).padStart(2, '0'),
+        first_name: '',
+        middle_name: '',
+        last_name: '',
         full_name: '',
         class_name: isStaff ? '' : form.class_name,
         section: isStaff ? '' : form.section,
-        date_of_birth: getTodayISO(),
+        date_of_birth: '',
         gender: '',
         blood_group: '',
+        guardian_first_name: '',
+        guardian_middle_name: '',
+        guardian_last_name: '',
         guardian_name: '',
         guardian_phone: '',
         phone: '',
@@ -809,32 +869,117 @@ export default function StudentAdmissionsScreen() {
                   if (personType === 'STAFF' && (c === 'section' || c === 'guardian_name' || c === 'guardian_phone')) return false;
                   return true;
                 })
-                .map((colKey) => (
-                  <View key={colKey} style={{ flex: 1, minWidth: 185 }}>
-                    {colKey === 'phone' || colKey === 'guardian_phone' ? (
-                      <PhoneField
-                        label={personType === 'STAFF' && colKey === 'phone' ? 'Staff Phone' : labelFor(colKey)}
-                        required={requiredCols.includes(colKey)}
-                        value={form[colKey] ?? ''}
-                        onChangeDigits={(d) => setForm((cur) => ({ ...cur, [colKey]: d }))}
-                      />
-                    ) : (
-                      <FormField
-                        label={personType === 'STAFF' && colKey === 'full_name' ? 'Staff / Faculty Full Name' : labelFor(colKey)}
-                        required={requiredCols.includes(colKey)}
-                        value={form[colKey] ?? ''}
-                        onChangeText={(v) => {
-                          if (colKey === 'section' && personType === 'STUDENT' && form.class_name) {
-                            setForm((cur) => ({ ...cur, section: v, roll_no: computeAutoRoll(cur.class_name, v) }));
-                          } else {
-                            setForm((cur) => ({ ...cur, [colKey]: v }));
-                          }
-                        }}
-                        placeholder={colKey === 'section' ? 'e.g. A, B' : ''}
-                      />
-                    )}
-                  </View>
-                ))}
+                .map((colKey) => {
+                  if (colKey === 'full_name') {
+                    return (
+                      <React.Fragment key={colKey}>
+                        <View style={{ flex: 1, minWidth: 160 }}>
+                          <FormField
+                            label={personType === 'STAFF' ? 'Staff First Name' : 'First Name'}
+                            required
+                            value={form.first_name ?? ''}
+                            onChangeText={(v) => setForm((cur) => ({ ...cur, first_name: v }))}
+                            placeholder="First name"
+                          />
+                        </View>
+                        {personType === 'STUDENT' ? (
+                          <View style={{ flex: 1, minWidth: 140 }}>
+                            <FormField
+                              label="Middle Name"
+                              value={form.middle_name ?? ''}
+                              onChangeText={(v) => setForm((cur) => ({ ...cur, middle_name: v }))}
+                              placeholder="Optional"
+                            />
+                          </View>
+                        ) : null}
+                        <View style={{ flex: 1, minWidth: 160 }}>
+                          <FormField
+                            label={personType === 'STAFF' ? 'Staff Last Name' : 'Last Name'}
+                            required
+                            value={form.last_name ?? ''}
+                            onChangeText={(v) => setForm((cur) => ({ ...cur, last_name: v }))}
+                            placeholder="Last name"
+                          />
+                        </View>
+                      </React.Fragment>
+                    );
+                  }
+                  if (colKey === 'guardian_name') {
+                    return (
+                      <React.Fragment key={colKey}>
+                        <View style={{ flex: 1, minWidth: 160 }}>
+                          <FormField
+                            label="Parent / Guardian First Name"
+                            required={requiredCols.includes('guardian_name')}
+                            value={form.guardian_first_name ?? ''}
+                            onChangeText={(v) => setForm((cur) => ({ ...cur, guardian_first_name: v }))}
+                            placeholder="First name"
+                          />
+                        </View>
+                        <View style={{ flex: 1, minWidth: 140 }}>
+                          <FormField
+                            label="Parent Middle Name"
+                            value={form.guardian_middle_name ?? ''}
+                            onChangeText={(v) => setForm((cur) => ({ ...cur, guardian_middle_name: v }))}
+                            placeholder="Optional"
+                          />
+                        </View>
+                        <View style={{ flex: 1, minWidth: 160 }}>
+                          <FormField
+                            label="Parent / Guardian Last Name"
+                            required={requiredCols.includes('guardian_name')}
+                            value={form.guardian_last_name ?? ''}
+                            onChangeText={(v) => setForm((cur) => ({ ...cur, guardian_last_name: v }))}
+                            placeholder="Last name"
+                          />
+                        </View>
+                      </React.Fragment>
+                    );
+                  }
+                  if (colKey === 'date_of_birth') {
+                    return (
+                      <View key={colKey} style={{ flex: 1, minWidth: 210 }}>
+                        <CalendarDatePickerField
+                          label={requiredCols.includes('date_of_birth') ? 'Date of Birth (DD-MM-YYYY) *' : 'Date of Birth (DD-MM-YYYY)'}
+                          value={form.date_of_birth ?? ''}
+                          onChange={(v) => setForm((cur) => ({ ...cur, date_of_birth: v }))}
+                          displayFormat="dd-mm-yyyy"
+                          minYear={1940}
+                          maxYear={new Date().getFullYear()}
+                          maxDate={getTodayISO()}
+                          allowManualTyping
+                          placeholder="DD-MM-YYYY"
+                        />
+                      </View>
+                    );
+                  }
+                  return (
+                    <View key={colKey} style={{ flex: 1, minWidth: 185 }}>
+                      {colKey === 'phone' || colKey === 'guardian_phone' ? (
+                        <PhoneField
+                          label={personType === 'STAFF' && colKey === 'phone' ? 'Staff Phone' : labelFor(colKey)}
+                          required={requiredCols.includes(colKey)}
+                          value={form[colKey] ?? ''}
+                          onChangeDigits={(d) => setForm((cur) => ({ ...cur, [colKey]: d }))}
+                        />
+                      ) : (
+                        <FormField
+                          label={labelFor(colKey)}
+                          required={requiredCols.includes(colKey)}
+                          value={form[colKey] ?? ''}
+                          onChangeText={(v) => {
+                            if (colKey === 'section' && personType === 'STUDENT' && form.class_name) {
+                              setForm((cur) => ({ ...cur, section: v, roll_no: computeAutoRoll(cur.class_name, v) }));
+                            } else {
+                              setForm((cur) => ({ ...cur, [colKey]: v }));
+                            }
+                          }}
+                          placeholder={colKey === 'section' ? 'e.g. A, B' : ''}
+                        />
+                      )}
+                    </View>
+                  );
+                })}
             </View>
 
             {/* Camera Capture + Live ID Card Photo Preview */}
@@ -849,6 +994,8 @@ export default function StudentAdmissionsScreen() {
                   {Platform.OS === 'web' ? (
                     <>
                       <input ref={photoUploadRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhotoFile} />
+                      <input ref={photoCaptureUserRef} type="file" accept="image/*" capture="user" style={{ display: 'none' }} onChange={handlePhotoFile} />
+                      <input ref={photoCaptureEnvRef} type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={handlePhotoFile} />
                       <Button label="Upload Image" variant="outline" onPress={() => photoUploadRef.current?.click?.()} />
                       {form.photo_url ? (
                         <Button label="Clear Photo" variant="danger" onPress={() => setForm((cur) => ({ ...cur, photo_url: '' }))} />
@@ -898,7 +1045,7 @@ export default function StudentAdmissionsScreen() {
                     </View>
                   )}
                   <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={{ fontWeight: '900', fontSize: 12, color: '#0F2747' }} numberOfLines={1}>{form.full_name || (personType === 'STAFF' ? 'Staff Name' : 'Student Name')}</Text>
+                    <Text style={{ fontWeight: '900', fontSize: 12, color: '#0F2747' }} numberOfLines={1}>{composedFullName || (personType === 'STAFF' ? 'Staff Name' : 'Student Name')}</Text>
                     <Text style={{ fontSize: 10, color: '#475569' }} numberOfLines={1}>{personType === 'STAFF' ? 'ID' : 'SRN'}: {composedUniqueId || '—'}</Text>
                     <Text style={{ fontSize: 10, color: '#475569' }} numberOfLines={1}>
                       {personType === 'STAFF'
@@ -1122,6 +1269,14 @@ export default function StudentAdmissionsScreen() {
                 <Text style={{ fontSize: 12.5, color: '#991B1B', fontWeight: '700', lineHeight: 18 }}>{camNotice}</Text>
                 {Platform.OS === 'web' ? (
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                    <Button
+                      label="📱 Snap with Device Camera"
+                      variant="accent"
+                      onPress={() => {
+                        closeCamModal();
+                        (camFacing === 'environment' ? photoCaptureEnvRef : photoCaptureUserRef).current?.click?.();
+                      }}
+                    />
                     <Button
                       label="Upload Image Fallback"
                       variant="primary"

@@ -10,16 +10,33 @@ export interface ClockTimePickerProps {
 }
 
 const HOURS_12 = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
-const MINUTES_5 = ['00', '05', '10', '15', '20', '25', '30', '35', '40', '45', '50', '55'];
+const MINUTES_ALL = Array.from({ length: 60 }, (_, i) => String(i).padStart(2, '0'));
 
 export function getCurrentHHMM(): string {
   const d = new Date();
   return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
 }
 
+export function getCurrentTime12hParts(): { hour12: string; min: string; period: 'AM' | 'PM' } {
+  const d = new Date();
+  const h24 = d.getHours();
+  const period: 'AM' | 'PM' = h24 >= 12 ? 'PM' : 'AM';
+  const h12 = h24 % 12 === 0 ? 12 : h24 % 12;
+  return {
+    hour12: String(h12).padStart(2, '0'),
+    min: String(d.getMinutes()).padStart(2, '0'),
+    period
+  };
+}
+
 export function getTodayISO(): string {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function formatTime12hLabel(hhmm: string): string {
+  const p = parse24(hhmm);
+  return `${String(p.h12).padStart(2, '0')}:${p.min} ${p.ampm}`;
 }
 
 function parse24(hhmm: string): { h12: number; min: string; ampm: 'AM' | 'PM' } {
@@ -98,7 +115,7 @@ export function ClockTimePicker({ label, required, value, onChange }: ClockTimeP
               <View style={styles.col}>
                 <Text style={styles.colTitle}>Minute</Text>
                 <ScrollView style={{ maxHeight: 190 }} showsVerticalScrollIndicator={false}>
-                  {Array.from(new Set([...MINUTES_5, selM])).sort().map((m) => {
+                  {MINUTES_ALL.map((m) => {
                     const active = selM === m;
                     return (
                       <Pressable key={m} onPress={() => setSelM(m)} style={[styles.opt, active && styles.optActive]}>

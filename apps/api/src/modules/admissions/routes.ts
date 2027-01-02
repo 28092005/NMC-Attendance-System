@@ -1,7 +1,7 @@
 import ExcelJS from 'exceljs';
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
-import { normalizeClassKey } from '@campus/shared';
+import { composeFullName, normalizeClassKey, normalizeDobToIso, splitFullNameParts } from '@campus/shared';
 import { withDbContext } from '../../db/pool.js';
 import { authenticate, canApproveWorkflow, isUnrestrictedClassUser, canViewClass } from '../../plugins/auth.js';
 import { writeAuditLog } from '../../utils/audit.js';
@@ -321,13 +321,19 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
         id_suffix: z.string().trim().max(40).optional().nullable(),
         unique_id: z.string().trim().min(2).max(60).optional().nullable(),
         roll_no: z.string().trim().max(30).optional().nullable(),
-        full_name: z.string().trim().min(2).max(120),
+        full_name: z.string().trim().min(2).max(120).optional().nullable(),
+        first_name: z.string().trim().max(60).optional().nullable(),
+        middle_name: z.string().trim().max(60).optional().nullable(),
+        last_name: z.string().trim().max(60).optional().nullable(),
         class_name: z.string().trim().max(40).optional().default(''),
         section: z.string().trim().max(20).optional().default(''),
         date_of_birth: z.string().optional().nullable(),
         gender: z.enum(['MALE', 'FEMALE', 'OTHER']).optional().nullable(),
         blood_group: z.string().max(15).optional().nullable(),
         guardian_name: z.string().max(120).optional().nullable(),
+        guardian_first_name: z.string().trim().max(60).optional().nullable(),
+        guardian_middle_name: z.string().trim().max(60).optional().nullable(),
+        guardian_last_name: z.string().trim().max(60).optional().nullable(),
         guardian_phone: z.string().max(30).optional().nullable(),
         phone: z.string().max(30).optional().nullable(),
         photo_url: z
@@ -348,6 +354,36 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
     }
 
     const isStaff = body.person_type === 'STAFF';
+    const rawFull = composeFullName(body.first_name, isStaff ? null : body.middle_name, body.last_name) || (body.full_name ?? '').trim();
+    if (rawFull.length < 2) {
+      return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'First Name and Last Name (minimum 2 characters) are required.' });
+    }
+    const parts = body.first_name
+      ? {
+          first: body.first_name.trim(),
+          middle: isStaff ? '' : String(body.middle_name ?? '').trim(),
+          last: String(body.last_name ?? '').trim()
+        }
+      : splitFullNameParts(rawFull, isStaff ? 'two' : 'three');
+    const guardianFull = isStaff
+      ? null
+      : (composeFullName(body.guardian_first_name, body.guardian_middle_name, body.guardian_last_name) || (body.guardian_name?.trim() || null));
+    const gParts = guardianFull
+      ? body.guardian_first_name
+        ? {
+            first: body.guardian_first_name.trim(),
+            middle: String(body.guardian_middle_name ?? '').trim(),
+            last: String(body.guardian_last_name ?? '').trim()
+          }
+        : splitFullNameParts(guardianFull, 'three')
+      : { first: null as string | null, middle: null as string | null, last: null as string | null };
+
+    const dobCheck = normalizeDobToIso(body.date_of_birth);
+    if (dobCheck.error) {
+      return reply.code(400).send({ error: 'VALIDATION_ERROR', message: dobCheck.error });
+    }
+    const dob = dobCheck.iso;
+
     if (!isStaff && !body.class_name?.trim()) {
       return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'Grade / Class is required for student admission.' });
     }
@@ -395,7 +431,6 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
       const teacher = !isStaff
         ? await findClassTeacherFor(client, u.tenantId!, body.institution_id, body.class_name, body.section || null)
         : null;
-      const dob = body.date_of_birth && /^\d{4}-\d{2}-\d{2}$/.test(body.date_of_birth) ? body.date_of_birth : null;
 
       // Staff NEVER receive a Roll No; Students ALWAYS get a strict server-generated unique sequential Roll No!
       let rollNo: string | null = null;
@@ -427,10 +462,12 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
       const pRes = await client.query(
         `INSERT INTO people (
            tenant_id, institution_id, unique_id, roll_no, person_type, full_name,
+           first_name, middle_name, last_name,
            class_name, section, gender, date_of_birth, blood_group, phone,
-           guardian_name, guardian_phone, photo_url, custom_data,
+           guardian_name, guardian_first_name, guardian_middle_name, guardian_last_name,
+           guardian_phone, photo_url, custom_data,
            assigned_teacher_id, admission_date, admission_status, created_by
-         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::date,$11,$12,$13,$14,$15,$16::jsonb,$17,CURRENT_DATE,'ACTIVE',$18)
+         ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::date,$14,$15,$16,$17,$18,$19,$20,$21,$22::jsonb,$23,CURRENT_DATE,'ACTIVE',$24)
          RETURNING *`,
         [
           u.tenantId,
@@ -438,14 +475,20 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
           fullUniqueId,
           rollNo,
           body.person_type,
-          body.full_name,
+          rawFull,
+          parts.first || null,
+          isStaff ? null : (parts.middle || null),
+          parts.last || null,
           body.class_name || null,
           body.section || null,
           body.gender ?? null,
           dob,
           body.blood_group ?? null,
           body.phone ?? null,
-          isStaff ? null : (body.guardian_name ?? null),
+          guardianFull,
+          isStaff ? null : (gParts.first || null),
+          isStaff ? null : (gParts.middle || null),
+          isStaff ? null : (gParts.last || null),
           isStaff ? null : (body.guardian_phone ?? null),
           body.photo_url ?? null,
           JSON.stringify(body.custom_data ?? {}),

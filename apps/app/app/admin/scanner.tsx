@@ -544,8 +544,20 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
   const startCamera = useCallback(async (overrideFacing?: 'environment' | 'user') => {
     setCameraError(null);
     const desired = overrideFacing ?? facingMode;
-    if (Platform.OS !== 'web' || typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      setCameraError('Live camera needs HTTPS or localhost. On a phone over Wi-Fi, tap "Snap QR Photo" — it works everywhere!');
+    const isInsecureHttp =
+      Platform.OS === 'web' &&
+      typeof window !== 'undefined' &&
+      window.isSecureContext === false;
+
+    if (Platform.OS !== 'web' || typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || isInsecureHttp) {
+      if (Platform.OS === 'web' && qrCaptureInputRef.current) {
+        // Automatically open native phone/device camera capture when browser blocks getUserMedia over HTTP LAN
+        qrCaptureInputRef.current.setAttribute('capture', desired);
+        qrCaptureInputRef.current.click();
+        setCameraError('Browser live stream requires HTTPS or localhost. Opened device camera capture — snap a clear photo of the QR card!');
+      } else {
+        setCameraError('Live camera needs HTTPS or localhost. Tap "Take Photo (Phone Cam)" below to scan any QR card!');
+      }
       return;
     }
     try {
@@ -1155,8 +1167,14 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
             </Text>
 
             {cameraError ? (
-              <View style={{ marginTop: 8, padding: 10, borderRadius: 8, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FCD34D' }}>
+              <View style={{ marginTop: 8, padding: 10, borderRadius: 8, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FCD34D', gap: 6 }}>
                 <Text style={{ fontSize: 12, color: '#92400E', fontWeight: '700' }}>{cameraError}</Text>
+                {Platform.OS === 'web' ? (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                    <Button label="📱 Snap QR Photo (Native Camera)" variant="accent" onPress={() => qrCaptureInputRef.current?.click()} />
+                    <Button label="🖼️ Upload QR Image" variant="outline" onPress={() => qrFileInputRef.current?.click()} />
+                  </View>
+                ) : null}
               </View>
             ) : null}
 

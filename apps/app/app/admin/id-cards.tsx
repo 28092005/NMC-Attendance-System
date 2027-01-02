@@ -4,6 +4,7 @@ import {
   applyFieldRule,
   CARD_CATEGORY_META,
   CARD_ISSUE_REASONS,
+  composeFullName,
   DEFAULT_NORMALIZATION_RULES,
   DEFAULT_SRN_FORMAT,
   DEFAULT_TEMP_PASS_REASONS,
@@ -12,7 +13,9 @@ import {
   extractPrefixAndDigits,
   formatIssueReasonLabel,
   getEffectiveFieldRule,
+  normalizeDobToIso,
   resolveCardDimensions,
+  splitFullNameParts,
   summarizeFieldRule,
   type CardCategory,
   type FieldFormatRule,
@@ -24,6 +27,7 @@ import {
 import { API_BASE_URL, apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
+import { getTodayISO } from '@/components/ClockTimePicker';
 import { PhoneField } from '@/components/PhoneField';
 import {
   CardDesignerPanel,
@@ -213,7 +217,7 @@ export default function IdCardsScreen() {
   const [formType, setFormType] = useState<'STUDENT' | 'STAFF'>('STUDENT');
   const [editingPerson, setEditingPerson] = useState<any | null>(null);
   const [personForm, setPersonForm] = useState({
-    unique_id: '', full_name: '', class_name: '', section: '', blood_group: '', phone: '', guardian_name: '', guardian_phone: '', photo_url: ''
+    unique_id: '', first_name: '', middle_name: '', last_name: '', full_name: '', class_name: '', section: '', date_of_birth: '', blood_group: '', phone: '', guardian_first_name: '', guardian_middle_name: '', guardian_last_name: '', guardian_name: '', guardian_phone: '', photo_url: ''
   });
   const [customDraft, setCustomDraft] = useState<Record<string, string>>({});
   const [personErrors, setPersonErrors] = useState<Record<string, string>>({});
@@ -676,7 +680,27 @@ export default function IdCardsScreen() {
     const formExcelCfg = templates[formType].excel_config;
     const srnCheck = applyFieldRule('unique_id', personForm.unique_id, formExcelCfg, formType === 'STUDENT' ? 'SRN / Student ID' : 'Employee ID');
     if (!srnCheck.valid) fe.unique_id = srnCheck.reason ?? `Required (*): Enter ${formType === 'STUDENT' ? 'SRN / Student ID' : 'Employee ID'}.`;
-    if (!personForm.full_name.trim()) fe.full_name = 'Required (*): Enter full name.';
+    if (!personForm.first_name.trim()) fe.first_name = 'Required (*): Enter first name.';
+    if (!personForm.last_name.trim()) fe.last_name = 'Required (*): Enter last name.';
+    let normalizedDob: string | null = null;
+    if (personForm.date_of_birth.trim()) {
+      const dobRes = normalizeDobToIso(personForm.date_of_birth.trim());
+      if (dobRes.error || !dobRes.iso) {
+        fe.date_of_birth = dobRes.error || 'Use valid past/today DD-MM-YYYY format.';
+      } else {
+        normalizedDob = dobRes.iso;
+      }
+    }
+    const composedName = composeFullName(
+      personForm.first_name,
+      formType === 'STUDENT' ? personForm.middle_name : '',
+      personForm.last_name
+    );
+    const composedGuardian = composeFullName(
+      personForm.guardian_first_name,
+      personForm.guardian_middle_name,
+      personForm.guardian_last_name
+    );
     const extra: Record<string, string> = {};
     for (const cf of cfs) {
       const val = (customDraft[cf.field_key] ?? '').trim();
@@ -693,12 +717,19 @@ export default function IdCardsScreen() {
       const payload: any = {
         person_type: formType,
         unique_id: srnCheck.value,
-        full_name: personForm.full_name.trim(),
+        first_name: personForm.first_name.trim(),
+        middle_name: formType === 'STUDENT' ? (personForm.middle_name.trim() || null) : null,
+        last_name: personForm.last_name.trim(),
+        full_name: composedName,
         class_name: personForm.class_name || null,
         section: formType === 'STUDENT' ? (personForm.section || null) : null,
+        date_of_birth: normalizedDob,
         blood_group: personForm.blood_group || null,
         phone: personForm.phone || null,
-        guardian_name: formType === 'STUDENT' ? (personForm.guardian_name || null) : null,
+        guardian_first_name: formType === 'STUDENT' ? (personForm.guardian_first_name.trim() || null) : null,
+        guardian_middle_name: formType === 'STUDENT' ? (personForm.guardian_middle_name.trim() || null) : null,
+        guardian_last_name: formType === 'STUDENT' ? (personForm.guardian_last_name.trim() || null) : null,
+        guardian_name: formType === 'STUDENT' ? (composedGuardian || null) : null,
         guardian_phone: personForm.guardian_phone || null,
         photo_url: personForm.photo_url || null,
         custom_data: extra
@@ -712,7 +743,7 @@ export default function IdCardsScreen() {
         setIssuedPreview({ name: res.person.full_name, uniqueId: res.person.unique_id, version: res.card.card_version, payload: res.qrPayload, dataUrl: res.qrDataUrl, ec: 'H' });
         setToast(`Added ${res.person.full_name} & issued Permanent QR ID!`);
       }
-      setPersonForm({ unique_id: '', full_name: '', class_name: '', section: '', blood_group: '', phone: '', guardian_name: '', guardian_phone: '', photo_url: '' });
+      setPersonForm({ unique_id: '', first_name: '', middle_name: '', last_name: '', full_name: '', class_name: '', section: '', date_of_birth: '', blood_group: '', phone: '', guardian_first_name: '', guardian_middle_name: '', guardian_last_name: '', guardian_name: '', guardian_phone: '', photo_url: '' });
       setCustomDraft({});
       setPersonErrors({});
       setShowAddForm(false);
@@ -726,11 +757,28 @@ export default function IdCardsScreen() {
 
   const startEditPerson = (p: any) => {
     setEditingPerson(p);
-    setFormType(p.person_type === 'STAFF' ? 'STAFF' : 'STUDENT');
+    const ft = p.person_type === 'STAFF' ? 'STAFF' : 'STUDENT';
+    setFormType(ft);
+    const splitPerson = splitFullNameParts(p.full_name || '', ft === 'STUDENT' ? 'three' : 'two');
+    const splitGuard = splitFullNameParts(p.guardian_name || '', 'three');
+    const dobParsed = normalizeDobToIso(p.date_of_birth || '');
     setPersonForm({
-      unique_id: p.unique_id || '', full_name: p.full_name || '', class_name: p.class_name || '',
-      section: p.section || '', blood_group: p.blood_group || '', phone: p.phone || '',
-      guardian_name: p.guardian_name || '', guardian_phone: p.guardian_phone || '', photo_url: p.photo_url || ''
+      unique_id: p.unique_id || '',
+      first_name: p.first_name || splitPerson.first,
+      middle_name: p.middle_name || splitPerson.middle,
+      last_name: p.last_name || splitPerson.last,
+      full_name: p.full_name || '',
+      class_name: p.class_name || '',
+      section: p.section || '',
+      date_of_birth: dobParsed.iso || '',
+      blood_group: p.blood_group || '',
+      phone: p.phone || '',
+      guardian_first_name: p.guardian_first_name || splitGuard.first,
+      guardian_middle_name: p.guardian_middle_name || splitGuard.middle,
+      guardian_last_name: p.guardian_last_name || splitGuard.last,
+      guardian_name: p.guardian_name || '',
+      guardian_phone: p.guardian_phone || '',
+      photo_url: p.photo_url || ''
     });
     const cd: Record<string, string> = {};
     if (p.custom_data && typeof p.custom_data === 'object') {
@@ -2051,9 +2099,30 @@ export default function IdCardsScreen() {
                             ) : null;
                           })()}
                         </View>
-                        <FormField label="Full Name" required error={personErrors.full_name} value={personForm.full_name} onChangeText={(v) => setPersonForm({ ...personForm, full_name: v })} />
+                        <FormField label="First Name" required error={personErrors.first_name} value={personForm.first_name} onChangeText={(v) => setPersonForm({ ...personForm, first_name: v })} />
+                        {formType === 'STUDENT' ? <FormField label="Middle Name" value={personForm.middle_name} onChangeText={(v) => setPersonForm({ ...personForm, middle_name: v })} /> : null}
+                        <FormField label="Last Name" required error={personErrors.last_name} value={personForm.last_name} onChangeText={(v) => setPersonForm({ ...personForm, last_name: v })} />
+                        <CalendarDatePickerField
+                          label="Date of Birth (DD-MM-YYYY)"
+                          value={personForm.date_of_birth}
+                          onChange={(v) => setPersonForm({ ...personForm, date_of_birth: v })}
+                          displayFormat="dd-mm-yyyy"
+                          minYear={1940}
+                          maxYear={new Date().getFullYear()}
+                          maxDate={getTodayISO()}
+                          allowManualTyping
+                          placeholder="DD-MM-YYYY"
+                        />
+                        {personErrors.date_of_birth ? <Text style={{ color: '#DC2626', fontSize: 11.5, fontWeight: '700', width: '100%' }}>{personErrors.date_of_birth}</Text> : null}
                         <FormField label={formType === 'STUDENT' ? 'Class / Grade' : 'Department'} value={personForm.class_name} onChangeText={(v) => setPersonForm({ ...personForm, class_name: v })} />
-                        {formType === 'STUDENT' ? <FormField label="Section" value={personForm.section} onChangeText={(v) => setPersonForm({ ...personForm, section: v })} /> : null}
+                        {formType === 'STUDENT' ? (
+                          <>
+                            <FormField label="Section" value={personForm.section} onChangeText={(v) => setPersonForm({ ...personForm, section: v })} />
+                            <FormField label="Parent First Name" value={personForm.guardian_first_name} onChangeText={(v) => setPersonForm({ ...personForm, guardian_first_name: v })} />
+                            <FormField label="Parent Middle Name" value={personForm.guardian_middle_name} onChangeText={(v) => setPersonForm({ ...personForm, guardian_middle_name: v })} />
+                            <FormField label="Parent Last Name" value={personForm.guardian_last_name} onChangeText={(v) => setPersonForm({ ...personForm, guardian_last_name: v })} />
+                          </>
+                        ) : null}
                         <FormField label="Blood Group" value={personForm.blood_group} onChangeText={(v) => setPersonForm({ ...personForm, blood_group: v })} />
                         <PhoneField
                     label={formType === 'STUDENT' ? 'Parent Phone' : 'Mobile Phone'}

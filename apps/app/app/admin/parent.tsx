@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
+import { ClockTimePicker, getCurrentHHMM } from '@/components/ClockTimePicker';
 import { LiveBusMap } from '@/components/LiveBusMap';
 import { PhoneField } from '@/components/PhoneField';
 import { Badge, Banner, Button, Card, FormField, LoadingView, NumberField, Toast } from '@/components/ui';
@@ -33,7 +34,7 @@ export default function ParentStudentPortalScreen() {
   const [passReasonCategory, setPassReasonCategory] = useState<(typeof PARENT_PASS_REASONS)[number]['key']>('SICK');
   const [otherPassType, setOtherPassType] = useState('');
   const [passReason, setPassReason] = useState('');
-  const [passTime, setPassTime] = useState('14:00');
+  const [passTime, setPassTime] = useState(getCurrentHHMM);
   const [newPin, setNewPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
   const [pinBusy, setPinBusy] = useState(false);
@@ -578,7 +579,7 @@ export default function ParentStudentPortalScreen() {
                 <FormField label="Specify Other Reason Category" required value={otherPassType} onChangeText={setOtherPassType} placeholder="e.g. Sports meet, family pickup" />
               ) : null}
               <FormField label="Reason" required value={passReason} onChangeText={setPassReason} placeholder="e.g. Family function / clinic visit" />
-              <FormField label="Requested Exit Time (HH:MM 24h)" value={passTime} onChangeText={setPassTime} />
+              <ClockTimePicker label="Requested Exit Time" value={passTime} onChange={setPassTime} />
               <Button label="Submit Gate Pass Request" variant="accent" onPress={requestPass} />
             </Card>
           ) : null}

@@ -1,8 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
+  composeFullName,
   evaluatePasswordStrength,
   extractIndianPhoneDigits,
+  splitFullNameParts,
   type TeacherScope
 } from '@campus/shared';
 import { apiRequest } from '@/api/client';
@@ -103,7 +105,7 @@ export default function UsersScreen() {
   const [editingUser, setEditingUser] = useState<any | null>(null);
   const [saving, setSaving] = useState(false);
   const [modalErr, setModalErr] = useState<string | null>(null);
-  const [form, setForm] = useState({ full_name: '', username: '', email: '', phoneDigits: '', password: '' });
+  const [form, setForm] = useState({ first_name: '', middle_name: '', last_name: '', username: '', email: '', phoneDigits: '', password: '' });
   const [formErrors, setFormErrors] = useState<Record<string, string>>({});
   const [selectedRoleIds, setSelectedRoleIds] = useState<string[]>([]);
   const [teacherScope, setTeacherScope] = useState<TeacherScope>('ALL_CLASSES');
@@ -173,7 +175,7 @@ export default function UsersScreen() {
   const openCreateModal = () => {
     setModalErr(null);
     setEditingUser(null);
-    setForm({ full_name: '', username: '', email: '', phoneDigits: '', password: '' });
+    setForm({ first_name: '', middle_name: '', last_name: '', username: '', email: '', phoneDigits: '', password: '' });
     setFormErrors({});
     setSelectedRoleIds([]);
     setTeacherScope('ALL_CLASSES');
@@ -189,8 +191,11 @@ export default function UsersScreen() {
   const openEditModal = (u: any) => {
     setModalErr(null);
     setEditingUser(u);
+    const parsedName = splitFullNameParts(u.full_name ?? '', 'three');
     setForm({
-      full_name: u.full_name ?? '',
+      first_name: u.first_name ?? parsedName.first,
+      middle_name: u.middle_name ?? parsedName.middle,
+      last_name: u.last_name ?? parsedName.last,
       username: u.username ?? '',
       email: u.email ?? '',
       phoneDigits: extractIndianPhoneDigits(u.phone),
@@ -245,7 +250,13 @@ export default function UsersScreen() {
   const saveUser = async () => {
     setModalErr(null);
     const fe: Record<string, string> = {};
-    if (form.full_name.trim().length < 2) fe.full_name = 'Enter full name (min 2 characters).';
+    const composedName = composeFullName(
+      form.first_name,
+      isParentOrStudentRoleSelected ? form.middle_name : '',
+      form.last_name
+    );
+    if (form.first_name.trim().length < 1) fe.first_name = 'Enter first name.';
+    if (form.last_name.trim().length < 1) fe.last_name = 'Enter last name.';
     if (!editingUser && form.username.trim().length < 3) fe.username = 'Enter username (min 3 characters).';
     if (form.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) fe.email = 'Enter a valid email address.';
     if (form.phoneDigits.length > 0 && form.phoneDigits.length !== 10) {
@@ -274,7 +285,10 @@ export default function UsersScreen() {
         await apiRequest(`/api/v1/users/${editingUser.id}`, {
           method: 'PUT',
           body: JSON.stringify({
-            full_name: form.full_name.trim(),
+            first_name: form.first_name.trim(),
+            middle_name: isParentOrStudentRoleSelected ? (form.middle_name.trim() || null) : null,
+            last_name: form.last_name.trim(),
+            full_name: composedName,
             email: form.email.trim() || null,
             phone: phonePayload,
             is_active: isActive,
@@ -287,14 +301,17 @@ export default function UsersScreen() {
             view_classes: editingUser.is_tenant_admin ? [] : viewClasses
           })
         });
-        setToast(`Updated ${form.full_name.trim()}`);
+        setToast(`Updated ${composedName}`);
       } else {
         await apiRequest('/api/v1/users', {
           method: 'POST',
           body: JSON.stringify({
             institution_id: isUnitAdminRoleSelected ? (unitAdminIds[0] ?? activeInstitution?.id ?? null) : (activeInstitution?.id ?? null),
             unit_admin_institution_ids: isUnitAdminRoleSelected ? unitAdminIds : [],
-            full_name: form.full_name.trim(),
+            first_name: form.first_name.trim(),
+            middle_name: isParentOrStudentRoleSelected ? (form.middle_name.trim() || null) : null,
+            last_name: form.last_name.trim(),
+            full_name: composedName,
             username: form.username.trim(),
             email: form.email.trim() || null,
             phone: phonePayload,
@@ -596,24 +613,48 @@ export default function UsersScreen() {
               {modalErr ? <Banner message={modalErr} tone="error" /> : null}
 
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12 }}>
-                <FormField
-                  label="Full Name"
-                  required
-                  error={formErrors.full_name}
-                  autoComplete="off"
-                  value={form.full_name}
-                  onChangeText={(v) => setForm({ ...form, full_name: v })}
-                />
-                {!editingUser ? (
+                <View style={{ flex: 1, minWidth: 160 }}>
                   <FormField
-                    label="Username"
+                    label="First Name"
                     required
-                    error={formErrors.username}
+                    error={formErrors.first_name}
                     autoComplete="off"
-                    autoCapitalize="none"
-                    value={form.username}
-                    onChangeText={(v) => setForm({ ...form, username: v })}
+                    value={form.first_name}
+                    onChangeText={(v) => setForm({ ...form, first_name: v })}
                   />
+                </View>
+                {isParentOrStudentRoleSelected ? (
+                  <View style={{ flex: 1, minWidth: 140 }}>
+                    <FormField
+                      label="Middle Name"
+                      autoComplete="off"
+                      value={form.middle_name}
+                      onChangeText={(v) => setForm({ ...form, middle_name: v })}
+                    />
+                  </View>
+                ) : null}
+                <View style={{ flex: 1, minWidth: 160 }}>
+                  <FormField
+                    label="Last Name"
+                    required
+                    error={formErrors.last_name}
+                    autoComplete="off"
+                    value={form.last_name}
+                    onChangeText={(v) => setForm({ ...form, last_name: v })}
+                  />
+                </View>
+                {!editingUser ? (
+                  <View style={{ flex: 1, minWidth: 160 }}>
+                    <FormField
+                      label="Username"
+                      required
+                      error={formErrors.username}
+                      autoComplete="off"
+                      autoCapitalize="none"
+                      value={form.username}
+                      onChangeText={(v) => setForm({ ...form, username: v })}
+                    />
+                  </View>
                 ) : null}
               </View>
 

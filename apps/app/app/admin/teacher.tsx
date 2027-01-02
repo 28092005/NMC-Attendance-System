@@ -4,6 +4,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
+import { ClockTimePicker, getCurrentHHMM, getTodayISO } from '@/components/ClockTimePicker';
 import { Badge, Banner, Button, Card, FormField, LoadingView, Toast } from '@/components/ui';
 import { useAuth } from '@/state/AuthContext';
 import { useTheme } from '@/theme/ThemeContext';
@@ -25,7 +26,7 @@ export default function TeacherHomeScreen() {
   const [activeSubInfo, setActiveSubInfo] = useState<any>(null);
   const [showAddClass, setShowAddClass] = useState(false);
   const [newClassName, setNewClassName] = useState('');
-  const [rollDate, setRollDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [rollDate, setRollDate] = useState(getTodayISO);
   const period = 'DAILY';
   const [roll, setRoll] = useState<any>(null);
   const [entries, setEntries] = useState<any[]>([]);
@@ -39,7 +40,7 @@ export default function TeacherHomeScreen() {
 
   // Substitute daily access code (strictly Principal / Admin)
   const [accessCodeInput, setAccessCodeInput] = useState('');
-  const [codeExpiryTime, setCodeExpiryTime] = useState('17:00');
+  const [codeExpiryTime, setCodeExpiryTime] = useState(getCurrentHHMM);
   const [generatedCode, setGeneratedCode] = useState<string | null>(null);
   const [codeDeliveryMsg, setCodeDeliveryMsg] = useState<string | null>(null);
   const [activeCodes, setActiveCodes] = useState<any[]>([]);
@@ -475,8 +476,8 @@ export default function TeacherHomeScreen() {
                 })}
               </View>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end' }}>
-                <View style={{ width: 200 }}>
-                  <FormField label="Valid Until (HH:MM 24h)" value={codeExpiryTime} onChangeText={setCodeExpiryTime} placeholder="17:00" />
+                <View style={{ width: 220 }}>
+                  <ClockTimePicker label="Valid Until" value={codeExpiryTime} onChange={setCodeExpiryTime} />
                 </View>
                 <View style={{ marginBottom: 12 }}>
                   <Button label="Generate & Send Code" variant="accent" onPress={issueAccessCode} />

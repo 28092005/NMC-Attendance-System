@@ -853,3 +853,75 @@ export function computeSyncedFieldPositions(opts: {
 
   return out;
 }
+
+export function composeFullName(
+  first?: string | null,
+  middle?: string | null,
+  last?: string | null
+): string {
+  return [first, middle, last]
+    .map((s) => String(s ?? '').trim())
+    .filter(Boolean)
+    .join(' ');
+}
+
+export function splitFullNameParts(
+  fullName?: string | null,
+  mode: 'three' | 'two' = 'three'
+): { first: string; middle: string; last: string } {
+  const tokens = String(fullName ?? '')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (tokens.length === 0) return { first: '', middle: '', last: '' };
+  if (tokens.length === 1) return { first: tokens[0], middle: '', last: '' };
+  if (mode === 'two' || tokens.length === 2) {
+    return { first: tokens[0], middle: '', last: tokens.slice(1).join(' ') };
+  }
+  return {
+    first: tokens[0],
+    middle: tokens.slice(1, -1).join(' '),
+    last: tokens[tokens.length - 1]
+  };
+}
+
+export function normalizeDobToIso(raw?: string | null): { iso: string | null; error?: string } {
+  const clean = String(raw ?? '').trim();
+  if (!clean) return { iso: null };
+  let year = 0;
+  let month = 0;
+  let day = 0;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) {
+    [year, month, day] = clean.split('-').map(Number);
+  } else if (/^\d{2}-\d{2}-\d{4}$/.test(clean)) {
+    [day, month, year] = clean.split('-').map(Number);
+  } else {
+    return { iso: null, error: 'Date of Birth must use DD-MM-YYYY format.' };
+  }
+  if (year < 1920 || month < 1 || month > 12 || day < 1 || day > 31) {
+    return { iso: null, error: 'Enter a valid calendar Date of Birth (DD-MM-YYYY).' };
+  }
+  const dt = new Date(Date.UTC(year, month - 1, day));
+  if (dt.getUTCFullYear() !== year || dt.getUTCMonth() !== month - 1 || dt.getUTCDate() !== day) {
+    return { iso: null, error: 'Invalid calendar day for that month/year.' };
+  }
+  const iso = `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const todayIso = new Date().toISOString().slice(0, 10);
+  if (iso > todayIso) {
+    return { iso: null, error: 'Date of Birth cannot be in the future.' };
+  }
+  return { iso };
+}
+
+export function formatDobDdMmYyyy(raw?: string | Date | null): string {
+  if (!raw) return '';
+  if (raw instanceof Date) {
+    if (Number.isNaN(raw.getTime())) return '';
+    return `${String(raw.getDate()).padStart(2, '0')}-${String(raw.getMonth() + 1).padStart(2, '0')}-${raw.getFullYear()}`;
+  }
+  const clean = String(raw).trim();
+  if (/^\d{2}-\d{2}-\d{4}$/.test(clean)) return clean;
+  const isoMatch = clean.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (isoMatch) return `${isoMatch[3]}-${isoMatch[2]}-${isoMatch[1]}`;
+  return clean;
+}

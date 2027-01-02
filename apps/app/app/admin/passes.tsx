@@ -2,11 +2,13 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
+import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
+import { ClockTimePicker, getCurrentHHMM, getTodayISO } from '@/components/ClockTimePicker';
 import { TypeaheadSearch, type TypeaheadItem } from '@/components/TypeaheadSearch';
 import { Badge, Banner, Button, Card, FormField, LoadingView, Toast } from '@/components/ui';
 import { useAuth } from '@/state/AuthContext';
 import { useTheme } from '@/theme/ThemeContext';
-import { formatStatusLabel } from '@/utils/format';
+import { formatStatusLabel, formatTime12h } from '@/utils/format';
 
 const EXIT_TIMINGS = [
   { key: 'EARLY_EXIT', label: 'Early Exit' },
@@ -67,11 +69,11 @@ export default function GatePassesScreen() {
   const [passReasonCategory, setPassReasonCategory] = useState<(typeof PASS_REASON_CATEGORIES)[number]['key']>('SICK');
   const [otherPassType, setOtherPassType] = useState('');
   const [reason, setReason] = useState('');
-  const [exitTime, setExitTime] = useState('13:30');
+  const [exitTime, setExitTime] = useState(getCurrentHHMM);
   const [submitting, setSubmitting] = useState(false);
   const [approveTarget, setApproveTarget] = useState<any | null>(null);
-  const [schedDate, setSchedDate] = useState(() => new Date().toISOString().slice(0, 10));
-  const [schedTime, setSchedTime] = useState('14:00');
+  const [schedDate, setSchedDate] = useState(getTodayISO);
+  const [schedTime, setSchedTime] = useState(getCurrentHHMM);
 
   const loadPasses = useCallback(async () => {
     if (!activeInstitution) return;
@@ -262,8 +264,8 @@ export default function GatePassesScreen() {
               <View style={{ flex: 2, minWidth: 200 }}>
                 <FormField label="Reason" required value={reason} onChangeText={setReason} placeholder="e.g. Doctor appointment" />
               </View>
-              <View style={{ flex: 1, minWidth: 140 }}>
-                <FormField label="Exit Time (HH:MM 24h)" value={exitTime} onChangeText={setExitTime} placeholder="13:30" />
+              <View style={{ flex: 1, minWidth: 160 }}>
+                <ClockTimePicker label="Exit Time" value={exitTime} onChange={setExitTime} />
               </View>
             </View>
             <Button label="Submit to Principal" variant="accent" loading={submitting} onPress={submitPass} />
@@ -278,11 +280,11 @@ export default function GatePassesScreen() {
               Set the exact date &amp; time the parent can pick up the student. Exit will be blocked before this scheduled time, and the Parent will be notified via Bell.
             </Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
-              <View style={{ flex: 1, minWidth: 160 }}>
-                <FormField label="Scheduled Date (YYYY-MM-DD)" required value={schedDate} onChangeText={setSchedDate} placeholder="2026-12-31" />
+              <View style={{ flex: 1, minWidth: 180 }}>
+                <CalendarDatePickerField label="Scheduled Date" required value={schedDate} onChange={setSchedDate} />
               </View>
-              <View style={{ flex: 1, minWidth: 140 }}>
-                <FormField label="Scheduled Time (HH:MM 24h)" required value={schedTime} onChangeText={setSchedTime} placeholder="14:00" />
+              <View style={{ flex: 1, minWidth: 160 }}>
+                <ClockTimePicker label="Scheduled Time" required value={schedTime} onChange={setSchedTime} />
               </View>
             </View>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
@@ -344,6 +346,7 @@ export default function GatePassesScreen() {
                     <Text style={{ fontSize: 12.5, color: '#475569' }}>{p.reason}</Text>
                     <Text style={{ fontSize: 11.5, color: '#64748B' }}>
                       By {p.requested_by_name}
+                      {p.requested_exit_at ? ` · Exit Req: ${formatTime12h(p.requested_exit_at)}` : ''}
                       {p.final_approved_by_name ? ` · Principal: ${p.final_approved_by_name}` : ''}
                       {p.scheduled_exit_at ? ` · Pickup: ${new Date(p.scheduled_exit_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: 'numeric', minute: '2-digit', hour12: true })}` : ''}
                       {p.checked_out_by_name ? ` · Out: ${p.checked_out_by_name}` : ''}

@@ -94,6 +94,7 @@ export default function WalletMessScreen() {
   const { theme } = useTheme();
   const scrollRef = useRef<ScrollView>(null);
   const transactYRef = useRef<number>(0);
+  const walletQrCaptureRef = useRef<any>(null);
 
   const isAdminOversight = Boolean(user?.isSuperAdmin || user?.isTenantAdmin || user?.isUnitAdmin || hasPermission('wallet.oversight'));
   const isVendor = !isAdminOversight && (hasPermission('scanner.mess') || hasPermission('scanner.canteen'));
@@ -333,6 +334,43 @@ export default function WalletMessScreen() {
   );
 
   // Camera stream lifecycle for mobile/desktop QR scanning
+  const handleWalletQrImage = (e: any) => {
+    const file = e?.target?.files?.[0];
+    if (!file || Platform.OS !== 'web') return;
+    setCamErr(null);
+    const objUrl = URL.createObjectURL(file);
+    const img = new window.Image();
+    img.onload = () => {
+      try {
+        const w = Math.min(1200, img.naturalWidth || img.width || 800);
+        const h = Math.min(1200, img.naturalHeight || img.height || 800);
+        const c = document.createElement('canvas');
+        c.width = w;
+        c.height = h;
+        const ctx = c.getContext('2d');
+        if (ctx) {
+          ctx.drawImage(img, 0, 0, w, h);
+          const imgData = ctx.getImageData(0, 0, w, h);
+          const code = jsQR(imgData.data, imgData.width, imgData.height);
+          if (code?.data) {
+            setCamOpen(false);
+            void resolveQrText(code.data);
+          } else {
+            setCamErr('No QR code detected in that photo. Try again closer in good light, or enter SRN manually.');
+          }
+        }
+      } finally {
+        URL.revokeObjectURL(objUrl);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      setCamErr('Could not read the selected image.');
+    };
+    img.src = objUrl;
+    e.target.value = '';
+  };
+
   useEffect(() => {
     if (!camOpen || Platform.OS !== 'web') return;
     let stream: MediaStream | null = null;
@@ -341,8 +379,13 @@ export default function WalletMessScreen() {
 
     const start = async () => {
       setCamErr(null);
-      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-        setCamErr('Camera API unavailable here. Ensure HTTPS on phone or enter SRN manually.');
+      const isInsecureHttp = typeof window !== 'undefined' && window.isSecureContext === false;
+      if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || isInsecureHttp) {
+        setCamErr(
+          isInsecureHttp
+            ? 'Live browser video requires HTTPS or localhost. Tap "Snap QR Photo" below to use your phone camera directly.'
+            : 'Live camera API is unavailable here. Tap "Snap QR Photo" below or enter SRN manually.'
+        );
         return;
       }
       try {
@@ -382,7 +425,13 @@ export default function WalletMessScreen() {
         };
         rafId = requestAnimationFrame(tick);
       } catch (e: any) {
-        setCamErr(e?.message || 'Camera permission denied or HTTPS required on mobile browsers.');
+        setCamErr(
+          e?.name === 'NotAllowedError'
+            ? 'Camera permission blocked. Allow camera in browser bar OR tap "Snap QR Photo" below.'
+            : e?.name === 'NotFoundError'
+              ? 'No camera detected. Tap "Snap QR Photo" or enter SRN manually.'
+              : e?.message || 'Camera permission denied or HTTPS required on mobile browsers.'
+        );
       }
     };
 
@@ -937,21 +986,27 @@ export default function WalletMessScreen() {
             </View>
             {camErr ? <Banner message={camErr} tone="error" /> : null}
             {Platform.OS === 'web' ? (
-              <View style={{ width: '100%', aspectRatio: 4 / 3, backgroundColor: '#0F172A', borderRadius: 12, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}>
-                <video
-                  ref={videoRef}
-                  playsInline
-                  autoPlay
-                  muted
-                  style={{
-                    width: '100%',
-                    height: '100%',
-                    objectFit: 'cover',
-                    transform: camFacing === 'user' ? 'scaleX(-1)' : 'none'
-                  }}
-                />
-                <canvas ref={canvasRef} style={{ display: 'none' }} />
-              </View>
+              <>
+                <input ref={walletQrCaptureRef} type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={handleWalletQrImage} />
+                <View style={{ width: '100%', aspectRatio: 4 / 3, backgroundColor: '#0F172A', borderRadius: 12, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' }}>
+                  <video
+                    ref={videoRef}
+                    playsInline
+                    autoPlay
+                    muted
+                    style={{
+                      width: '100%',
+                      height: '100%',
+                      objectFit: 'cover',
+                      transform: camFacing === 'user' ? 'scaleX(-1)' : 'none'
+                    }}
+                  />
+                  <canvas ref={canvasRef} style={{ display: 'none' }} />
+                </View>
+                <View style={{ marginTop: 8, flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                  <Button label="📱 Snap QR Photo / Upload Image" variant="accent" onPress={() => walletQrCaptureRef.current?.click()} />
+                </View>
+              </>
             ) : (
               <Text style={{ padding: 16, color: '#475569' }}>Camera scanner runs on mobile/desktop webview; enter SRN manually if unavailable.</Text>
             )}
