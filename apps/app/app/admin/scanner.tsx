@@ -119,6 +119,8 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
   const [poolAllocQrPayload, setPoolAllocQrPayload] = useState('');
   const [poolAllocSrn, setPoolAllocSrn] = useState('');
   const [poolAllocName, setPoolAllocName] = useState('');
+  const [poolAllocReasonChoice, setPoolAllocReasonChoice] = useState('');
+  const [poolAllocCustomReason, setPoolAllocCustomReason] = useState('');
   const [poolAllocExpiry, setPoolAllocExpiry] = useState('23:59');
   const [poolAllocBusy, setPoolAllocBusy] = useState(false);
   const [poolErr, setPoolErr] = useState<string | null>(null);
@@ -147,8 +149,14 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
   }, [poolAllocOpen, activeInstitution?.id, poolAllocSrn, poolAllocName]);
 
   const handleAllocatePoolCard = async () => {
+    const effectiveReason =
+      poolAllocReasonChoice === 'Other' ? poolAllocCustomReason.trim() : poolAllocReasonChoice.trim();
     if (!instId || poolAllocCode.trim().length < 2 || poolAllocSrn.trim().length < 2 || poolAllocName.trim().length < 2) {
       setPoolErr('Required (*): Enter Temp Card Code, Student/Visitor SRN or ID, and Full Name.');
+      return;
+    }
+    if (effectiveReason.length < 2) {
+      setPoolErr('Required (*): Select or enter a Reason for issuing this Temporary ID.');
       return;
     }
     setPoolAllocBusy(true);
@@ -164,6 +172,7 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
           scan_mode: scanMode === 'STATUS_CHECK' ? 'GATE_ENTRY' : scanMode,
           student_srn: poolAllocSrn.trim(),
           student_name: poolAllocName.trim(),
+          reason: effectiveReason,
           gate_name: gateName.trim() || 'Main Gate',
           expires_time: poolAllocExpiry || '23:59'
         })
@@ -173,17 +182,19 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
       setLastResult({
         color: '#16A34A',
         label: res.marked_present ? 'TEMP ID ALLOCATED · MARKED PRESENT' : 'TEMP ID ALLOCATED · ENTRY RECORDED',
-        message: `${res.card.pool_code} assigned to ${res.card.assigned_name} (${res.card.assigned_srn}) until ${poolAllocExpiry || '11:59 PM'}. Subsequent scans before expiry show Present / Duplicate / Exit.`,
+        message: `${res.card.pool_code} assigned to ${res.card.assigned_name} (${res.card.assigned_srn}) · Reason: ${effectiveReason} · Valid until ${poolAllocExpiry || '11:59 PM'}. Subsequent scans before expiry show Present / Duplicate / Exit.`,
         personName: res.card.assigned_name,
         uniqueId: res.card.assigned_srn,
         allowed: true
       });
-      setToast({ msg: `${res.card.pool_code} allocated${res.marked_present ? ' & marked Present!' : '!'}`, tone: 'success' });
+      setToast({ msg: `${res.card.pool_code} allocated (${effectiveReason})${res.marked_present ? ' & marked Present!' : '!'}`, tone: 'success' });
       setPoolAllocOpen(false);
       setPoolAllocCode('');
       setPoolAllocQrPayload('');
       setPoolAllocSrn('');
       setPoolAllocName('');
+      setPoolAllocReasonChoice('');
+      setPoolAllocCustomReason('');
       setPoolErr(null);
       void loadSummaryAndFeed(true);
     } catch (e: any) {
@@ -1571,8 +1582,60 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
               </View>
             ) : null}
             <ClockTimePicker label="Valid Until (Today)" value={poolAllocExpiry} onChange={setPoolAllocExpiry} />
+            <View style={{ gap: 6 }}>
+              <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#0F172A' }}>
+                Reason for Temp ID <Text style={{ color: '#DC2626' }}>*</Text>
+              </Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {['Forgot ID Card', 'Lost ID', 'New Admission / Pending ID', 'Damaged ID', 'Visitor / Guest', 'Other'].map((opt) => {
+                  const active = poolAllocReasonChoice === opt;
+                  return (
+                    <Pressable
+                      key={opt}
+                      onPress={() => {
+                        setPoolAllocReasonChoice(opt);
+                        if (opt !== 'Other') setPoolAllocCustomReason('');
+                        if (poolErr) setPoolErr(null);
+                      }}
+                      style={{
+                        paddingHorizontal: 10,
+                        paddingVertical: 6,
+                        borderRadius: 999,
+                        borderWidth: 1,
+                        borderColor: active ? '#0F2747' : '#CBD5E1',
+                        backgroundColor: active ? '#0F2747' : '#FFFFFF'
+                      }}
+                    >
+                      <Text style={{ fontSize: 11.5, fontWeight: '700', color: active ? '#FFFFFF' : '#334155' }}>
+                        {opt}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+              {poolAllocReasonChoice === 'Other' ? (
+                <FormField
+                  label="Custom Reason *"
+                  value={poolAllocCustomReason}
+                  onChangeText={(v) => {
+                    setPoolAllocCustomReason(v);
+                    if (poolErr) setPoolErr(null);
+                  }}
+                  placeholder="Enter reason (e.g. Exam permission slip)"
+                />
+              ) : null}
+            </View>
             <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8, marginTop: 6 }}>
-              <Button label="Cancel" variant="outline" onPress={() => setPoolAllocOpen(false)} />
+              <Button
+                label="Cancel"
+                variant="outline"
+                onPress={() => {
+                  setPoolAllocOpen(false);
+                  setPoolAllocReasonChoice('');
+                  setPoolAllocCustomReason('');
+                  setPoolErr(null);
+                }}
+              />
               <Button label={poolAllocBusy ? 'Allocating...' : 'Allocate & Mark Present'} variant="accent" loading={poolAllocBusy} onPress={() => void handleAllocatePoolCard()} />
             </View>
           </View>

@@ -33,6 +33,7 @@ export const SCREEN_KEY_TO_PATH: Record<string, string> = {
   'principal.home': 'staff-attendance',
   'teacher.home': 'staff-attendance',
   'admin.settings.timings_rules': 'settings/timings-rules',
+  'admin.settings.events': 'settings/timings-rules',
   'admin.institutions': 'institutions',
   'admin.branding': 'branding',
   'admin.roles': 'roles',

@@ -182,9 +182,16 @@ export function ReusableTempPoolCard({ institutionId, onToast, onError }: Reusab
                   <Badge label={it.status} color={stColor} />
                 </View>
                 {it.assigned_name ? (
-                  <Text style={{ fontSize: 11.5, color: '#334155', fontWeight: '700' }}>
-                    {it.assigned_name} ({it.assigned_srn})
-                  </Text>
+                  <View style={{ gap: 2 }}>
+                    <Text style={{ fontSize: 11.5, color: '#334155', fontWeight: '700' }}>
+                      {it.assigned_name} ({it.assigned_srn})
+                    </Text>
+                    {it.reason ? (
+                      <Text style={{ fontSize: 11, color: '#0F766E', fontWeight: '700' }}>
+                        Reason: {it.reason}
+                      </Text>
+                    ) : null}
+                  </View>
                 ) : (
                   <Text style={{ fontSize: 11.5, color: '#64748B' }}>Ready at gate</Text>
                 )}
@@ -210,7 +217,8 @@ export function ReusableTempPoolCard({ institutionId, onToast, onError }: Reusab
           {audit.slice(0, 12).map((a) => (
             <Text key={a.id} style={{ fontSize: 11.5, color: '#475569', paddingVertical: 2 }}>
               • <Text style={{ fontWeight: '800' }}>{a.pool_code}</Text> — {a.action}
-              {a.student_name ? ` (${a.student_name} / ${a.student_srn})` : ''} · by {a.actor_name} · {new Date(a.created_at).toLocaleString()}
+              {a.student_name ? ` (${a.student_name} / ${a.student_srn})` : ''}
+              {a.reason ? ` · Reason: ${a.reason}` : ''} · by {a.actor_name} · {new Date(a.created_at).toLocaleString()}
             </Text>
           ))}
         </View>

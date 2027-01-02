@@ -167,7 +167,7 @@ export default function ReportsNoticesScreen() {
     }
   };
 
-  const downloadCsv = async (type: 'attendance' | 'sats_kseab' | 'leaves') => {
+  const downloadCsv = async (type: 'attendance' | 'sats_kseab' | 'leaves' | 'temp_ids') => {
     if (!activeInstitution) return;
     setErr(null);
     try {
@@ -268,6 +268,7 @@ export default function ReportsNoticesScreen() {
                 <Button label="Export Attendance CSV" variant="primary" onPress={() => downloadCsv('attendance')} />
                 <Button label="Export SATS / KSEAB CSV" variant="accent" onPress={() => downloadCsv('sats_kseab')} />
                 <Button label="Export Staff Leaves CSV" variant="outline" onPress={() => downloadCsv('leaves')} />
+                <Button label="Export Temp ID Logs CSV" variant="outline" onPress={() => downloadCsv('temp_ids')} />
               </>
             ) : (
               <Text style={{ fontSize: 12.5, color: '#64748B' }}>View-only role: CSV export permission not granted.</Text>

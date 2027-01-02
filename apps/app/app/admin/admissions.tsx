@@ -54,6 +54,7 @@ export default function StudentAdmissionsScreen() {
   const [personType, setPersonType] = useState<'STUDENT' | 'STAFF'>('STUDENT');
   const [nextStudentSuffix, setNextStudentSuffix] = useState('101');
   const [nextStaffSuffix, setNextStaffSuffix] = useState('101');
+  const [rollMeta, setRollMeta] = useState<{ currentCount: number; nextNumber: number } | null>(null);
 
   // Inline + Add Field Builder state
   const [showAddField, setShowAddField] = useState(false);
@@ -406,6 +407,49 @@ export default function StudentAdmissionsScreen() {
     },
     [students]
   );
+
+  // Real-time backend sequential Roll No & SRN lookup whenever Class or Section changes
+  useEffect(() => {
+    if (!activeInstitution?.id || personType !== 'STUDENT') return;
+    const cls = (form.class_name ?? '').trim();
+    const sec = (form.section ?? '').trim();
+    if (!cls) {
+      setRollMeta(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      const qs = new URLSearchParams({
+        institutionId: activeInstitution.id,
+        className: cls,
+        section: sec
+      });
+      apiRequest<{
+        currentCount: number;
+        nextNumber: number;
+        nextRollNo: string;
+        nextStudentSuffix?: string;
+      }>(`/api/v1/admissions/next-roll-number?${qs.toString()}`)
+        .then((res) => {
+          if (cancelled) return;
+          setRollMeta({ currentCount: res.currentCount ?? 0, nextNumber: res.nextNumber ?? 1 });
+          setForm((cur) => ({
+            ...cur,
+            roll_no: res.nextRollNo || cur.roll_no || '01',
+            id_suffix: cur.id_suffix || res.nextStudentSuffix || cur.id_suffix
+          }));
+        })
+        .catch(() => {
+          if (cancelled) return;
+          const fallbackRoll = computeAutoRoll(cls, sec);
+          setForm((cur) => ({ ...cur, roll_no: fallbackRoll }));
+        });
+    }, 120);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [activeInstitution?.id, personType, form.class_name, form.section, students.length, computeAutoRoll]);
 
   const activePrefix = (personType === 'STAFF' ? staffPrefix : studentPrefix).toUpperCase();
   const cleanIdSuffix = (form.id_suffix ?? '').trim().toUpperCase().replace(/[^A-Z0-9-]/g, '');
@@ -826,6 +870,28 @@ export default function StudentAdmissionsScreen() {
                     style={{ width: 110, borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5, fontSize: 12, color: '#0F172A', backgroundColor: '#FFFFFF' }}
                   />
                 </View>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#475569', marginBottom: 4 }}>
+                  Quick Division / Section (Updates Roll No immediately)
+                </Text>
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8, alignItems: 'center' }}>
+                  {Array.from(new Set(['A', 'B', 'C', 'D', ...divisions])).filter(Boolean).map((sec) => {
+                    const active = (form.section ?? '').trim().toUpperCase() === sec.toUpperCase();
+                    return (
+                      <Pressable
+                        key={`sec-${sec}`}
+                        onPress={() => {
+                          const nextRoll = computeAutoRoll(form.class_name ?? '', sec);
+                          setForm((cur) => ({ ...cur, section: sec, roll_no: nextRoll }));
+                        }}
+                        style={[styles.chip, active && { backgroundColor: '#0D9488', borderColor: '#0D9488' }]}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#FFFFFF' : '#334155' }}>
+                          {sec}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </View>
               </>
             ) : null}
 
@@ -865,7 +931,11 @@ export default function StudentAdmissionsScreen() {
                     editable={false}
                     value={form.roll_no ?? '01'}
                     onChangeText={() => {}}
-                    helper="System auto-assigned per Grade & Division (non-editable)"
+                    helper={
+                      form.class_name?.trim() && rollMeta
+                        ? `${rollMeta.currentCount} student(s) in ${form.class_name}${form.section ? `-${form.section}` : ''} → Next Roll #${rollMeta.nextNumber}`
+                        : 'Select Class & Division to auto-assign next sequential Roll No'
+                    }
                   />
                 </View>
               ) : null}

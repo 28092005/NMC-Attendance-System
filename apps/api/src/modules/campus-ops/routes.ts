@@ -2772,7 +2772,7 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
     const q = z
       .object({
         institutionId: z.string().uuid(),
-        type: z.enum(['attendance', 'sats_kseab', 'leaves']).default('attendance'),
+        type: z.enum(['attendance', 'sats_kseab', 'leaves', 'temp_ids']).default('attendance'),
         from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
         classSection: z.string().trim().optional()
@@ -2833,6 +2833,24 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
         reply.header('X-Export-Format', fmt);
         reply.header('Content-Disposition', `attachment; filename="${fmt.toLowerCase()}-${q.from}-to-${q.to}.csv"`);
         return [metaRow, header.join(','), ...lines].join('\n');
+      }
+
+      if (q.type === 'temp_ids') {
+        const res = await client.query(
+          `SELECT pool_code, action, student_srn, student_name, reason, gate_name, actor_name, notes, created_at
+           FROM temp_id_audit_logs
+           WHERE tenant_id = $1 AND institution_id = $2
+             AND created_at::date BETWEEN $3::date AND $4::date
+           ORDER BY created_at DESC`,
+          [u.tenantId, q.institutionId, q.from, q.to]
+        );
+        const header = ['POOL_CODE', 'ACTION', 'STUDENT_SRN', 'STUDENT_NAME', 'REASON', 'GATE', 'ISSUED_BY', 'NOTES', 'TIMESTAMP'];
+        const lines = res.rows.map((r) => [
+          r.pool_code, r.action, r.student_srn ?? '', r.student_name ?? '',
+          r.reason ?? '', r.gate_name ?? '', r.actor_name ?? '', r.notes ?? '',
+          r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at ?? '')
+        ].map(csvSafe).join(','));
+        return [header.join(','), ...lines].join('\n');
       }
 
       if (q.type === 'leaves') {

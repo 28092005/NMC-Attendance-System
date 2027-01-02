@@ -1,4 +1,4 @@
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import React, { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import {
@@ -7,6 +7,7 @@ import {
 } from '@campus/shared';
 import { apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
+import { UnifiedEventCalendarPanel } from '@/components/UnifiedEventCalendarPanel';
 import {
   Badge,
   Banner,
@@ -24,6 +25,7 @@ import { useTheme } from '@/theme/ThemeContext';
 
 const TABS = [
   { key: 'timings', label: 'School Timings' },
+  { key: 'calendar', label: 'Event Calendar' },
   { key: 'gate_pass', label: 'Gate Pass' },
   { key: 'faculty', label: 'Faculty Rules' },
   { key: 'attendance', label: 'Attendance' },
@@ -102,14 +104,19 @@ function getUnitLabels(unitType?: string) {
 }
 
 export default function TimingsRulesScreen() {
-  const router = useRouter();
-  const { tenant, activeInstitution, markSettingsSynced, user, hasPermission } = useAuth();
+  const params = useLocalSearchParams<{ tab?: string }>();
+  const { activeInstitution, markSettingsSynced, user, hasPermission } = useAuth();
   const { theme } = useTheme();
   const canEditSettings = Boolean(user?.isSuperAdmin || user?.isTenantAdmin || user?.isUnitAdmin || hasPermission('settings.update'));
+  const canEditEvents = Boolean(
+    user?.isSuperAdmin || user?.isTenantAdmin || user?.isUnitAdmin || hasPermission('events.manage') || hasPermission('settings.update')
+  );
   const L = getUnitLabels(activeInstitution?.unit_type);
-  const base = tenant?.slug ? `/${tenant.slug}` : '/admin';
 
-  const [tab, setTab] = useState<TabKey>('timings');
+  const [tab, setTab] = useState<TabKey>(() => {
+    const t = String(params.tab || '').toLowerCase();
+    return TABS.some((x) => x.key === t) ? (t as TabKey) : 'timings';
+  });
   const [form, setForm] = useState<InstitutionSettingsPayload>(structuredClone(DEFAULT_INSTITUTION_SETTINGS));
   const [version, setVersion] = useState<number>(1);
   const [updatedBy, setUpdatedBy] = useState<string>('');
@@ -246,10 +253,10 @@ export default function TimingsRulesScreen() {
 
   return (
     <AppShell
-      title="Timings & Rules"
+      title="Events & Timings"
       subtitle={
         activeInstitution
-          ? `${activeInstitution.name} · Version v${version} · Applied immediately to online devices`
+          ? `${activeInstitution.name} · Unified Schedule, Event Calendar & Rules v${version}`
           : 'Select an institution'
       }
       headerRight={
@@ -411,10 +418,10 @@ export default function TimingsRulesScreen() {
                 ) : null}
               </Card>
 
-              {/* Separate Box 3: Working Days & Holiday Calendar */}
+              {/* Separate Box 3: School Timings & Working Days */}
               <Card>
                 <Text style={[styles.sectionTitle, { color: theme.primary, marginBottom: 10 }]}>
-                  3. {L.entity} Working Days & Holidays
+                  3. {L.entity} Working Days &amp; Holidays (School Timings &amp; Working Days)
                 </Text>
                 <Text style={{ fontSize: 13, fontWeight: '600', color: theme.text, marginBottom: 6 }}>
                   Working Days ({L.entity} Open)
@@ -458,14 +465,29 @@ export default function TimingsRulesScreen() {
                   }
                 />
 
-                <View style={{ marginTop: 14, paddingTop: 14, borderTopWidth: 1, borderColor: '#E2E8F0', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                  <Text style={{ fontSize: 13, color: theme.mutedText, flex: 1, minWidth: 200 }}>
-                    Manage full-year holidays, vacations, exams & campus events on the dedicated Event Calendar page.
+                <View style={{ marginTop: 14, paddingTop: 14, borderTopWidth: 1, borderColor: '#E2E8F0' }}>
+                  <Text style={{ fontSize: 13, color: theme.mutedText }}>
+                    Holidays, vacations, exams &amp; half-day event timings are integrated right below — click any date on the calendar to inspect or edit its schedule.
                   </Text>
-                  <Button label="Open Event Calendar →" variant="outline" onPress={() => router.push(`${base}/event-calendar` as any)} />
                 </View>
               </Card>
+
+              <UnifiedEventCalendarPanel
+                settingsForm={form}
+                canEditEvents={canEditEvents}
+                onToast={(msg) => setToast({ msg, tone: 'success' })}
+                onError={(msg) => setError(msg)}
+              />
             </>
+          ) : null}
+
+          {tab === 'calendar' ? (
+            <UnifiedEventCalendarPanel
+              settingsForm={form}
+              canEditEvents={canEditEvents}
+              onToast={(msg) => setToast({ msg, tone: 'success' })}
+              onError={(msg) => setError(msg)}
+            />
           ) : null}
 
           {tab === 'gate_pass' ? (

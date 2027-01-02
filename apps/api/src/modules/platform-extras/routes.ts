@@ -637,8 +637,8 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
         client.query(`SELECT id, tenant_id, institution_id, person_id, holder_type, balance_paise, daily_limit_paise, status FROM wallets WHERE true ${tOnly} LIMIT 20000`, tArgs),
         client.query(`SELECT id, tenant_id, institution_id, route_code, route_name, vehicle_number, driver_name, driver_phone, status, delay_minutes FROM bus_routes WHERE true ${tOnly} LIMIT 1000`, tArgs),
         client.query(`SELECT tenant_id, institution_id, route_id, person_id, log_date::text, direction, stop_name, recorded_by_name, boarded_at FROM bus_boarding_logs WHERE log_date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 20000`, dtArgs),
-        client.query(`SELECT id, tenant_id, institution_id, pool_code, status, assigned_srn, assigned_name, gate_name, allocated_at, allocated_by_name, expires_at, returned_at FROM temp_id_pool WHERE true ${tOnly} LIMIT 5000`, tArgs),
-        client.query(`SELECT tenant_id, institution_id, pool_code, action, student_srn, student_name, gate_name, actor_name, notes, created_at FROM temp_id_audit_logs WHERE created_at::date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 20000`, dtArgs),
+        client.query(`SELECT id, tenant_id, institution_id, pool_code, status, assigned_srn, assigned_name, reason, gate_name, allocated_at, allocated_by_name, expires_at, returned_at FROM temp_id_pool WHERE true ${tOnly} LIMIT 5000`, tArgs),
+        client.query(`SELECT tenant_id, institution_id, pool_code, action, student_srn, student_name, reason, gate_name, actor_name, notes, created_at FROM temp_id_audit_logs WHERE created_at::date BETWEEN $1::date AND $2::date ${tDtFilter} LIMIT 20000`, dtArgs),
         client.query(`SELECT id, name, organization_name, email, phone, plan_interest_code, selected_addons, base_price_paise, addons_total_paise, final_total_paise, onboarding_mode, status, created_at FROM enquiries WHERE created_at::date BETWEEN $1::date AND $2::date ORDER BY created_at DESC LIMIT 2000`, [fromDate, toDate]),
         client.query(`SELECT id, name, organization_name, email, phone, preferred_date, preferred_time, plan_interest_code, selected_addons, onboarding_mode, status, created_at FROM demo_requests WHERE created_at::date BETWEEN $1::date AND $2::date ORDER BY created_at DESC LIMIT 2000`, [fromDate, toDate]),
         client.query(`SELECT id, tenant_id, institution_id, actor_type, actor_label, action, entity_type, entity_id, old_value, new_value, created_at FROM audit_logs WHERE created_at::date BETWEEN $1::date AND $2::date ${tDtFilter} ORDER BY created_at DESC LIMIT 20000`, dtArgs)
@@ -806,8 +806,8 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
         client.query(`SELECT id, institution_id, person_id, holder_type, balance_paise, daily_limit_paise, status FROM wallets WHERE tenant_id = $1 LIMIT 10000`, [u.tenantId]),
         client.query(`SELECT id, institution_id, route_code, route_name, vehicle_number, driver_name, driver_phone, status, delay_minutes FROM bus_routes WHERE tenant_id = $1 LIMIT 500`, [u.tenantId]),
         client.query(`SELECT institution_id, route_id, person_id, log_date::text, direction, stop_name, recorded_by_name, boarded_at FROM bus_boarding_logs WHERE tenant_id = $1 AND log_date BETWEEN $2::date AND $3::date ORDER BY boarded_at DESC LIMIT 10000`, [u.tenantId, requestedFrom, toDate]),
-        client.query(`SELECT id, institution_id, pool_code, status, assigned_srn, assigned_name, gate_name, allocated_at, allocated_by_name, expires_at, returned_at FROM temp_id_pool WHERE tenant_id = $1 ORDER BY pool_code ASC LIMIT 5000`, [u.tenantId]),
-        client.query(`SELECT institution_id, pool_code, action, student_srn, student_name, gate_name, actor_name, notes, created_at FROM temp_id_audit_logs WHERE tenant_id = $1 AND created_at::date BETWEEN $2::date AND $3::date ORDER BY created_at DESC LIMIT 10000`, [u.tenantId, requestedFrom, toDate]),
+        client.query(`SELECT id, institution_id, pool_code, status, assigned_srn, assigned_name, reason, gate_name, allocated_at, allocated_by_name, expires_at, returned_at FROM temp_id_pool WHERE tenant_id = $1 ORDER BY pool_code ASC LIMIT 5000`, [u.tenantId]),
+        client.query(`SELECT institution_id, pool_code, action, student_srn, student_name, reason, gate_name, actor_name, notes, created_at FROM temp_id_audit_logs WHERE tenant_id = $1 AND created_at::date BETWEEN $2::date AND $3::date ORDER BY created_at DESC LIMIT 10000`, [u.tenantId, requestedFrom, toDate]),
         client.query(`SELECT id, institution_id, actor_type, actor_label, action, entity_type, entity_id, old_value, new_value, created_at FROM audit_logs WHERE tenant_id = $1 AND created_at::date BETWEEN $2::date AND $3::date ORDER BY created_at DESC LIMIT 10000`, [u.tenantId, requestedFrom, toDate])
       ]);
 
@@ -1319,7 +1319,7 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
       );
       const [poolRes, auditRes] = await Promise.all([
         client.query(
-          `SELECT id, pool_code, status, assigned_person_id, assigned_srn, assigned_name,
+          `SELECT id, pool_code, status, assigned_person_id, assigned_srn, assigned_name, reason,
                   allocated_at, allocated_by_name, gate_name, expires_at, returned_at, created_at
            FROM temp_id_pool
            WHERE tenant_id = $1 AND institution_id = $2
@@ -1383,6 +1383,7 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
       scan_mode: z.enum(['GATE_ENTRY', 'GATE_EXIT', 'MESS', 'CANTEEN', 'BUS']).optional().default('GATE_ENTRY'),
       student_srn: z.string().trim().min(2).max(60),
       student_name: z.string().trim().min(2).max(120),
+      reason: z.string().trim().min(2, 'Required (*): Enter a reason for issuing this Temp ID.').max(160),
       gate_name: z.string().trim().max(80).default('Main Gate'),
       expires_time: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/).optional()
     }).parse(req.body);
@@ -1466,11 +1467,11 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
 
       const upd = await client.query(
         `UPDATE temp_id_pool
-         SET status='ASSIGNED', assigned_person_id=$1, assigned_srn=$2, assigned_name=$3,
-             allocated_at=now(), allocated_by=$4, allocated_by_name=$5, allocated_by_role=$6,
-             gate_name=$7, expires_at=$8::timestamptz, returned_at=NULL
-         WHERE id=$9 RETURNING *`,
-        [personId, body.student_srn.toUpperCase(), body.student_name, u.id, u.name, actorRole, body.gate_name, expiresAt, card.id]
+         SET status='ASSIGNED', assigned_person_id=$1, assigned_srn=$2, assigned_name=$3, reason=$4,
+             allocated_at=now(), allocated_by=$5, allocated_by_name=$6, allocated_by_role=$7,
+             gate_name=$8, expires_at=$9::timestamptz, returned_at=NULL
+         WHERE id=$10 RETURNING *`,
+        [personId, body.student_srn.toUpperCase(), body.student_name, body.reason, u.id, u.name, actorRole, body.gate_name, expiresAt, card.id]
       );
 
       // Record initial Entry Gate scan event so repeat scans detect duplicate / cooldown cleanly!
@@ -1491,11 +1492,11 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
           card.id,
           card.pool_code,
           body.gate_name,
-          `Allocated & Entry recorded at ${body.gate_name} by ${u.name} (${actorRole}).`,
+          `Allocated (${body.reason}) & Entry recorded at ${body.gate_name} by ${u.name} (${actorRole}).`,
           today,
           u.id,
           u.name,
-          JSON.stringify({ pool_id: card.id, guard_role: actorRole, allocated: true })
+          JSON.stringify({ pool_id: card.id, guard_role: actorRole, allocated: true, reason: body.reason })
         ]
       );
 
@@ -1513,8 +1514,8 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
       }
 
       await client.query(
-        `INSERT INTO temp_id_audit_logs (tenant_id, institution_id, pool_id, pool_code, action, student_srn, student_name, gate_name, actor_name, notes)
-         VALUES ($1,$2,$3,$4,'ALLOCATED',$5,$6,$7,$8,$9)`,
+        `INSERT INTO temp_id_audit_logs (tenant_id, institution_id, pool_id, pool_code, action, student_srn, student_name, reason, gate_name, actor_name, notes)
+         VALUES ($1,$2,$3,$4,'ALLOCATED',$5,$6,$7,$8,$9,$10)`,
         [
           u.tenantId,
           body.institution_id,
@@ -1522,9 +1523,10 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
           card.pool_code,
           body.student_srn.toUpperCase(),
           body.student_name,
+          body.reason,
           body.gate_name,
           u.name,
-          `${personId ? 'Allocated & marked Present' : 'Allocated (guest/unlisted SRN)'} · Guard Role: ${actorRole}`
+          `${personId ? 'Allocated & marked Present' : 'Allocated (guest/unlisted SRN)'} · Reason: ${body.reason} · Guard Role: ${actorRole}`
         ]
       );
       return { code: 200 as const, card: upd.rows[0], marked_present: Boolean(personId) };
@@ -1547,13 +1549,13 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
       if (!oldRes.rowCount) return null;
       const old = oldRes.rows[0];
       const upd = await client.query(
-        `UPDATE temp_id_pool SET status='AVAILABLE', assigned_person_id=NULL, assigned_srn=NULL, assigned_name=NULL, returned_at=now(), expires_at=NULL WHERE id=$1 RETURNING *`,
+        `UPDATE temp_id_pool SET status='AVAILABLE', assigned_person_id=NULL, assigned_srn=NULL, assigned_name=NULL, reason=NULL, returned_at=now(), expires_at=NULL WHERE id=$1 RETURNING *`,
         [id]
       );
       await client.query(
-        `INSERT INTO temp_id_audit_logs (tenant_id, institution_id, pool_id, pool_code, action, student_srn, student_name, actor_name, notes)
-         VALUES ($1,$2,$3,$4,'RETURNED',$5,$6,$7,'Returned to available pool')`,
-        [u.tenantId, old.institution_id, id, old.pool_code, old.assigned_srn, old.assigned_name, u.name]
+        `INSERT INTO temp_id_audit_logs (tenant_id, institution_id, pool_id, pool_code, action, student_srn, student_name, reason, actor_name, notes)
+         VALUES ($1,$2,$3,$4,'RETURNED',$5,$6,$7,$8,'Returned to available pool')`,
+        [u.tenantId, old.institution_id, id, old.pool_code, old.assigned_srn, old.assigned_name, old.reason ?? null, u.name]
       );
       return upd.rows[0];
     });

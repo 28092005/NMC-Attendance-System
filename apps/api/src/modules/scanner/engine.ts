@@ -319,6 +319,7 @@ export async function processScanEvent(
           poolRowId = poolRow.id;
           meta.pool_id = poolRow.id;
           meta.allocated_by_role = poolRow.allocated_by_role ?? null;
+          meta.temp_reason = poolRow.reason ?? null;
           cardRow = {
             id: null,
             unique_id: poolRow.pool_code,
@@ -326,7 +327,9 @@ export async function processScanEvent(
             pass_category: 'TEMP_POOL',
             card_version: 1,
             visitor_name: poolRow.assigned_name,
-            visitor_purpose: poolRow.assigned_srn ? `Pooled Temp Pass (${poolRow.assigned_srn})` : 'Pooled Temp Pass',
+            visitor_purpose: poolRow.reason
+              ? `${poolRow.reason}${poolRow.assigned_srn ? ` (${poolRow.assigned_srn})` : ''}`
+              : (poolRow.assigned_srn ? `Pooled Temp Pass (${poolRow.assigned_srn})` : 'Pooled Temp Pass'),
             status: poolRow.status,
             return_required: true,
             is_returned: false,

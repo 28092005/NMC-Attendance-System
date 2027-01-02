@@ -110,6 +110,60 @@ async function findClassTeacherFor(
   return null;
 }
 
+function nextSuffixForIds(prefix: string, ids: string[], startNum = 101): string {
+  let maxN = startNum - 1;
+  const used = new Set(ids.map((r) => r.toUpperCase()));
+  for (const id of used) {
+    if (id.startsWith(prefix)) {
+      const tail = id.slice(prefix.length);
+      if (/^\d+$/.test(tail)) {
+        const n = Number(tail);
+        if (n > maxN && n < 900000) maxN = n;
+      }
+    }
+  }
+  let candidate = maxN + 1;
+  while (used.has(`${prefix}${String(candidate).padStart(3, '0')}`)) candidate++;
+  return String(candidate).padStart(3, '0');
+}
+
+async function computeNextClassRollNo(
+  client: any,
+  tenantId: string,
+  institutionId: string,
+  className: string,
+  section: string
+): Promise<{ currentCount: number; maxNumber: number; nextNumber: number; nextRollNo: string }> {
+  const cls = className.trim();
+  const sec = section.trim();
+  const cntRes = await client.query(
+    `SELECT COUNT(*)::int AS cnt,
+            COALESCE(MAX(NULLIF(regexp_replace(roll_no, '\\D', '', 'g'), '')::int), 0) AS max_num
+     FROM people
+     WHERE tenant_id = $1 AND institution_id = $2 AND person_type = 'STUDENT' AND is_active = TRUE
+       AND lower(COALESCE(class_name,'')) = lower($3) AND lower(COALESCE(section,'')) = lower($4)`,
+    [tenantId, institutionId, cls, sec]
+  );
+  const currentCount = Number(cntRes.rows[0]?.cnt ?? 0);
+  const maxNumber = Number(cntRes.rows[0]?.max_num ?? 0);
+  let nextN = Math.max(currentCount, maxNumber) + 1;
+  while (true) {
+    const candidate = String(nextN).padStart(2, '0');
+    const chk = await client.query(
+      `SELECT 1 FROM people
+       WHERE tenant_id = $1 AND institution_id = $2 AND person_type = 'STUDENT' AND is_active = TRUE
+         AND lower(COALESCE(class_name,'')) = lower($3) AND lower(COALESCE(section,'')) = lower($4)
+         AND (lower(COALESCE(roll_no,'')) = lower($5) OR NULLIF(regexp_replace(roll_no, '\\D', '', 'g'), '')::int = $6)
+       LIMIT 1`,
+      [tenantId, institutionId, cls, sec, candidate, nextN]
+    );
+    if (!chk.rowCount) {
+      return { currentCount, maxNumber, nextNumber: nextN, nextRollNo: candidate };
+    }
+    nextN++;
+  }
+}
+
 export function registerAdmissionsRoutes(app: FastifyInstance): void {
   // Get admission form & Excel setup
   app.get('/api/v1/institutions/:id/admission-config', { preHandler: [authenticate] }, async (req) => {
@@ -279,38 +333,96 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
       const studentPrefix = (cfgRes.rows[0]?.student_id_prefix || 'SRN2026').toUpperCase();
       const staffPrefix = (cfgRes.rows[0]?.staff_id_prefix || 'EMP2026').toUpperCase();
 
-      const nextSuffixFor = (prefix: string, rows: string[], startNum: number) => {
-        let maxN = startNum - 1;
-        const used = new Set(rows.map((r) => r.toUpperCase()));
-        for (const id of used) {
-          if (id.startsWith(prefix)) {
-            const tail = id.slice(prefix.length);
-            if (/^\d+$/.test(tail)) {
-              const n = Number(tail);
-              if (n > maxN && n < 900000) maxN = n;
-            }
-          }
-        }
-        let candidate = maxN + 1;
-        while (used.has(`${prefix}${String(candidate).padStart(3, '0')}`)) candidate++;
-        return String(candidate).padStart(3, '0');
-      };
-
       const studentIds = allIdsRes.rows.filter((r) => r.person_type === 'STUDENT').map((r) => r.unique_id);
       const staffIds = allIdsRes.rows.filter((r) => r.person_type === 'STAFF').map((r) => r.unique_id);
+
+      const classRollInfo =
+        q.className?.trim() && q.className !== 'ALL'
+          ? await computeNextClassRollNo(client, u.tenantId!, q.institutionId, q.className.trim(), q.section?.trim() && q.section !== 'ALL' ? q.section.trim() : '')
+          : null;
 
       return {
         items: res.rows,
         grades: Array.from(new Set(classesRes.rows.map((r) => r.class_name).filter(Boolean))),
         divisions: Array.from(new Set(classesRes.rows.map((r) => r.section).filter(Boolean))),
-        nextRollNo: String(res.rows.filter((r) => r.person_type === 'STUDENT').length + 1).padStart(2, '0'),
+        nextRollNo: classRollInfo?.nextRollNo ?? String(res.rows.filter((r) => r.person_type === 'STUDENT').length + 1).padStart(2, '0'),
         studentPrefix,
         staffPrefix,
-        nextStudentSuffix: nextSuffixFor(studentPrefix, studentIds, 101),
-        nextStaffSuffix: nextSuffixFor(staffPrefix, staffIds, 101)
+        nextStudentSuffix: nextSuffixForIds(studentPrefix, studentIds, 101),
+        nextStaffSuffix: nextSuffixForIds(staffPrefix, staffIds, 101)
       };
     });
   });
+
+  // Real-time Next Sequential Roll No & SRN lookup when Class / Section changes on Admission form
+  const nextRollHandler = async (req: any, reply: any) => {
+    const q = z
+      .object({
+        institutionId: z.string().uuid().optional(),
+        className: z.string().optional(),
+        class: z.string().optional(),
+        section: z.string().optional().default('')
+      })
+      .parse(req.query);
+    const u = req.authUser!;
+    const instId = q.institutionId || u.institutionId;
+    if (!instId) {
+      return reply.code(400).send({ error: 'INSTITUTION_REQUIRED', message: 'institutionId is required.' });
+    }
+    const cls = (q.className ?? q.class ?? '').trim();
+    const sec = (q.section ?? '').trim();
+
+    return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const [cfgRes, allIdsRes] = await Promise.all([
+        client.query<{ student_id_prefix: string; staff_id_prefix: string }>(
+          `SELECT COALESCE(student_id_prefix, 'SRN2026') AS student_id_prefix,
+                  COALESCE(staff_id_prefix, 'EMP2026') AS staff_id_prefix
+           FROM admission_form_configs WHERE tenant_id = $1 AND institution_id = $2 LIMIT 1`,
+          [u.tenantId, instId]
+        ),
+        client.query<{ person_type: string; unique_id: string }>(
+          `SELECT person_type, unique_id FROM people WHERE tenant_id = $1 AND institution_id = $2`,
+          [u.tenantId, instId]
+        )
+      ]);
+      const studentPrefix = (cfgRes.rows[0]?.student_id_prefix || 'SRN2026').toUpperCase();
+      const staffPrefix = (cfgRes.rows[0]?.staff_id_prefix || 'EMP2026').toUpperCase();
+      const studentIds = allIdsRes.rows.filter((r) => r.person_type === 'STUDENT').map((r) => r.unique_id);
+      const staffIds = allIdsRes.rows.filter((r) => r.person_type === 'STAFF').map((r) => r.unique_id);
+      const nextStudentSuffix = nextSuffixForIds(studentPrefix, studentIds, 101);
+      const nextStaffSuffix = nextSuffixForIds(staffPrefix, staffIds, 101);
+
+      if (!cls) {
+        return {
+          className: '',
+          section: sec,
+          currentCount: 0,
+          maxNumber: 0,
+          nextNumber: 1,
+          nextRollNo: '01',
+          studentPrefix,
+          staffPrefix,
+          nextStudentSuffix,
+          nextStaffSuffix,
+          suggestedSrn: `${studentPrefix}${nextStudentSuffix}`
+        };
+      }
+
+      const info = await computeNextClassRollNo(client, u.tenantId!, instId, cls, sec);
+      return {
+        className: cls,
+        section: sec,
+        ...info,
+        studentPrefix,
+        staffPrefix,
+        nextStudentSuffix,
+        nextStaffSuffix,
+        suggestedSrn: `${studentPrefix}${nextStudentSuffix}`
+      };
+    });
+  };
+  app.get('/api/v1/admissions/next-roll-number', { preHandler: [authenticate] }, nextRollHandler);
+  app.get('/api/v1/students/next-roll-number', { preHandler: [authenticate] }, nextRollHandler);
 
   // Manual Student OR Staff admission -> strict unique ID/SRN (no overwrite!), prefix enforcement, & auto-locked Student Roll No (none for Staff!)
   app.post('/api/v1/admissions/students', { preHandler: [authenticate] }, async (req, reply) => {
@@ -415,6 +527,15 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
         );
       }
 
+      // Atomic transaction advisory locks prevent race conditions on concurrent admissions for same class/section or SRN!
+      await client.query(`SELECT pg_advisory_xact_lock(hashtext($1))`, [`srn:${u.tenantId}:${body.institution_id}:${fullUniqueId}`]);
+      if (!isStaff) {
+        await client.query(
+          `SELECT pg_advisory_xact_lock(hashtext($1))`,
+          [`roll:${u.tenantId}:${body.institution_id}:${body.class_name.trim().toLowerCase()}:${(body.section || '').trim().toLowerCase()}`]
+        );
+      }
+
       // Strict global uniqueness check on SRN / Staff ID within institution (never overwrite!)
       const dupId = await client.query<{ full_name: string; person_type: string }>(
         `SELECT full_name, person_type FROM people
@@ -435,28 +556,8 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
       // Staff NEVER receive a Roll No; Students ALWAYS get a strict server-generated unique sequential Roll No!
       let rollNo: string | null = null;
       if (!isStaff) {
-        const cntRes = await client.query<{ next_num: number }>(
-          `SELECT COALESCE(MAX(NULLIF(regexp_replace(roll_no, '\\D', '', 'g'), '')::int), 0) + 1 AS next_num
-           FROM people WHERE tenant_id = $1 AND institution_id = $2 AND person_type = 'STUDENT' AND is_active = TRUE
-             AND lower(COALESCE(class_name,'')) = lower($3) AND lower(COALESCE(section,'')) = lower($4)`,
-          [u.tenantId, body.institution_id, body.class_name, body.section || '']
-        );
-        let nextN = Number(cntRes.rows[0].next_num || 1);
-        // Loop until strictly unused in class+section
-        while (true) {
-          const candidate = String(nextN).padStart(2, '0');
-          const chk = await client.query(
-            `SELECT 1 FROM people WHERE tenant_id = $1 AND institution_id = $2 AND person_type = 'STUDENT' AND is_active = TRUE
-               AND lower(COALESCE(class_name,'')) = lower($3) AND lower(COALESCE(section,'')) = lower($4)
-               AND lower(COALESCE(roll_no,'')) = lower($5) LIMIT 1`,
-            [u.tenantId, body.institution_id, body.class_name, body.section || '', candidate]
-          );
-          if (!chk.rowCount) {
-            rollNo = candidate;
-            break;
-          }
-          nextN++;
-        }
+        const nextRoll = await computeNextClassRollNo(client, u.tenantId!, body.institution_id, body.class_name, body.section || '');
+        rollNo = nextRoll.nextRollNo;
       }
 
       const pRes = await client.query(
