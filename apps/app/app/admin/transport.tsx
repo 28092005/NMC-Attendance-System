@@ -103,7 +103,7 @@ export default function TransportScreen() {
         window.isSecureContext === false;
       setErr(
         insecureHttp
-          ? 'Live webcam stream requires http://localhost or https://. Open on localhost or tap "📱 Snap QR Photo" on your phone.'
+          ? 'Browser blocks live camera on plain HTTP LAN links. Open https://' + window.location.hostname + ':8443' + window.location.pathname + ' or use http://localhost:8090.'
           : 'Camera access is unavailable in this browser. You can still use "📱 Snap QR Photo" or USB/SRN input below.'
       );
       return;

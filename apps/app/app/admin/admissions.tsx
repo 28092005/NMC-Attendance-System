@@ -160,9 +160,8 @@ export default function StudentAdmissionsScreen() {
 
     if (!hasGetUserMedia) {
       stopCamTracks();
-      // NEVER auto-open File Explorer on desktop laptops when user asked for Live Camera!
-      // Only trigger native hardware camera capture (<input capture>) automatically on mobile phones in Phone Cam mode over insecure HTTP.
-      if (Platform.OS === 'web' && sourceMode === 'phone' && isMobileBrowser) {
+      // On mobile browsers over insecure HTTP LAN, open native camera directly instead of showing an error popup.
+      if (Platform.OS === 'web' && isMobileBrowser) {
         const capRef = desiredFacing === 'environment' ? photoCaptureEnvRef.current : photoCaptureUserRef.current;
         if (capRef) {
           capRef.click();
@@ -173,7 +172,7 @@ export default function StudentAdmissionsScreen() {
       setCamOpen(true);
       setCamNotice(
         isInsecureHttp
-          ? 'Live webcam stream is blocked by the browser on plain HTTP LAN links. Tap "Open on localhost" below to use Live Camera directly, or tap "Upload Image Fallback".'
+          ? 'Your browser blocks live webcam access on plain HTTP LAN URLs. Click "Switch to HTTPS (:8443)" or "Open on localhost" below to open the live camera directly.'
           : 'Live camera API is unavailable in this browser. Tap "Upload Image Fallback" below.'
       );
       return;
@@ -1040,16 +1039,27 @@ export default function StudentAdmissionsScreen() {
                         <Button label="Clear Photo" variant="danger" onPress={() => setForm((cur) => ({ ...cur, photo_url: '' }))} />
                       ) : null}
                       {isInsecureHttp ? (
-                        <Button
-                          label="Open on localhost (Live Camera)"
-                          variant="outline"
-                          onPress={() => {
-                            if (typeof window !== 'undefined') {
-                              const nextUrl = `${window.location.protocol}//localhost${window.location.port ? `:${window.location.port}` : ''}${window.location.pathname}${window.location.search}`;
-                              window.location.href = nextUrl;
-                            }
-                          }}
-                        />
+                        <>
+                          <Button
+                            label="🔒 Enable Live Camera (HTTPS :8443)"
+                            variant="accent"
+                            onPress={() => {
+                              if (typeof window !== 'undefined') {
+                                window.location.href = `https://${window.location.hostname}:8443${window.location.pathname}${window.location.search}`;
+                              }
+                            }}
+                          />
+                          <Button
+                            label="Open on localhost"
+                            variant="outline"
+                            onPress={() => {
+                              if (typeof window !== 'undefined') {
+                                const nextUrl = `${window.location.protocol}//localhost${window.location.port ? `:${window.location.port}` : ''}${window.location.pathname}${window.location.search}`;
+                                window.location.href = nextUrl;
+                              }
+                            }}
+                          />
+                        </>
                       ) : null}
                     </>
                   ) : null}
@@ -1327,16 +1337,27 @@ export default function StudentAdmissionsScreen() {
                       }}
                     />
                     {isInsecureHttp ? (
-                      <Button
-                        label="Open on localhost"
-                        variant="accent"
-                        onPress={() => {
-                          if (typeof window !== 'undefined') {
-                            const nextUrl = `${window.location.protocol}//localhost${window.location.port ? `:${window.location.port}` : ''}${window.location.pathname}${window.location.search}`;
-                            window.location.href = nextUrl;
-                          }
-                        }}
-                      />
+                      <>
+                        <Button
+                          label="🔒 Enable Live Camera (HTTPS :8443)"
+                          variant="accent"
+                          onPress={() => {
+                            if (typeof window !== 'undefined') {
+                              window.location.href = `https://${window.location.hostname}:8443${window.location.pathname}${window.location.search}`;
+                            }
+                          }}
+                        />
+                        <Button
+                          label="Open on localhost"
+                          variant="outline"
+                          onPress={() => {
+                            if (typeof window !== 'undefined') {
+                              const nextUrl = `${window.location.protocol}//localhost${window.location.port ? `:${window.location.port}` : ''}${window.location.pathname}${window.location.search}`;
+                              window.location.href = nextUrl;
+                            }
+                          }}
+                        />
+                      </>
                     ) : null}
                   </View>
                 ) : null}

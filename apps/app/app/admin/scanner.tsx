@@ -556,7 +556,7 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
         window.isSecureContext === false;
       setCameraError(
         isInsecureHttp
-          ? 'Live webcam stream requires http://localhost or https://. Open on localhost or tap "Upload Saved Image" / "Take Photo (Phone Cam)" below.'
+          ? 'Your browser blocks live camera access on plain HTTP LAN URLs. Click "Enable Live Camera (HTTPS :8443)" below, open localhost, or tap "Take Photo (Phone Cam)".'
           : 'Live camera API unavailable in this browser. Tap "Upload Saved Image" or connect a USB QR scanner.'
       );
       return;
@@ -1172,6 +1172,15 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
                 <Text style={{ fontSize: 12, color: '#92400E', fontWeight: '700' }}>{cameraError}</Text>
                 {Platform.OS === 'web' ? (
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                    {typeof window !== 'undefined' && window.isSecureContext === false ? (
+                      <Button
+                        label="🔒 Enable Live Camera (HTTPS :8443)"
+                        variant="primary"
+                        onPress={() => {
+                          window.location.href = `https://${window.location.hostname}:8443${window.location.pathname}${window.location.search}`;
+                        }}
+                      />
+                    ) : null}
                     <Button label="📱 Snap QR Photo (Native Camera)" variant="accent" onPress={() => qrCaptureInputRef.current?.click()} />
                     <Button label="🖼️ Upload QR Image" variant="outline" onPress={() => qrFileInputRef.current?.click()} />
                   </View>
