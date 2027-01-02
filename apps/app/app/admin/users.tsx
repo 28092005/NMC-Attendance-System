@@ -11,6 +11,7 @@ import { apiRequest } from '@/api/client';
 import { AdminPasswordVerifyModal } from '@/components/AdminPasswordVerifyModal';
 import { AppShell } from '@/components/AppShell';
 import { ConfirmActionModal } from '@/components/ConfirmActionModal';
+import { DeactivateAccountModal } from '@/components/DeactivateAccountModal';
 import { PasswordStrengthMeter } from '@/components/PasswordStrengthMeter';
 import { TypeaheadSearch, type TypeaheadItem } from '@/components/TypeaheadSearch';
 import { Badge, Banner, Button, Card, FormField, LoadingView, Toast } from '@/components/ui';
@@ -339,32 +340,46 @@ export default function UsersScreen() {
     }
   };
 
-  const deleteUser = async (u: any) => {
-    setErr(null);
+  const [statusErr, setStatusErr] = useState<string | null>(null);
+
+  const confirmDeactivateUser = async (payload: { reason: string; notes: string; adminPassword: string }) => {
+    if (!statusTargetUser) return;
+    setStatusBusy(true);
+    setStatusErr(null);
     try {
-      await apiRequest(`/api/v1/users/${u.id}`, { method: 'DELETE' });
-      setToast(`Deleted user ${u.full_name}`);
+      await apiRequest(`/api/v1/users/${statusTargetUser.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          is_active: false,
+          reason: payload.reason,
+          notes: payload.notes || null,
+          admin_password: payload.adminPassword
+        })
+      });
+      setToast(`${statusTargetUser.full_name}'s account deactivated (reason & audit logged).`);
+      setStatusTargetUser(null);
       await load();
     } catch (e: any) {
-      setErr(e.message);
+      setStatusErr(e?.message || 'Verification failed or could not deactivate account.');
+    } finally {
+      setStatusBusy(false);
     }
   };
 
-  const confirmToggleUserStatus = async () => {
+  const confirmReactivateUser = async () => {
     if (!statusTargetUser) return;
     setStatusBusy(true);
     setErr(null);
     try {
-      const nextActive = statusTargetUser.is_active === false;
       await apiRequest(`/api/v1/users/${statusTargetUser.id}/status`, {
         method: 'PATCH',
-        body: JSON.stringify({ is_active: nextActive })
+        body: JSON.stringify({ is_active: true })
       });
-      setToast(`${statusTargetUser.full_name}'s account ${nextActive ? 'reactivated' : 'deactivated'}.`);
+      setToast(`${statusTargetUser.full_name}'s account reactivated.`);
       setStatusTargetUser(null);
       await load();
     } catch (e: any) {
-      setErr(e?.message || 'Could not update account status.');
+      setErr(e?.message || 'Could not reactivate account.');
     } finally {
       setStatusBusy(false);
     }
@@ -609,14 +624,14 @@ export default function UsersScreen() {
                       <Button label="Edit" variant="outline" onPress={() => setVerifyEditUser(u)} />
                       <Button label="Reset PW" variant="outline" onPress={() => setResetTarget(u)} />
                       {!isSelf && !u.is_tenant_admin ? (
-                        <>
-                          <Button
-                            label={activeAcc ? 'Deactivate' : 'Reactivate'}
-                            variant={activeAcc ? 'danger' : 'accent'}
-                            onPress={() => setStatusTargetUser(u)}
-                          />
-                          <Button label="Delete" variant="danger" onPress={() => deleteUser(u)} />
-                        </>
+                        <Button
+                          label={activeAcc ? 'Deactivate' : 'Reactivate'}
+                          variant={activeAcc ? 'danger' : 'accent'}
+                          onPress={() => {
+                            setStatusErr(null);
+                            setStatusTargetUser(u);
+                          }}
+                        />
                       ) : null}
                     </View>
                   </View>
@@ -928,19 +943,28 @@ export default function UsersScreen() {
         }}
       />
 
+      <DeactivateAccountModal
+        visible={Boolean(statusTargetUser && statusTargetUser.is_active !== false)}
+        entityLabel="Staff Login"
+        targetName={statusTargetUser ? `${statusTargetUser.full_name} (@${statusTargetUser.username})` : undefined}
+        busy={statusBusy}
+        serverError={statusErr}
+        onCancel={() => {
+          setStatusTargetUser(null);
+          setStatusErr(null);
+        }}
+        onConfirm={confirmDeactivateUser}
+      />
+
       <ConfirmActionModal
-        visible={Boolean(statusTargetUser)}
-        title={statusTargetUser?.is_active === false ? 'Reactivate Account' : 'Deactivate Account'}
-        message={
-          statusTargetUser?.is_active === false
-            ? `Are you sure you want to reactivate ${statusTargetUser?.full_name}'s account? They will be able to sign in again.`
-            : `Are you sure you want to deactivate ${statusTargetUser?.full_name}'s account? They will immediately lose login access while historical records remain preserved.`
-        }
-        confirmLabel={statusTargetUser?.is_active === false ? 'Reactivate' : 'Deactivate'}
-        confirmVariant={statusTargetUser?.is_active === false ? 'accent' : 'danger'}
+        visible={Boolean(statusTargetUser && statusTargetUser.is_active === false)}
+        title="Reactivate Account"
+        message={`Are you sure you want to reactivate ${statusTargetUser?.full_name}'s account? They will be able to sign in again.`}
+        confirmLabel="Reactivate"
+        confirmVariant="accent"
         busy={statusBusy}
         onCancel={() => setStatusTargetUser(null)}
-        onConfirm={() => void confirmToggleUserStatus()}
+        onConfirm={() => void confirmReactivateUser()}
       />
 
       <Toast message={toast} onDismiss={() => setToast(null)} />

@@ -776,6 +776,239 @@ export function registerWorkflowRoutes(app: FastifyInstance): void {
     });
   });
 
+  // Substitution Matrix View Data & Save (Class Teacher Of locked + Multi-Class/Division Matrix Assignments)
+  app.get('/api/v1/substitutions/matrix', { preHandler: [authenticate] }, async (req) => {
+    const q = z
+      .object({
+        institutionId: z.string().uuid(),
+        date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional()
+      })
+      .parse(req.query);
+    const u = req.authUser!;
+    const targetDate = q.date ?? new Date().toISOString().slice(0, 10);
+
+    return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const [teacherRes, classRes, leaveRes, matrixRes] = await Promise.all([
+        client.query<{
+          id: string;
+          full_name: string;
+          username: string;
+          is_unavailable: boolean;
+          teacher_scope: string | null;
+          assigned_classes: string[] | null;
+          view_classes: string[] | null;
+          role_codes: string[];
+          role_names: string[];
+        }>(
+          `SELECT u.id, u.full_name, u.username, u.is_unavailable, u.teacher_scope, u.assigned_classes, u.view_classes,
+             COALESCE(array_agg(DISTINCT r.code) FILTER (WHERE r.id IS NOT NULL), ARRAY[]::text[]) AS role_codes,
+             COALESCE(array_agg(DISTINCT r.name) FILTER (WHERE r.id IS NOT NULL), ARRAY[]::text[]) AS role_names
+           FROM users u
+           LEFT JOIN user_roles ur ON ur.user_id = u.id AND ur.tenant_id = u.tenant_id
+             AND (ur.valid_from IS NULL OR ur.valid_from <= now())
+             AND (ur.valid_until IS NULL OR ur.valid_until >= now())
+           LEFT JOIN roles r ON r.id = ur.role_id AND r.tenant_id = u.tenant_id AND r.is_active = TRUE
+           WHERE u.tenant_id = $1 AND u.is_active = TRUE
+             AND (u.institution_id = $2 OR u.institution_id IS NULL)
+           GROUP BY u.id, u.full_name, u.username, u.is_unavailable, u.teacher_scope, u.assigned_classes, u.view_classes
+           ORDER BY u.full_name ASC`,
+          [u.tenantId, q.institutionId]
+        ),
+        client.query<{ class_name: string; section: string; class_section: string }>(
+          `SELECT DISTINCT class_name, section, class_section FROM (
+             SELECT COALESCE(class_name, '') AS class_name,
+                    COALESCE(section, '') AS section,
+                    TRIM(COALESCE(class_name, '') || CASE WHEN COALESCE(section, '') <> '' THEN '-' || section ELSE '' END) AS class_section
+             FROM people
+             WHERE tenant_id = $1 AND institution_id = $2 AND person_type = 'STUDENT' AND is_active = TRUE AND COALESCE(class_name, '') <> ''
+             UNION
+             SELECT split_part(class_section, '-', 1) AS class_name,
+                    COALESCE(NULLIF(substring(class_section FROM position('-' IN class_section) + 1), ''), '') AS section,
+                    class_section
+             FROM custom_classes
+             WHERE tenant_id = $1 AND institution_id = $2 AND COALESCE(class_section, '') <> ''
+           ) cls WHERE class_section <> '' ORDER BY class_name ASC, section ASC, class_section ASC`,
+          [u.tenantId, q.institutionId]
+        ),
+        client.query<{ user_id: string | null; applicant_name: string; class_section: string | null; status: string }>(
+          `SELECT user_id, applicant_name, class_section, status
+           FROM staff_leave_requests
+           WHERE tenant_id = $1 AND institution_id = $2 AND status IN ('APPROVED', 'PENDING', 'PENDING_PRINCIPAL')
+             AND $3::date BETWEEN start_date AND end_date`,
+          [u.tenantId, q.institutionId, targetDate]
+        ),
+        client.query(
+          `SELECT * FROM substitution_matrix_assignments
+           WHERE tenant_id = $1 AND institution_id = $2 AND assignment_date = $3::date AND is_active = TRUE
+           ORDER BY class_section ASC, substitute_name ASC`,
+          [u.tenantId, q.institutionId, targetDate]
+        )
+      ]);
+
+      const leaveUserIds = new Set(leaveRes.rows.filter((l) => l.status === 'APPROVED' && l.user_id).map((l) => l.user_id!));
+      const teachers = teacherRes.rows
+        .filter(
+          (row) =>
+            (row.assigned_classes ?? []).length > 0 ||
+            (row.role_codes ?? []).some((c) => /TEACHER|FACULTY|PRINCIPAL/i.test(String(c))) ||
+            (row.role_names ?? []).some((n) => /TEACHER|FACULTY|PRINCIPAL/i.test(String(n)))
+        )
+        .map((t) => ({
+          id: t.id,
+          full_name: t.full_name,
+          username: t.username,
+          is_unavailable: Boolean(t.is_unavailable),
+          on_leave_on_date: leaveUserIds.has(t.id),
+          teacher_scope: t.teacher_scope ?? 'ALL_CLASSES',
+          assigned_classes: Array.isArray(t.assigned_classes) ? t.assigned_classes : [],
+          view_classes: Array.isArray(t.view_classes) ? t.view_classes : []
+        }));
+
+      const structuredClasses = classRes.rows.map((r) => {
+        const dashIdx = r.class_section.indexOf('-');
+        const cName = r.class_name || (dashIdx > 0 ? r.class_section.slice(0, dashIdx) : r.class_section);
+        const div = r.section || (dashIdx > 0 ? r.class_section.slice(dashIdx + 1) : '');
+        return {
+          class_name: cName.trim(),
+          division: div.trim(),
+          class_section: r.class_section.trim()
+        };
+      });
+
+      return {
+        date: targetDate,
+        teachers,
+        classes: structuredClasses,
+        grades: Array.from(new Set(structuredClasses.map((c) => c.class_name).filter(Boolean))),
+        divisions: Array.from(new Set(structuredClasses.map((c) => c.division || 'General'))),
+        assignments: matrixRes.rows,
+        leavesOnDate: leaveRes.rows
+      };
+    });
+  });
+
+  app.put('/api/v1/substitutions/matrix', { preHandler: [authenticate] }, async (req, reply) => {
+    const body = z
+      .object({
+        institution_id: z.string().uuid(),
+        assignment_date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+        absent_teacher_user_id: z.string().uuid().optional().nullable(),
+        absent_teacher_name: z.string().trim().max(120).optional().nullable(),
+        home_class_section: z.string().trim().max(80).optional().nullable(),
+        slots: z.array(
+          z.object({
+            substitute_user_id: z.string().uuid(),
+            class_name: z.string().trim().min(1).max(60),
+            division: z.string().trim().max(30).optional().default(''),
+            class_section: z.string().trim().min(1).max(80),
+            expires_time: z.string().regex(/^([01]\d|2[0-3]):([0-5]\d)$/).optional().default('17:00')
+          })
+        )
+      })
+      .parse(req.body ?? {});
+
+    const u = req.authUser!;
+    const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const canAssign = await canApproveWorkflow(client, u, body.institution_id, ['STAFF_LEAVE', 'HALF_DAY_LEAVE']);
+      if (!canAssign) {
+        return { code: 403 as const, message: 'Only Principal or Admin-configured Approval Routing roles can save the Substitution Matrix.' };
+      }
+
+      const [staffRows, leaveRows] = await Promise.all([
+        client.query<{ id: string; full_name: string; is_unavailable: boolean }>(
+          `SELECT id, full_name, is_unavailable FROM users WHERE tenant_id = $1 AND is_active = TRUE`,
+          [u.tenantId]
+        ),
+        client.query<{ user_id: string | null }>(
+          `SELECT user_id FROM staff_leave_requests WHERE tenant_id = $1 AND institution_id = $2 AND status = 'APPROVED' AND $3::date BETWEEN start_date AND end_date`,
+          [u.tenantId, body.institution_id, body.assignment_date]
+        )
+      ]);
+      const staffMap = new Map(staffRows.rows.map((s) => [s.id, s]));
+      const onLeaveIds = new Set(leaveRows.rows.map((l) => l.user_id).filter(Boolean) as string[]);
+
+      // Replace active matrix assignments for this institution + date cleanly
+      await client.query(
+        `UPDATE substitution_matrix_assignments
+         SET is_active = FALSE, updated_at = now()
+         WHERE tenant_id = $1 AND institution_id = $2 AND assignment_date = $3::date AND is_active = TRUE`,
+        [u.tenantId, body.institution_id, body.assignment_date]
+      );
+
+      const inserted: any[] = [];
+      const classCoverageCounts = new Map<string, number>();
+      for (const sl of body.slots) {
+        classCoverageCounts.set(sl.class_section, (classCoverageCounts.get(sl.class_section) ?? 0) + 1);
+      }
+
+      for (const sl of body.slots) {
+        const sub = staffMap.get(sl.substitute_user_id);
+        if (!sub) continue;
+        const conflicts: string[] = [];
+        if (sub.is_unavailable) conflicts.push('Teacher marked Unavailable');
+        if (onLeaveIds.has(sub.id)) conflicts.push('Teacher on approved Leave');
+        if ((classCoverageCounts.get(sl.class_section) ?? 0) > 1) conflicts.push('Multiple substitutes assigned to class');
+        const conflictNote = conflicts.length > 0 ? conflicts.join(' · ') : null;
+
+        const r = await client.query(
+          `INSERT INTO substitution_matrix_assignments (
+             tenant_id, institution_id, absent_teacher_user_id, absent_teacher_name, home_class_section,
+             substitute_user_id, substitute_name, class_name, division, class_section,
+             assignment_date, expires_time, is_active, conflict_note, assigned_by, assigned_by_name
+           ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::date,$12,TRUE,$13,$14,$15)
+           RETURNING *`,
+          [
+            u.tenantId,
+            body.institution_id,
+            body.absent_teacher_user_id ?? null,
+            body.absent_teacher_name ?? null,
+            body.home_class_section ?? null,
+            sub.id,
+            sub.full_name,
+            sl.class_name,
+            sl.division ?? '',
+            sl.class_section,
+            body.assignment_date,
+            sl.expires_time ?? '17:00',
+            conflictNote,
+            u.id,
+            u.name
+          ]
+        );
+        inserted.push(r.rows[0]);
+      }
+
+      await writeAuditLog(client, {
+        tenantId: u.tenantId,
+        institutionId: body.institution_id,
+        actorType: 'USER',
+        actorId: u.id,
+        actorLabel: u.name,
+        action: 'SUBSTITUTION_MATRIX_SAVED',
+        entityType: 'substitution_matrix_assignments',
+        entityId: body.institution_id,
+        newValue: {
+          assignment_date: body.assignment_date,
+          absent_teacher_name: body.absent_teacher_name ?? null,
+          home_class_section: body.home_class_section ?? null,
+          slot_count: inserted.length,
+          classes: Array.from(new Set(inserted.map((x) => x.class_section)))
+        },
+        ipAddress: req.ip
+      });
+
+      return { code: 200 as const, items: inserted };
+    });
+
+    if (out.code !== 200) return reply.code(out.code).send({ error: 'FORBIDDEN', message: out.message });
+    void publishEvent(CHANNELS.ALERT_CREATED, {
+      tenantId: u.tenantId,
+      institutionId: body.institution_id,
+      kind: 'SUBSTITUTION_MATRIX_SAVED'
+    });
+    return reply.send({ ok: true, items: out.items });
+  });
+
   // Safe student/staff lookup for Gate Passes, Transport Boardings, and User-to-Person Linking
   app.get('/api/v1/people-lookup', { preHandler: [authenticate] }, async (req, reply) => {
     const q = z

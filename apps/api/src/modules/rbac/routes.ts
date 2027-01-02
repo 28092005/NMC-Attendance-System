@@ -14,6 +14,7 @@ import {
 } from '@campus/shared';
 import { withDbContext } from '../../db/pool.js';
 import { requirePermission } from '../../plugins/auth.js';
+import { verifyActingAdminPassword } from '../../utils/admin-verify.js';
 import { writeAuditLog } from '../../utils/audit.js';
 import { hashSecret } from '../../utils/crypto.js';
 import { validatePasswordStrength } from '../../utils/passwordPolicy.js';
@@ -248,28 +249,11 @@ export function registerRbacRoutes(app: FastifyInstance): void {
     return reply.send(out);
   });
 
-  app.delete('/api/v1/roles/:id', { preHandler: [requirePermission('roles', 'manage')] }, async (req, reply) => {
-    const { id } = req.params as { id: string };
-    const u = req.authUser!;
-    const ok = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
-      const oldRes = await client.query('SELECT * FROM roles WHERE id = $1 AND tenant_id = $2', [id, u.tenantId]);
-      if (!oldRes.rowCount) return false;
-      await client.query('DELETE FROM roles WHERE id = $1 AND tenant_id = $2', [id, u.tenantId]);
-      await writeAuditLog(client, {
-        tenantId: u.tenantId,
-        actorType: 'USER',
-        actorId: u.id,
-        actorLabel: u.name,
-        action: 'ROLE_DELETED',
-        entityType: 'roles',
-        entityId: id,
-        oldValue: oldRes.rows[0],
-        ipAddress: req.ip
-      });
-      return true;
+  app.delete('/api/v1/roles/:id', { preHandler: [requirePermission('roles', 'manage')] }, async (_req, reply) => {
+    return reply.code(403).send({
+      error: 'PERMANENT_DELETE_DISABLED',
+      message: 'Permanent deletion of roles is disabled to protect audit trails. Toggle Active to disable this role instead.'
     });
-    if (!ok) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Role not found' });
-    return reply.send({ ok: true });
   });
 
   // Users CRUD & Role Assignment (scoped to active institution when institutionId query param is provided)
@@ -535,10 +519,21 @@ export function registerRbacRoutes(app: FastifyInstance): void {
   // Soft Deactivate / Reactivate staff or parent/student user login account
   app.patch('/api/v1/users/:id/status', { preHandler: [requirePermission('users', 'manage')] }, async (req, reply) => {
     const { id } = req.params as { id: string };
-    const { is_active } = z.object({ is_active: z.boolean() }).parse(req.body ?? {});
+    const body = z
+      .object({
+        is_active: z.boolean(),
+        reason: z.string().trim().max(240).optional(),
+        notes: z.string().trim().max(500).optional().nullable(),
+        admin_password: z.string().optional()
+      })
+      .parse(req.body ?? {});
+    const { is_active } = body;
     const u = req.authUser!;
     if (id === u.id && !is_active) {
       return reply.code(400).send({ error: 'SELF_DEACTIVATE', message: 'You cannot deactivate your own active account.' });
+    }
+    if (!is_active && (!body.reason || body.reason.trim().length < 2)) {
+      return reply.code(400).send({ error: 'REASON_REQUIRED', message: 'A deactivation reason is required.' });
     }
     const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
       const oldRes = await client.query('SELECT id, username, full_name, is_tenant_admin, is_active FROM users WHERE id = $1 AND tenant_id = $2', [id, u.tenantId]);
@@ -550,9 +545,20 @@ export function registerRbacRoutes(app: FastifyInstance): void {
       if (cur.is_tenant_admin && u.allowedInstitutionIds !== null) {
         return { code: 403 as const, message: 'Unit Admins cannot modify the root Organization Admin account.' };
       }
+      if (!is_active) {
+        const pwCheck = await verifyActingAdminPassword(client, u, body.admin_password, req.ip);
+        if (!pwCheck.ok) return { code: pwCheck.statusCode as 400 | 401, message: pwCheck.message };
+      }
       const upd = await client.query(
-        'UPDATE users SET is_active = $1 WHERE id = $2 AND tenant_id = $3 RETURNING id, username, full_name, is_active',
-        [is_active, id, u.tenantId]
+        `UPDATE users
+         SET is_active = $1,
+             deactivation_reason = CASE WHEN $1 = FALSE THEN $4 ELSE NULL END,
+             deactivation_notes = CASE WHEN $1 = FALSE THEN $5 ELSE NULL END,
+             deactivated_at = CASE WHEN $1 = FALSE THEN now() ELSE NULL END,
+             deactivated_by = CASE WHEN $1 = FALSE THEN $6::uuid ELSE NULL END
+         WHERE id = $2 AND tenant_id = $3
+         RETURNING id, username, full_name, is_active, deactivation_reason, deactivation_notes, deactivated_at`,
+        [is_active, id, u.tenantId, body.reason?.trim() || null, body.notes?.trim() || null, u.id]
       );
       if (!is_active) {
         await client.query('DELETE FROM refresh_tokens WHERE user_id = $1', [id]);
@@ -566,7 +572,10 @@ export function registerRbacRoutes(app: FastifyInstance): void {
         entityType: 'users',
         entityId: id,
         oldValue: { is_active: cur.is_active },
-        newValue: { is_active },
+        newValue: {
+          is_active,
+          ...(is_active ? {} : { reason: body.reason?.trim(), notes: body.notes?.trim() || null, acting_admin: u.name })
+        },
         ipAddress: req.ip
       });
       return { code: 200 as const, user: upd.rows[0] };
@@ -621,34 +630,11 @@ export function registerRbacRoutes(app: FastifyInstance): void {
     return reply.send(out);
   });
 
-  app.delete('/api/v1/users/:id', { preHandler: [requirePermission('users', 'manage')] }, async (req, reply) => {
-    const { id } = req.params as { id: string };
-    const u = req.authUser!;
-    if (id === u.id) {
-      return reply.code(400).send({ error: 'SELF_DELETE', message: 'You cannot delete your own active account.' });
-    }
-    const ok = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
-      const oldRes = await client.query(
-        'SELECT id, username, email, full_name, is_tenant_admin FROM users WHERE id = $1 AND tenant_id = $2',
-        [id, u.tenantId]
-      );
-      if (!oldRes.rowCount) return false;
-      await client.query('DELETE FROM users WHERE id = $1 AND tenant_id = $2', [id, u.tenantId]);
-      await writeAuditLog(client, {
-        tenantId: u.tenantId,
-        actorType: 'USER',
-        actorId: u.id,
-        actorLabel: u.name,
-        action: 'USER_DELETED',
-        entityType: 'users',
-        entityId: id,
-        oldValue: oldRes.rows[0],
-        ipAddress: req.ip
-      });
-      return true;
+  app.delete('/api/v1/users/:id', { preHandler: [requirePermission('users', 'manage')] }, async (_req, reply) => {
+    return reply.code(403).send({
+      error: 'PERMANENT_DELETE_DISABLED',
+      message: 'Permanent deletion of user accounts is disabled to preserve audit logs. Use Deactivate instead.'
     });
-    if (!ok) return reply.code(404).send({ error: 'NOT_FOUND', message: 'User not found' });
-    return reply.send({ ok: true });
   });
 
   // Approval & Alert Routing Matrices

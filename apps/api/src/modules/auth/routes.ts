@@ -321,12 +321,20 @@ export function registerAuthRoutes(app: FastifyInstance): void {
 
       if (!user.is_tenant_admin) {
         const subRes = await client.query<{ class_section: string }>(
-          `SELECT DISTINCT class_section
-           FROM staff_leave_requests
-           WHERE tenant_id = $1 AND substitute_user_id = $2 AND status = 'APPROVED'
-             AND CURRENT_DATE BETWEEN start_date AND end_date
-             AND (substitute_expires_at IS NULL OR substitute_expires_at >= now())
-             AND COALESCE(class_section, '') <> ''`,
+          `SELECT DISTINCT class_section FROM (
+             SELECT class_section
+             FROM staff_leave_requests
+             WHERE tenant_id = $1 AND substitute_user_id = $2 AND status = 'APPROVED'
+               AND CURRENT_DATE BETWEEN start_date AND end_date
+               AND (substitute_expires_at IS NULL OR substitute_expires_at >= now())
+               AND COALESCE(class_section, '') <> ''
+             UNION
+             SELECT class_section
+             FROM substitution_matrix_assignments
+             WHERE tenant_id = $1 AND substitute_user_id = $2 AND is_active = TRUE
+               AND assignment_date = CURRENT_DATE
+               AND COALESCE(class_section, '') <> ''
+           ) subs`,
           [tenantLookup.id, user.id]
         );
         activeSubClasses = subRes.rows.map((r) => r.class_section);

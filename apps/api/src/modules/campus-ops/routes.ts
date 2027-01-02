@@ -2961,6 +2961,168 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
     return reply.send(csv);
   });
 
+  // Per-Student Chronological Timeline Logs (scans, roll calls, edits, status/deactivations, gate passes, temp IDs)
+  app.get('/api/v1/reports/student-logs', { preHandler: [authenticate] }, async (req, reply) => {
+    const q = z
+      .object({
+        institutionId: z.string().uuid(),
+        studentId: z.string().uuid(),
+        from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+        format: z.enum(['json', 'csv']).optional().default('json')
+      })
+      .parse(req.query);
+    const u = req.authUser!;
+    const fromDate = q.from ?? (() => { const d = new Date(); d.setDate(d.getDate() - 30); return d.toISOString().slice(0, 10); })();
+    const toDate = q.to ?? new Date().toISOString().slice(0, 10);
+
+    const isParentOnly =
+      !u.isSuperAdmin &&
+      !u.isTenantAdmin &&
+      !u.isUnitAdmin &&
+      u.roleCodes.length > 0 &&
+      u.roleCodes.every((rc) => /PARENT|STUDENT/i.test(String(rc)));
+    if (isParentOnly && u.linkedPersonId !== q.studentId) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Parents can only view logs for their linked child.' });
+    }
+    if (!isParentOnly && !hasAnyPerm(u, ['reports.read', 'attendance.read', 'admissions.read'])) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing permission to view student logs.' });
+    }
+
+    const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const pRes = await client.query(
+        `SELECT id, unique_id, roll_no, full_name, class_name, section, person_type, is_active, deactivation_reason, deactivated_at
+         FROM people WHERE id = $1 AND tenant_id = $2 AND institution_id = $3 LIMIT 1`,
+        [q.studentId, u.tenantId, q.institutionId]
+      );
+      if (!pRes.rowCount) return null;
+      const student = pRes.rows[0];
+
+      const [scansRes, rollsRes, passesRes, auditsRes, tempRes] = await Promise.all([
+        client.query(
+          `SELECT id, scan_mode, is_allowed, outcome, reason_message, gate_name, scanned_by_name, device_scanned_at AS ts
+           FROM scan_events
+           WHERE tenant_id = $1 AND institution_id = $2 AND person_id = $3
+             AND scan_date BETWEEN $4::date AND $5::date
+           ORDER BY device_scanned_at DESC LIMIT 200`,
+          [u.tenantId, q.institutionId, q.studentId, fromDate, toDate]
+        ),
+        client.query(
+          `SELECT rce.id, rce.status, rce.remark, cr.roll_date, cr.period_label, cr.class_section, cr.teacher_name, rce.updated_at AS ts
+           FROM class_roll_entries rce
+           JOIN class_rolls cr ON cr.id = rce.roll_id AND cr.tenant_id = rce.tenant_id
+           WHERE rce.tenant_id = $1 AND cr.institution_id = $2 AND rce.person_id = $3
+             AND cr.roll_date BETWEEN $4::date AND $5::date
+           ORDER BY cr.roll_date DESC, rce.updated_at DESC LIMIT 200`,
+          [u.tenantId, q.institutionId, q.studentId, fromDate, toDate]
+        ),
+        client.query(
+          `SELECT id, pass_type, reason, status, requested_by_name, final_approved_by_name, checked_out_at, created_at AS ts
+           FROM gate_pass_requests
+           WHERE tenant_id = $1 AND institution_id = $2 AND person_id = $3
+             AND created_at::date BETWEEN $4::date AND $5::date
+           ORDER BY created_at DESC LIMIT 100`,
+          [u.tenantId, q.institutionId, q.studentId, fromDate, toDate]
+        ),
+        client.query(
+          `SELECT id, action, actor_label, new_value, old_value, ip_address, device_summary, created_at AS ts
+           FROM audit_logs
+           WHERE tenant_id = $1 AND entity_id = $2
+             AND created_at::date BETWEEN $3::date AND $4::date
+           ORDER BY created_at DESC LIMIT 100`,
+          [u.tenantId, q.studentId, fromDate, toDate]
+        ),
+        client.query(
+          `SELECT id, pool_code, action, reason, gate_name, actor_name, notes, created_at AS ts
+           FROM temp_id_audit_logs
+           WHERE tenant_id = $1 AND institution_id = $2 AND upper(COALESCE(student_srn, '')) = upper($3)
+             AND created_at::date BETWEEN $4::date AND $5::date
+           ORDER BY created_at DESC LIMIT 100`,
+          [u.tenantId, q.institutionId, student.unique_id, fromDate, toDate]
+        )
+      ]);
+
+      const timeline = [
+        ...scansRes.rows.map((r) => ({
+          id: `scan-${r.id}`,
+          category: 'SCAN',
+          title: `${String(r.scan_mode ?? '').replace(/_/g, ' ')} — ${r.is_allowed ? 'Allowed' : 'Blocked'}`,
+          detail: [r.reason_message, r.gate_name ? `Gate: ${r.gate_name}` : ''].filter(Boolean).join(' · ') || r.outcome || 'QR Scan',
+          actor: r.scanned_by_name || r.gate_name || 'Scanner',
+          status: r.is_allowed ? 'OK' : 'WARN',
+          timestamp: r.ts
+        })),
+        ...rollsRes.rows.map((r) => ({
+          id: `roll-${r.id}`,
+          category: 'ROLL_CALL',
+          title: `Class Roll (${r.class_section} · ${r.period_label}): ${r.status}`,
+          detail: r.remark || `Roll Date: ${r.roll_date instanceof Date ? r.roll_date.toISOString().slice(0, 10) : String(r.roll_date).slice(0, 10)}`,
+          actor: r.teacher_name || 'Teacher / Substitute',
+          status: r.status === 'ABSENT' ? 'WARN' : 'OK',
+          timestamp: r.ts
+        })),
+        ...passesRes.rows.map((r) => ({
+          id: `pass-${r.id}`,
+          category: 'GATE_PASS',
+          title: `Gate Pass (${r.pass_type}) — ${r.status}`,
+          detail: r.reason || 'Gate pass event',
+          actor: r.final_approved_by_name || r.requested_by_name || 'Staff',
+          status: r.status === 'REJECTED' ? 'WARN' : 'INFO',
+          timestamp: r.checked_out_at || r.ts
+        })),
+        ...tempRes.rows.map((r) => ({
+          id: `tmp-${r.id}`,
+          category: 'TEMP_ID',
+          title: `Temp ID ${r.pool_code} — ${r.action}`,
+          detail: [r.reason ? `Reason: ${r.reason}` : '', r.notes, r.gate_name ? `Gate: ${r.gate_name}` : ''].filter(Boolean).join(' · ') || 'Temp card event',
+          actor: r.actor_name || 'Guard',
+          status: r.action === 'DUPLICATE_BLOCKED' ? 'WARN' : 'INFO',
+          timestamp: r.ts
+        })),
+        ...auditsRes.rows.map((r) => {
+          const nv = r.new_value && typeof r.new_value === 'object' ? r.new_value : {};
+          const reasonTxt = nv.reason || nv.deactivation_reason || nv.notes || '';
+          return {
+            id: `audit-${r.id}`,
+            category: 'PROFILE_AUDIT',
+            title: String(r.action || 'UPDATED').replace(/_/g, ' '),
+            detail: reasonTxt ? `Reason: ${reasonTxt}` : (r.device_summary || 'Profile/Status change recorded'),
+            actor: r.actor_label || 'Admin',
+            status: String(r.action || '').includes('DEACTIVATED') ? 'WARN' : 'INFO',
+            timestamp: r.ts
+          };
+        })
+      ].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+
+      return { student, from: fromDate, to: toDate, items: timeline };
+    });
+
+    if (!out) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Student not found in this unit.' });
+
+    if (q.format === 'csv') {
+      const header = ['TIMESTAMP', 'STUDENT_SRN', 'STUDENT_NAME', 'CATEGORY', 'EVENT', 'DETAIL', 'ACTOR', 'STATUS'];
+      const lines = out.items.map((it) =>
+        [
+          it.timestamp instanceof Date ? it.timestamp.toISOString() : String(it.timestamp ?? ''),
+          out.student.unique_id,
+          out.student.full_name,
+          it.category,
+          it.title,
+          it.detail,
+          it.actor,
+          it.status
+        ]
+          .map(csvSafe)
+          .join(',')
+      );
+      reply.header('Content-Type', 'text/csv; charset=utf-8');
+      reply.header('Content-Disposition', `attachment; filename="student-logs-${out.student.unique_id}-${out.from}-to-${out.to}.csv"`);
+      return reply.send([header.join(','), ...lines].join('\n'));
+    }
+
+    return reply.send(out);
+  });
+
   // ===== 4. PARENT / STUDENT SCOPED PORTAL =====
   app.get('/api/v1/portal/me', { preHandler: [authenticate] }, async (req, reply) => {
     const u = req.authUser!;

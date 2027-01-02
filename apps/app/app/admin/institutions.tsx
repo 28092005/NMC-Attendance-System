@@ -3,6 +3,8 @@ import { Pressable, Text, View } from 'react-native';
 import { UNIT_TYPES } from '@campus/shared';
 import { apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
+import { ConfirmActionModal } from '@/components/ConfirmActionModal';
+import { DeactivateAccountModal } from '@/components/DeactivateAccountModal';
 import { Badge, Banner, Button, Card, FormField, Toast } from '@/components/ui';
 import { useAuth } from '@/state/AuthContext';
 import { useTheme } from '@/theme/ThemeContext';
@@ -33,14 +35,12 @@ export default function InstitutionsScreen() {
   const [editCustomType, setEditCustomType] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
 
-  // Delete Unit state
-  const [deleteTarget, setDeleteTarget] = useState<any | null>(null);
-  const [deleteNeedsForce, setDeleteNeedsForce] = useState(false);
-  const [deleteWarning, setDeleteWarning] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState(false);
+  // Soft Deactivate / Reactivate Unit state (no permanent deletion)
+  const [statusUnit, setStatusUnit] = useState<any | null>(null);
+  const [statusBusy, setStatusBusy] = useState(false);
+  const [statusErr, setStatusErr] = useState<string | null>(null);
 
   const openDuplicate = (inst: any) => {
-    setDeleteTarget(null);
     setEditTarget(null);
     setDupTarget(inst);
     setDupName(`${inst.name} — Branch 2`);
@@ -49,7 +49,6 @@ export default function InstitutionsScreen() {
   };
 
   const openEditUnit = (inst: any) => {
-    setDeleteTarget(null);
     setDupTarget(null);
     setEditTarget(inst);
     setEditName(inst.name || '');
@@ -89,44 +88,46 @@ export default function InstitutionsScreen() {
     }
   };
 
-  const toggleUnitActive = async (inst: any) => {
-    setErr(null);
+  const confirmDeactivateUnit = async (payload: { reason: string; notes: string; adminPassword: string }) => {
+    if (!statusUnit) return;
+    setStatusBusy(true);
+    setStatusErr(null);
     try {
-      const nextActive = inst.is_active === false;
-      await apiRequest(`/api/v1/institutions/${inst.id}`, {
+      await apiRequest(`/api/v1/institutions/${statusUnit.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({ is_active: nextActive })
+        body: JSON.stringify({
+          is_active: false,
+          reason: payload.reason,
+          notes: payload.notes || null,
+          admin_password: payload.adminPassword
+        })
       });
-      setToast(`${inst.name} ${nextActive ? 'reactivated' : 'deactivated'}.`);
+      setToast(`${statusUnit.name} deactivated (audit logged).`);
+      setStatusUnit(null);
       await refreshInstitutions();
     } catch (e: any) {
-      setErr(e?.message || 'Failed to change unit status.');
+      setStatusErr(e?.message || 'Verification failed or could not deactivate unit.');
+    } finally {
+      setStatusBusy(false);
     }
   };
 
-  const confirmDeleteUnit = async (force = false) => {
-    if (!deleteTarget) return;
-    setDeleting(true);
+  const confirmReactivateUnit = async () => {
+    if (!statusUnit) return;
+    setStatusBusy(true);
     setErr(null);
     try {
-      await apiRequest(`/api/v1/institutions/${deleteTarget.id}${force ? '?force=true' : ''}`, {
-        method: 'DELETE'
+      await apiRequest(`/api/v1/institutions/${statusUnit.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: true })
       });
-      setToast(`Deleted unit "${deleteTarget.name}".`);
-      setDeleteTarget(null);
-      setDeleteNeedsForce(false);
-      setDeleteWarning(null);
+      setToast(`${statusUnit.name} reactivated.`);
+      setStatusUnit(null);
       await refreshInstitutions();
     } catch (e: any) {
-      const msg = e?.message || 'Could not delete unit.';
-      if (msg.toLowerCase().includes('force delete')) {
-        setDeleteNeedsForce(true);
-        setDeleteWarning(msg);
-      } else {
-        setErr(msg);
-      }
+      setErr(e?.message || 'Failed to reactivate unit.');
     } finally {
-      setDeleting(false);
+      setStatusBusy(false);
     }
   };
 
@@ -214,53 +215,15 @@ export default function InstitutionsScreen() {
               <Button
                 label={i.is_active === false ? 'Reactivate' : 'Deactivate'}
                 variant={i.is_active === false ? 'accent' : 'danger'}
-                onPress={() => void toggleUnitActive(i)}
+                onPress={() => {
+                  setStatusErr(null);
+                  setStatusUnit(i);
+                }}
               />
-              {institutions.length > 1 ? (
-                <Button
-                  label="Delete"
-                  variant="danger"
-                  onPress={() => {
-                    setDupTarget(null);
-                    setEditTarget(null);
-                    setDeleteNeedsForce(false);
-                    setDeleteWarning(null);
-                    setDeleteTarget(i);
-                  }}
-                />
-              ) : null}
             </View>
           </View>
         ))}
       </Card>
-
-      {deleteTarget ? (
-        <Card style={{ borderColor: '#DC2626', borderWidth: 2 }}>
-          <Text style={{ fontSize: 16, fontWeight: '800', color: '#991B1B', marginBottom: 4 }}>
-            Delete Unit: {deleteTarget.name} ({deleteTarget.code})?
-          </Text>
-          <Text style={{ fontSize: 12.5, color: '#334155', marginBottom: 10 }}>
-            {deleteWarning ?? 'This will permanently delete this unit along with its settings, branding, and ID card templates. Units with assigned login accounts cannot be deleted.'}
-          </Text>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-            <Button
-              label={deleteNeedsForce ? 'Force Delete Unit & Records' : 'Confirm Delete Unit'}
-              variant="danger"
-              loading={deleting}
-              onPress={() => void confirmDeleteUnit(deleteNeedsForce)}
-            />
-            <Button
-              label="Cancel"
-              variant="outline"
-              onPress={() => {
-                setDeleteTarget(null);
-                setDeleteNeedsForce(false);
-                setDeleteWarning(null);
-              }}
-            />
-          </View>
-        </Card>
-      ) : null}
 
       {editTarget ? (
         <Card style={{ borderColor: theme.primary, borderWidth: 1.5 }}>
@@ -380,6 +343,30 @@ export default function InstitutionsScreen() {
         ) : null}
         <Button label="Create Unit" variant="accent" size="lg" onPress={create} />
       </Card>
+      <DeactivateAccountModal
+        visible={Boolean(statusUnit && statusUnit.is_active !== false)}
+        entityLabel="Campus Unit"
+        targetName={statusUnit ? `${statusUnit.name} (${statusUnit.code})` : undefined}
+        busy={statusBusy}
+        serverError={statusErr}
+        onCancel={() => {
+          setStatusUnit(null);
+          setStatusErr(null);
+        }}
+        onConfirm={confirmDeactivateUnit}
+      />
+
+      <ConfirmActionModal
+        visible={Boolean(statusUnit && statusUnit.is_active === false)}
+        title="Reactivate Campus Unit"
+        message={`Reactivate unit "${statusUnit?.name}" (${statusUnit?.code})?`}
+        confirmLabel="Reactivate"
+        confirmVariant="accent"
+        busy={statusBusy}
+        onCancel={() => setStatusUnit(null)}
+        onConfirm={() => void confirmReactivateUnit()}
+      />
+
       <Toast message={toast} onDismiss={() => setToast(null)} />
     </AppShell>
   );

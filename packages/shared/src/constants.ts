@@ -937,3 +937,31 @@ export function normalizeBloodGroup(raw?: string | null): string | null {
   if (!clean) return null;
   return (BLOOD_GROUP_OPTIONS as readonly string[]).includes(clean) ? clean : clean;
 }
+
+export const DEACTIVATION_REASON_OPTIONS = [
+  { value: 'RESIGNED_OR_LEFT', label: 'Resigned / Left Organization' },
+  { value: 'TRANSFERRED_OR_GRADUATED', label: 'Transferred / Graduated' },
+  { value: 'LONG_TERM_LEAVE', label: 'Long-Term Medical / Leave' },
+  { value: 'CONTRACT_ENDED', label: 'Contract / Term Ended' },
+  { value: 'DISCIPLINARY_HOLD', label: 'Policy / Disciplinary Hold' },
+  { value: 'DUPLICATE_CORRECTION', label: 'Duplicate / Entry Correction' },
+  { value: 'OTHER', label: 'Other' }
+] as const;
+
+export const DEFAULT_DESIGNATION_SEEDS: ReadonlyArray<{ name: string; staff_category: 'TEACHING' | 'NON_TEACHING' | 'ALL'; sort_order: number }> = [
+  { name: 'Principal', staff_category: 'TEACHING', sort_order: 1 },
+  { name: 'Vice Principal', staff_category: 'TEACHING', sort_order: 2 },
+  { name: 'Head of Department', staff_category: 'TEACHING', sort_order: 3 },
+  { name: 'Senior Lecturer', staff_category: 'TEACHING', sort_order: 4 },
+  { name: 'Class Teacher', staff_category: 'TEACHING', sort_order: 5 },
+  { name: 'Assistant Teacher', staff_category: 'TEACHING', sort_order: 6 },
+  { name: 'Subject Teacher', staff_category: 'TEACHING', sort_order: 7 },
+  { name: 'Physical Education Instructor', staff_category: 'TEACHING', sort_order: 8 },
+  { name: 'Lab Assistant', staff_category: 'NON_TEACHING', sort_order: 9 },
+  { name: 'Librarian', staff_category: 'NON_TEACHING', sort_order: 10 },
+  { name: 'Accountant', staff_category: 'NON_TEACHING', sort_order: 11 },
+  { name: 'Office Administrator', staff_category: 'NON_TEACHING', sort_order: 12 },
+  { name: 'Bus Driver', staff_category: 'NON_TEACHING', sort_order: 13 },
+  { name: 'Security Guard', staff_category: 'NON_TEACHING', sort_order: 14 },
+  { name: 'Mess Supervisor', staff_category: 'NON_TEACHING', sort_order: 15 }
+];

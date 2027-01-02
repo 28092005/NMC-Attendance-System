@@ -28,9 +28,12 @@ import {
   type TextCaseMode
 } from '@campus/shared';
 import { API_BASE_URL, apiRequest } from '@/api/client';
+import { AdminPasswordVerifyModal } from '@/components/AdminPasswordVerifyModal';
 import { AppShell } from '@/components/AppShell';
 import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
 import { getTodayISO } from '@/components/ClockTimePicker';
+import { ConfirmActionModal } from '@/components/ConfirmActionModal';
+import { DeactivateAccountModal } from '@/components/DeactivateAccountModal';
 import { PhoneField } from '@/components/PhoneField';
 import {
   CardDesignerPanel,
@@ -219,6 +222,10 @@ export default function IdCardsScreen() {
   const [showAddForm, setShowAddForm] = useState(false);
   const [formType, setFormType] = useState<'STUDENT' | 'STAFF'>('STUDENT');
   const [editingPerson, setEditingPerson] = useState<any | null>(null);
+  const [verifyEditPerson, setVerifyEditPerson] = useState<any | null>(null);
+  const [statusPerson, setStatusPerson] = useState<any | null>(null);
+  const [statusBusy, setStatusBusy] = useState(false);
+  const [statusErr, setStatusErr] = useState<string | null>(null);
   const [personForm, setPersonForm] = useState({
     unique_id: '', first_name: '', middle_name: '', last_name: '', full_name: '', class_name: '', section: '', gender: '', date_of_birth: '', blood_group: '', phone: '', guardian_first_name: '', guardian_middle_name: '', guardian_last_name: '', guardian_name: '', guardian_phone: '', photo_url: ''
   });
@@ -801,14 +808,46 @@ export default function IdCardsScreen() {
     }, 60);
   };
 
-  const deletePerson = async (p: any) => {
+  const confirmDeactivatePerson = async (payload: { reason: string; notes: string; adminPassword: string }) => {
+    if (!statusPerson) return;
+    setStatusBusy(true);
+    setStatusErr(null);
     try {
-      await apiRequest(`/api/v1/people/${p.id}`, { method: 'DELETE' });
-      setSelectedPersonIds((prev) => prev.filter((id) => id !== p.id));
-      setToast(`Deleted ${p.full_name}`);
+      await apiRequest(`/api/v1/people/${statusPerson.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          is_active: false,
+          reason: payload.reason,
+          notes: payload.notes || null,
+          admin_password: payload.adminPassword
+        })
+      });
+      setSelectedPersonIds((prev) => prev.filter((id) => id !== statusPerson.id));
+      setToast(`Deactivated ${statusPerson.full_name} (reason & audit logged).`);
+      setStatusPerson(null);
       await loadAll();
     } catch (e: any) {
-      setErr(e.message);
+      setStatusErr(e?.message || 'Verification failed or could not deactivate record.');
+    } finally {
+      setStatusBusy(false);
+    }
+  };
+
+  const confirmReactivatePerson = async () => {
+    if (!statusPerson) return;
+    setStatusBusy(true);
+    try {
+      await apiRequest(`/api/v1/people/${statusPerson.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: true })
+      });
+      setToast(`Reactivated ${statusPerson.full_name}.`);
+      setStatusPerson(null);
+      await loadAll();
+    } catch (e: any) {
+      setErr(e?.message || 'Could not reactivate record.');
+    } finally {
+      setStatusBusy(false);
     }
   };
 
@@ -2088,8 +2127,9 @@ export default function IdCardsScreen() {
                       <View style={styles.grid}>
                         <View style={{ minWidth: 200, flex: 1 }}>
                           <FormField
-                            label={formType === 'STUDENT' ? 'SRN / Student ID' : 'Employee ID'}
-                            required
+                            label={formType === 'STUDENT' ? (editingPerson ? 'SRN / Student ID (Locked)' : 'SRN / Student ID') : (editingPerson ? 'Employee ID (Locked)' : 'Employee ID')}
+                            required={!editingPerson}
+                            editable={!editingPerson}
                             error={personErrors.unique_id}
                             placeholder={getEffectiveFieldRule('unique_id', templates[formType].excel_config).example || (formType === 'STUDENT' ? 'e.g. 02FE23BCS127' : 'e.g. EMP2026001')}
                             value={personForm.unique_id}
@@ -2121,10 +2161,10 @@ export default function IdCardsScreen() {
                             error={personErrors.date_of_birth}
                           />
                         </View>
-                        <FormField label={formType === 'STUDENT' ? 'Class / Grade' : 'Department'} value={personForm.class_name} onChangeText={(v) => setPersonForm({ ...personForm, class_name: v })} />
+                        <FormField label={formType === 'STUDENT' ? 'Class / Grade' : 'Class'} value={personForm.class_name} onChangeText={(v) => setPersonForm({ ...personForm, class_name: v })} />
+                        <FormField label="Division / Section" value={personForm.section} onChangeText={(v) => setPersonForm({ ...personForm, section: v })} />
                         {formType === 'STUDENT' ? (
                           <>
-                            <FormField label="Section" value={personForm.section} onChangeText={(v) => setPersonForm({ ...personForm, section: v })} />
                             <FormField label="Parent First Name" value={personForm.guardian_first_name} onChangeText={(v) => setPersonForm({ ...personForm, guardian_first_name: v })} />
                             <FormField label="Parent Middle Name" value={personForm.guardian_middle_name} onChangeText={(v) => setPersonForm({ ...personForm, guardian_middle_name: v })} />
                             <FormField label="Parent Last Name" value={personForm.guardian_last_name} onChangeText={(v) => setPersonForm({ ...personForm, guardian_last_name: v })} />
@@ -2307,7 +2347,7 @@ export default function IdCardsScreen() {
                           <Badge label={p.active_card ? `v${p.active_card.card_version} · EC-${p.active_card.error_correction}` : 'NO CARD'} color={p.active_card ? '#16A34A' : '#DC2626'} />
                           <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                             <Button label="Print ID" variant="accent" onPress={() => openPrintModal({ category: p.person_type === 'STAFF' ? 'STAFF' : 'STUDENT', personIds: [p.id], label: p.full_name })} />
-                            <Button label="Edit" variant="outline" onPress={() => startEditPerson(p)} />
+                            <Button label="Edit" variant="outline" onPress={() => setVerifyEditPerson(p)} />
                             <Button
                               label="Reissue"
                               variant="outline"
@@ -2322,7 +2362,14 @@ export default function IdCardsScreen() {
                                 }, 60);
                               }}
                             />
-                            <Button label="Delete" variant="danger" onPress={() => void deletePerson(p)} />
+                            <Button
+                              label={p.is_active === false ? 'Reactivate' : 'Deactivate'}
+                              variant={p.is_active === false ? 'accent' : 'danger'}
+                              onPress={() => {
+                                setStatusErr(null);
+                                setStatusPerson(p);
+                              }}
+                            />
                           </View>
                         </View>
                       );
@@ -2378,6 +2425,41 @@ export default function IdCardsScreen() {
         </View>
       </Modal>
 
+      <AdminPasswordVerifyModal
+        visible={Boolean(verifyEditPerson)}
+        targetLabel={verifyEditPerson ? `${verifyEditPerson.full_name} (${verifyEditPerson.unique_id})` : undefined}
+        onCancel={() => setVerifyEditPerson(null)}
+        onVerified={() => {
+          const target = verifyEditPerson;
+          setVerifyEditPerson(null);
+          if (target) startEditPerson(target);
+        }}
+      />
+
+      <DeactivateAccountModal
+        visible={Boolean(statusPerson && statusPerson.is_active !== false)}
+        entityLabel={statusPerson?.person_type === 'STAFF' ? 'Staff Profile' : 'Student Profile'}
+        targetName={statusPerson ? `${statusPerson.full_name} (${statusPerson.unique_id})` : undefined}
+        busy={statusBusy}
+        serverError={statusErr}
+        onCancel={() => {
+          setStatusPerson(null);
+          setStatusErr(null);
+        }}
+        onConfirm={confirmDeactivatePerson}
+      />
+
+      <ConfirmActionModal
+        visible={Boolean(statusPerson && statusPerson.is_active === false)}
+        title="Reactivate Profile"
+        message={`Reactivate ${statusPerson?.full_name}'s (${statusPerson?.unique_id}) profile and access?`}
+        confirmLabel="Reactivate"
+        confirmVariant="accent"
+        busy={statusBusy}
+        onCancel={() => setStatusPerson(null)}
+        onConfirm={() => void confirmReactivatePerson()}
+      />
+
       <Toast message={toastState?.msg ?? null} tone={toastState?.tone ?? 'success'} durationMs={3000} onDismiss={() => setToast(null)} />
     </AppShell>
   );
@@ -2412,7 +2494,7 @@ const styles = StyleSheet.create({
   chipActive: { backgroundColor: '#0F2747', borderColor: '#0F2747' },
   colLetterBadge: { width: 24, height: 24, borderRadius: 4, backgroundColor: '#E2E8F0', textAlign: 'center', lineHeight: 24, fontSize: 11, fontWeight: '900', color: '#0F2747' },
   reqToggle: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, borderWidth: 1 },
-  reqToggleOn: { backgroundColor: '#DC2626', borderColor: '#DC2626' },
+  reqToggleOn: { backgroundColor: '#0F2747', borderColor: '#0F2747' },
   reqToggleOff: { backgroundColor: '#F1F5F9', borderColor: '#CBD5E1' },
   miniBtn: { width: 28, height: 28, borderRadius: 6, borderWidth: 1, borderColor: '#CBD5E1', alignItems: 'center', justifyContent: 'center', backgroundColor: '#FFFFFF' },
   addFieldBox: { padding: 10, borderRadius: 8, borderWidth: 1, borderColor: '#0D9488', backgroundColor: '#F0FDFA' },

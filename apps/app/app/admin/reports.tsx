@@ -1,14 +1,17 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { useLocalSearchParams } from 'expo-router';
 import { API_BASE_URL, apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
+import { TypeaheadSearch, type TypeaheadItem } from '@/components/TypeaheadSearch';
 import { Badge, Banner, Button, Card, FormField, LoadingView, Toast } from '@/components/ui';
 import { useAuth } from '@/state/AuthContext';
 import { formatDate, formatNumber, formatStatusLabel } from '@/utils/format';
 
 export default function ReportsNoticesScreen() {
   const { activeInstitution, accessToken, user, hasPermission } = useAuth();
+  const params = useLocalSearchParams<{ tab?: string; studentId?: string }>();
   const canConfigureGovtPortal = Boolean(
     user?.isSuperAdmin ||
     user?.isTenantAdmin ||
@@ -17,6 +20,9 @@ export default function ReportsNoticesScreen() {
     hasPermission('settings.update')
   );
 
+  const [reportsTab, setReportsTab] = useState<'overview' | 'student-logs'>(() =>
+    params.tab === 'student-logs' || params.studentId ? 'student-logs' : 'overview'
+  );
   const [from, setFrom] = useState(() => {
     const d = new Date();
     d.setDate(d.getDate() - 30);
@@ -29,6 +35,13 @@ export default function ReportsNoticesScreen() {
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+
+  // Per-Student Logs State
+  const [studentQuery, setStudentQuery] = useState('');
+  const [selectedStudentId, setSelectedStudentId] = useState<string>(() => (typeof params.studentId === 'string' ? params.studentId : ''));
+  const [studentLogsData, setStudentLogsData] = useState<{ student: any; items: any[] } | null>(null);
+  const [loadingStudentLogs, setLoadingStudentLogs] = useState(false);
+  const [logCategoryFilter, setLogCategoryFilter] = useState<'ALL' | 'SCAN' | 'ROLL_CALL' | 'PROFILE_AUDIT' | 'GATE_PASS' | 'TEMP_ID'>('ALL');
 
   // KSEAB / SATS Government Portal Setup (compulsory * vs optional clearly marked)
   const [govtCfg, setGovtCfg] = useState({
@@ -224,15 +237,224 @@ export default function ReportsNoticesScreen() {
     }
   };
 
+  useEffect(() => {
+    if (params.tab === 'student-logs' || params.studentId) {
+      setReportsTab('student-logs');
+    }
+    if (typeof params.studentId === 'string' && params.studentId) {
+      setSelectedStudentId(params.studentId);
+    }
+  }, [params.tab, params.studentId]);
+
+  const loadStudentLogs = useCallback(async (studentIdToLoad: string) => {
+    if (!activeInstitution || !studentIdToLoad) return;
+    setLoadingStudentLogs(true);
+    setErr(null);
+    try {
+      const qs = new URLSearchParams({
+        institutionId: activeInstitution.id,
+        studentId: studentIdToLoad,
+        from,
+        to
+      });
+      const res = await apiRequest<{ student: any; items: any[] }>(`/api/v1/reports/student-logs?${qs.toString()}`);
+      setStudentLogsData({ student: res.student, items: res.items ?? [] });
+      if (res.student?.full_name) setStudentQuery(`${res.student.full_name} (${res.student.unique_id})`);
+    } catch (e: any) {
+      setErr(e?.message || 'Could not load student timeline logs.');
+    } finally {
+      setLoadingStudentLogs(false);
+    }
+  }, [activeInstitution?.id, from, to]);
+
+  useEffect(() => {
+    if (reportsTab === 'student-logs' && selectedStudentId) {
+      void loadStudentLogs(selectedStudentId);
+    }
+  }, [reportsTab, selectedStudentId, loadStudentLogs]);
+
+  const searchStudentsForLogs = useCallback(
+    async (query: string): Promise<TypeaheadItem[]> => {
+      if (!activeInstitution) return [];
+      const res = await apiRequest<{ items: any[] }>(
+        `/api/v1/admissions/students?institutionId=${encodeURIComponent(activeInstitution.id)}&personType=STUDENT&status=ALL&search=${encodeURIComponent(query)}`
+      );
+      return (res.items ?? []).map((st) => ({
+        id: st.id,
+        title: st.full_name,
+        subtitle: `${st.unique_id}${st.class_name ? ` · ${st.class_name}${st.section ? `-${st.section}` : ''}` : ''}`,
+        badge: st.is_active === false ? 'Deactivated' : 'Student',
+        raw: st
+      }));
+    },
+    [activeInstitution?.id]
+  );
+
+  const exportStudentLogsCsv = async () => {
+    if (!activeInstitution || !selectedStudentId) return;
+    setErr(null);
+    try {
+      const qs = new URLSearchParams({
+        institutionId: activeInstitution.id,
+        studentId: selectedStudentId,
+        from,
+        to,
+        format: 'csv'
+      });
+      const url = `${API_BASE_URL}/api/v1/reports/student-logs?${qs.toString()}`;
+      const res = await fetch(url, { headers: accessToken ? { Authorization: `Bearer ${accessToken}` } : undefined });
+      if (!res.ok) throw new Error(`Export failed (${res.status})`);
+      const csv = await res.text();
+      if (Platform.OS === 'web' && typeof document !== 'undefined') {
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const href = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = href;
+        a.download = `student-logs-${studentLogsData?.student?.unique_id || selectedStudentId}-${from}-to-${to}.csv`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(href);
+      }
+      setToast('Downloaded per-student timeline CSV');
+    } catch (e: any) {
+      setErr(e?.message || 'Could not export student logs CSV.');
+    }
+  };
+
+  const filteredStudentLogs = useMemo(() => {
+    const items = studentLogsData?.items ?? [];
+    if (logCategoryFilter === 'ALL') return items;
+    return items.filter((it) => it.category === logCategoryFilter);
+  }, [studentLogsData, logCategoryFilter]);
+
   const allClasses: string[] = summary?.allClasses ?? [];
 
   return (
     <AppShell
-      title="Reports, Exports & Notices"
-      subtitle="All classes visible · Filter by class & date · KSEAB / SATS portal export setup"
-      headerRight={<Button label="Refresh" variant="outline" onPress={loadAll} />}
+      title="Reports, Student Logs & Notices"
+      subtitle="All classes visible · Per-student chronological logs · KSEAB / SATS export setup"
+      headerRight={<Button label="Refresh" variant="outline" onPress={() => { void loadAll(); if (selectedStudentId) void loadStudentLogs(selectedStudentId); }} />}
     >
       {err ? <Banner message={err} tone="error" /> : null}
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
+        <Pressable
+          onPress={() => setReportsTab('overview')}
+          style={[styles.chip, reportsTab === 'overview' && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}
+        >
+          <Text style={{ fontSize: 13, fontWeight: '800', color: reportsTab === 'overview' ? '#FFFFFF' : '#334155' }}>
+            Class Reports &amp; Notices
+          </Text>
+        </Pressable>
+        <Pressable
+          onPress={() => setReportsTab('student-logs')}
+          style={[styles.chip, reportsTab === 'student-logs' && { backgroundColor: '#0D9488', borderColor: '#0D9488' }]}
+        >
+          <Text style={{ fontSize: 13, fontWeight: '800', color: reportsTab === 'student-logs' ? '#FFFFFF' : '#334155' }}>
+            Per-Student Logs
+          </Text>
+        </Pressable>
+      </View>
+
+      {reportsTab === 'student-logs' ? (
+        <View style={{ gap: 14 }}>
+          <Card style={{ overflow: 'visible' as any }}>
+            <Text style={styles.secTitle}>Per-Student Activity &amp; Attendance Logs</Text>
+            <View style={{ position: 'relative', zIndex: 100, overflow: 'visible' as any, marginBottom: 12 }}>
+              <TypeaheadSearch
+                label="Search & Select Student (Autocomplete)"
+                value={studentQuery}
+                onChangeText={setStudentQuery}
+                onFetch={searchStudentsForLogs}
+                onSelect={(item) => {
+                  setSelectedStudentId(item.id);
+                  setStudentQuery(`${item.title} (${item.raw?.unique_id || ''})`);
+                }}
+                placeholder="Type student name, SRN, or roll number..."
+              />
+            </View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginBottom: 10 }}>
+              <View style={{ flex: 1, minWidth: 170 }}><CalendarDatePickerField label="From Date" value={from} onChange={setFrom} /></View>
+              <View style={{ flex: 1, minWidth: 170 }}><CalendarDatePickerField label="To Date" value={to} onChange={setTo} /></View>
+            </View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center', justifyContent: 'space-between' }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                {[
+                  { key: 'ALL' as const, label: 'All Events' },
+                  { key: 'SCAN' as const, label: 'QR Scans' },
+                  { key: 'ROLL_CALL' as const, label: 'Class Roll' },
+                  { key: 'PROFILE_AUDIT' as const, label: 'Edits & Status' },
+                  { key: 'GATE_PASS' as const, label: 'Gate Passes' },
+                  { key: 'TEMP_ID' as const, label: 'Temp IDs' }
+                ].map((c) => (
+                  <Pressable
+                    key={c.key}
+                    onPress={() => setLogCategoryFilter(c.key)}
+                    style={[styles.chip, logCategoryFilter === c.key && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}
+                  >
+                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: logCategoryFilter === c.key ? '#FFFFFF' : '#334155' }}>
+                      {c.label}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+              {selectedStudentId ? (
+                <Button label="Export Student Logs CSV" variant="accent" onPress={() => void exportStudentLogsCsv()} />
+              ) : null}
+            </View>
+          </Card>
+
+          {studentLogsData?.student ? (
+            <Card>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+                <View>
+                  <Text style={{ fontSize: 17, fontWeight: '800', color: '#0F2747' }}>
+                    {studentLogsData.student.full_name} ({studentLogsData.student.unique_id})
+                  </Text>
+                  <Text style={{ fontSize: 12.5, color: '#64748B' }}>
+                    {studentLogsData.student.class_name || '—'}{studentLogsData.student.section ? `-${studentLogsData.student.section}` : ''}
+                    {studentLogsData.student.roll_no ? ` · Roll #${studentLogsData.student.roll_no}` : ''}
+                  </Text>
+                </View>
+                <Badge
+                  label={studentLogsData.student.is_active === false ? `Deactivated${studentLogsData.student.deactivation_reason ? ` · ${studentLogsData.student.deactivation_reason}` : ''}` : 'Active'}
+                  color={studentLogsData.student.is_active === false ? '#DC2626' : '#16A34A'}
+                />
+              </View>
+
+              {loadingStudentLogs ? (
+                <LoadingView label="Loading timeline..." />
+              ) : filteredStudentLogs.length === 0 ? (
+                <Text style={{ color: '#64748B', fontSize: 13 }}>No activity logs recorded for this student in the selected date range.</Text>
+              ) : (
+                filteredStudentLogs.map((log) => (
+                  <View key={log.id} style={styles.rowItem}>
+                    <View style={{ flex: 1, minWidth: 220, gap: 2 }}>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                        <Badge
+                          label={log.category.replace(/_/g, ' ')}
+                          color={log.status === 'WARN' ? '#D97706' : log.status === 'OK' ? '#0D9488' : '#0F2747'}
+                        />
+                        <Text style={{ fontWeight: '800', color: '#0F172A', fontSize: 13 }}>{log.title}</Text>
+                      </View>
+                      <Text style={{ fontSize: 12.5, color: '#475569' }}>{log.detail}</Text>
+                      <Text style={{ fontSize: 11, color: '#64748B' }}>
+                        Actor: {log.actor} · {new Date(log.timestamp).toLocaleString()}
+                      </Text>
+                    </View>
+                  </View>
+                ))
+              )}
+            </Card>
+          ) : (
+            <Card>
+              <Text style={{ color: '#64748B', fontSize: 13 }}>
+                Search and select a student above (or tap "Logs" on any student in Student Admissions) to inspect their full chronological history.
+              </Text>
+            </Card>
+          )}
+        </View>
+      ) : (
       <View style={{ gap: 14 }}>
         <Card>
           <Text style={styles.secTitle}>Date Range, Class Filter &amp; CSV Exports</Text>
@@ -433,6 +655,7 @@ export default function ReportsNoticesScreen() {
           )}
         </Card>
       </View>
+      )}
       <Toast message={toast} onDismiss={() => setToast(null)} />
     </AppShell>
   );

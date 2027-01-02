@@ -15,14 +15,16 @@ export function TypeaheadSearch({
   onChangeText,
   onSelect,
   onFetch,
+  onSubmitQuery,
   placeholder = 'Type name or ID...',
-  debounceMs = 180
+  debounceMs = 150
 }: {
   label?: string;
   value: string;
   onChangeText: (text: string) => void;
   onSelect: (item: TypeaheadItem) => void;
   onFetch: (query: string, signal: AbortSignal) => Promise<TypeaheadItem[]>;
+  onSubmitQuery?: (query: string) => void;
   placeholder?: string;
   debounceMs?: number;
 }) {
@@ -65,8 +67,17 @@ export function TypeaheadSearch({
       try {
         const res = await onFetch(q, ctrl.signal);
         if (!ctrl.signal.aborted) {
-          setItems(res);
-          setActiveIdx(res.length > 0 ? 0 : -1);
+          const ql = q.toLowerCase();
+          const sorted = [...res].sort((a, b) => {
+            const at = (a.title || '').toLowerCase();
+            const bt = (b.title || '').toLowerCase();
+            const ap = at.startsWith(ql) ? 0 : 1;
+            const bp = bt.startsWith(ql) ? 0 : 1;
+            if (ap !== bp) return ap - bp;
+            return at.localeCompare(bt);
+          });
+          setItems(sorted);
+          setActiveIdx(sorted.length > 0 ? 0 : -1);
         }
       } catch {
         if (!ctrl.signal.aborted) {
@@ -95,7 +106,13 @@ export function TypeaheadSearch({
       setOpen(true);
       return;
     }
-    if (!open) return;
+    if (!open) {
+      if (key === 'Enter' && onSubmitQuery) {
+        e?.preventDefault?.();
+        onSubmitQuery(value.trim());
+      }
+      return;
+    }
     if (key === 'ArrowDown') {
       e?.preventDefault?.();
       setActiveIdx((i) => Math.min(items.length - 1, i + 1));
@@ -105,6 +122,10 @@ export function TypeaheadSearch({
     } else if (key === 'Enter' && activeIdx >= 0 && items[activeIdx]) {
       e?.preventDefault?.();
       handleSelect(items[activeIdx]);
+    } else if (key === 'Enter' && onSubmitQuery) {
+      e?.preventDefault?.();
+      setOpen(false);
+      onSubmitQuery(value.trim());
     } else if (key === 'Escape') {
       setOpen(false);
     }
@@ -138,6 +159,10 @@ export function TypeaheadSearch({
           }}
           onBlur={() => {
             setFocused(false);
+          }}
+          onSubmitEditing={() => {
+            setOpen(false);
+            if (onSubmitQuery) onSubmitQuery(value.trim());
           }}
           style={[
             styles.input,

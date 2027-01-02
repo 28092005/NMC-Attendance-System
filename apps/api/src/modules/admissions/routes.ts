@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { composeFullName, normalizeClassKey, normalizeDobToIso, splitFullNameParts } from '@campus/shared';
 import { withDbContext } from '../../db/pool.js';
 import { authenticate, canApproveWorkflow, isUnrestrictedClassUser, canViewClass } from '../../plugins/auth.js';
+import { verifyActingAdminPassword } from '../../utils/admin-verify.js';
 import { writeAuditLog } from '../../utils/audit.js';
 import { generateCardQrToken } from '../../utils/qr.js';
 
@@ -890,14 +891,8 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
       }
 
       const nextUnique = body.unique_id ? body.unique_id.trim().toUpperCase() : old.unique_id;
-      if (nextUnique !== old.unique_id) {
-        const dup = await client.query(
-          'SELECT full_name FROM people WHERE tenant_id = $1 AND institution_id = $2 AND lower(unique_id) = lower($3) AND id <> $4 LIMIT 1',
-          [u.tenantId, old.institution_id, nextUnique, id]
-        );
-        if (dup.rowCount) {
-          return { code: 409 as const, message: `ID "${nextUnique}" is already assigned to ${dup.rows[0].full_name}.` };
-        }
+      if (nextUnique !== String(old.unique_id ?? '').toUpperCase()) {
+        return { code: 400 as const, message: 'Existing Student/Staff ID is locked and cannot be modified.' };
       }
 
       const nextFirst = body.first_name !== undefined ? body.first_name.trim() : (old.first_name ?? '');
@@ -1024,18 +1019,33 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
     return reply.send({ student: out.student });
   });
 
-  // Soft Deactivate / Reactivate Student account
+  // Soft Deactivate / Reactivate Student account (Deactivation requires reason + Admin password + audit trail)
   app.patch('/api/v1/admissions/students/:id/status', { preHandler: [authenticate] }, async (req, reply) => {
     const { id } = req.params as { id: string };
-    const { is_active } = z.object({ is_active: z.boolean() }).parse(req.body ?? {});
+    const body = z
+      .object({
+        is_active: z.boolean(),
+        reason: z.string().trim().max(240).optional(),
+        notes: z.string().trim().max(500).optional().nullable(),
+        admin_password: z.string().optional()
+      })
+      .parse(req.body ?? {});
+    const { is_active } = body;
     const u = req.authUser!;
     if (!u.isTenantAdmin && !u.isSuperAdmin && !u.isUnitAdmin && !u.permissions.has('*') && !u.permissions.has('admissions.edit') && !u.permissions.has('users.manage')) {
       return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing permission to change student account status.' });
     }
+    if (!is_active && (!body.reason || body.reason.trim().length < 2)) {
+      return reply.code(400).send({ error: 'REASON_REQUIRED', message: 'Deactivation reason is required.' });
+    }
     const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
       const oldRes = await client.query('SELECT id, institution_id, person_type, class_name, section, roll_no, full_name, is_active FROM people WHERE id = $1 AND tenant_id = $2 LIMIT 1', [id, u.tenantId]);
-      if (!oldRes.rowCount) return null;
+      if (!oldRes.rowCount) return { code: 404 as const, message: 'Student not found' };
       const old = oldRes.rows[0];
+      if (!is_active) {
+        const pwCheck = await verifyActingAdminPassword(client, u, body.admin_password, req.ip);
+        if (!pwCheck.ok) return { code: pwCheck.statusCode as 400 | 401, message: pwCheck.message };
+      }
       let nextRoll = old.roll_no;
       if (is_active && old.person_type === 'STUDENT' && old.class_name && old.roll_no) {
         const conflict = await client.query(
@@ -1050,14 +1060,20 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
       }
       const upd = await client.query(
         `UPDATE people
-         SET is_active = $1, roll_no = $2, admission_status = CASE WHEN $1 THEN 'ACTIVE' ELSE 'INACTIVE' END, updated_at = now()
+         SET is_active = $1, roll_no = $2,
+             admission_status = CASE WHEN $1 THEN 'ACTIVE' ELSE 'INACTIVE' END,
+             deactivation_reason = CASE WHEN $1 = FALSE THEN $5 ELSE NULL END,
+             deactivation_notes = CASE WHEN $1 = FALSE THEN $6 ELSE NULL END,
+             deactivated_at = CASE WHEN $1 = FALSE THEN now() ELSE NULL END,
+             deactivated_by = CASE WHEN $1 = FALSE THEN $7::uuid ELSE NULL END,
+             updated_at = now()
          WHERE id = $3 AND tenant_id = $4
          RETURNING *`,
-        [is_active, nextRoll, id, u.tenantId]
+        [is_active, nextRoll, id, u.tenantId, body.reason?.trim() || null, body.notes?.trim() || null, u.id]
       );
       const linkedUsers = await client.query<{ id: string }>(
-        'UPDATE users SET is_active = $1 WHERE tenant_id = $2 AND linked_person_id = $3 RETURNING id',
-        [is_active, u.tenantId, id]
+        'UPDATE users SET is_active = $1, deactivation_reason = CASE WHEN $1 = FALSE THEN $4 ELSE NULL END, deactivation_notes = CASE WHEN $1 = FALSE THEN $5 ELSE NULL END, deactivated_at = CASE WHEN $1 = FALSE THEN now() ELSE NULL END, deactivated_by = CASE WHEN $1 = FALSE THEN $6::uuid ELSE NULL END WHERE tenant_id = $2 AND linked_person_id = $3 RETURNING id',
+        [is_active, u.tenantId, id, body.reason?.trim() || null, body.notes?.trim() || null, u.id]
       );
       if (!is_active && linkedUsers.rowCount) {
         await client.query('DELETE FROM refresh_tokens WHERE user_id = ANY($1::uuid[])', [linkedUsers.rows.map((r) => r.id)]);
@@ -1072,12 +1088,15 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
         entityType: 'people',
         entityId: id,
         oldValue: { is_active: old.is_active },
-        newValue: { is_active },
+        newValue: {
+          is_active,
+          ...(is_active ? {} : { reason: body.reason?.trim(), notes: body.notes?.trim() || null, acting_admin: u.name })
+        },
         ipAddress: req.ip
       });
-      return upd.rows[0];
+      return { code: 200 as const, student: upd.rows[0] };
     });
-    if (!out) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Student not found' });
-    return reply.send({ student: out });
+    if (out.code !== 200) return reply.code(out.code).send({ error: 'STUDENT_STATUS_ERROR', message: out.message });
+    return reply.send({ student: out.student });
   });
 }

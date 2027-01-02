@@ -113,10 +113,10 @@ export function FormField({
             styles.input,
             isPasswordField && styles.inputWithEye,
             {
-              color: theme.text,
+              color: props.editable === false ? '#475569' : theme.text,
               borderColor: error ? theme.danger : theme.border,
               borderWidth: error ? 1.5 : 1,
-              backgroundColor: error ? '#FEF2F2' : '#FFFFFF'
+              backgroundColor: error ? '#FEF2F2' : props.editable === false ? '#F1F5F9' : '#FFFFFF'
             },
             props.style
           ]}

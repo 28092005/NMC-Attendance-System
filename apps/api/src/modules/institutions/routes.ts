@@ -9,6 +9,7 @@ import {
 import { withDbContext } from '../../db/pool.js';
 import { authenticate, requirePermission } from '../../plugins/auth.js';
 import { storageProvider } from '../../providers/storage.js';
+import { verifyActingAdminPassword } from '../../utils/admin-verify.js';
 import { writeAuditLog } from '../../utils/audit.js';
 import { validateUploadByMagicBytes } from '../../utils/uploads.js';
 
@@ -141,95 +142,11 @@ export function registerInstitutionRoutes(app: FastifyInstance): void {
   app.delete(
     '/api/v1/institutions/:id',
     { preHandler: [authenticate] },
-    async (req, reply) => {
-      const { id } = req.params as { id: string };
-      const { force } = z.object({ force: z.enum(['true', 'false']).optional() }).parse(req.query ?? {});
-      const allowForce = force === 'true';
-      const u = req.authUser!;
-      if (!u.isSuperAdmin && !u.isTenantAdmin && !u.permissions.has('institutions.delete') && !u.permissions.has('institutions.create')) {
-        return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing permission to delete campus unit.' });
-      }
-      if (!u.tenantId && !u.isSuperAdmin) {
-        return reply.code(400).send({ error: 'TENANT_REQUIRED', message: 'Tenant workspace required.' });
-      }
-
-      const out = await withDbContext(u.isSuperAdmin ? { isSuperAdmin: true } : { tenantId: u.tenantId, userId: u.id }, async (client) => {
-        const instRes = await client.query<{ id: string; tenant_id: string; name: string; code: string }>(
-          'SELECT id, tenant_id, name, code FROM institutions WHERE id = $1 LIMIT 1',
-          [id]
-        );
-        if (!instRes.rowCount) return { code: 404 as const, message: 'Unit not found.' };
-        const inst = instRes.rows[0];
-        if (!u.isSuperAdmin && inst.tenant_id !== u.tenantId) {
-          return { code: 403 as const, message: 'You cannot delete a unit from another organization.' };
-        }
-
-        const totalRes = await client.query<{ cnt: number }>(
-          'SELECT count(*)::int AS cnt FROM institutions WHERE tenant_id = $1',
-          [inst.tenant_id]
-        );
-        if (totalRes.rows[0].cnt <= 1) {
-          return { code: 409 as const, message: 'Cannot delete the last remaining unit of an organization.' };
-        }
-
-        // Prevent deleting the signed-in user's own home unit (FK ON DELETE CASCADE on users.institution_id)
-        const selfRes = await client.query<{ cnt: number }>(
-          'SELECT count(*)::int AS cnt FROM users WHERE institution_id = $1',
-          [id]
-        );
-        const userCount = selfRes.rows[0].cnt;
-        if (userCount > 0) {
-          return {
-            code: 409 as const,
-            message: `This unit has ${userCount} login account(s) assigned to it. Reassign or remove those logins before deleting this unit.`
-          };
-        }
-
-        const peopleRes = await client.query<{ cnt: number }>(
-          'SELECT count(*)::int AS cnt FROM people WHERE institution_id = $1',
-          [id]
-        );
-        const peopleCount = peopleRes.rows[0].cnt;
-        if (peopleCount > 0 && !allowForce) {
-          return {
-            code: 409 as const,
-            message: `This unit contains ${peopleCount} student/staff record(s). Confirm force delete to permanently remove this unit and its records.`,
-            requiresForce: true,
-            peopleCount
-          };
-        }
-
-        await client.query('DELETE FROM institutions WHERE id = $1 AND tenant_id = $2', [id, inst.tenant_id]);
-
-        // Log audit entry against another remaining unit of the tenant (or null)
-        const fallbackRes = await client.query<{ id: string }>(
-          'SELECT id FROM institutions WHERE tenant_id = $1 ORDER BY created_at ASC LIMIT 1',
-          [inst.tenant_id]
-        );
-        await writeAuditLog(client, {
-          tenantId: inst.tenant_id,
-          institutionId: fallbackRes.rows[0]?.id ?? null,
-          actorType: u.isSuperAdmin ? 'SUPER_ADMIN' : 'USER',
-          actorId: u.id,
-          actorLabel: u.name,
-          action: 'INSTITUTION_DELETED',
-          entityType: 'institutions',
-          entityId: inst.id,
-          oldValue: { name: inst.name, code: inst.code, people_count: peopleCount },
-          ipAddress: req.ip
-        });
-
-        return { code: 200 as const, deleted: inst };
+    async (_req, reply) => {
+      return reply.code(403).send({
+        error: 'PERMANENT_DELETE_DISABLED',
+        message: 'Permanent deletion of campus units is disabled to protect historical logs. Use Deactivate instead.'
       });
-
-      if (out.code !== 200) {
-        return reply.code(out.code).send({
-          error: 'DELETE_UNIT_BLOCKED',
-          message: out.message,
-          ...('requiresForce' in out ? { requiresForce: out.requiresForce, peopleCount: out.peopleCount } : {})
-        });
-      }
-      return reply.send({ ok: true, deleted: out.deleted });
     }
   );
 
@@ -667,7 +584,10 @@ export function registerInstitutionRoutes(app: FastifyInstance): void {
         code: z.string().trim().min(2).max(30).optional(),
         unit_type: z.enum(['SCHOOL', 'PU_COLLEGE', 'HOSTEL_DAY', 'HOSTEL_RESIDENTIAL', 'MESS', 'CANTEEN', 'OTHER']).optional(),
         custom_unit_type: z.string().trim().max(60).optional().nullable(),
-        is_active: z.boolean().optional()
+        is_active: z.boolean().optional(),
+        reason: z.string().trim().max(240).optional(),
+        notes: z.string().trim().max(500).optional().nullable(),
+        admin_password: z.string().optional()
       })
       .parse(req.body ?? {});
     const u = req.authUser!;
@@ -675,18 +595,32 @@ export function registerInstitutionRoutes(app: FastifyInstance): void {
       const oldRes = await client.query('SELECT * FROM institutions WHERE id = $1 AND tenant_id = $2 LIMIT 1', [id, u.tenantId]);
       if (!oldRes.rowCount) return { code: 404 as const, message: 'Unit not found' };
       const old = oldRes.rows[0];
+      const nextActive = body.is_active !== undefined ? body.is_active : old.is_active;
+
+      if (body.is_active === false && old.is_active !== false) {
+        if (!body.reason || body.reason.trim().length < 2) {
+          return { code: 400 as const, message: 'Deactivation reason is required.' };
+        }
+        const pwCheck = await verifyActingAdminPassword(client, u, body.admin_password, req.ip);
+        if (!pwCheck.ok) return { code: pwCheck.statusCode as 400 | 401, message: pwCheck.message };
+      }
+
       const nextCode = body.code ? body.code.toUpperCase() : old.code;
       const nextName = body.name ?? old.name;
       const nextType = body.unit_type ?? old.unit_type;
       const nextCustomType = nextType === 'OTHER' ? (body.custom_unit_type !== undefined ? (body.custom_unit_type?.trim() || null) : old.custom_unit_type) : null;
-      const nextActive = body.is_active !== undefined ? body.is_active : old.is_active;
 
       const upd = await client.query(
         `UPDATE institutions
-         SET code = $1, name = $2, unit_type = $3, custom_unit_type = $4, is_active = $5, updated_at = now()
+         SET code = $1, name = $2, unit_type = $3, custom_unit_type = $4, is_active = $5,
+             deactivation_reason = CASE WHEN $5 = FALSE AND $8 IS NOT NULL THEN $8 WHEN $5 = TRUE THEN NULL ELSE deactivation_reason END,
+             deactivation_notes = CASE WHEN $5 = FALSE THEN $9 WHEN $5 = TRUE THEN NULL ELSE deactivation_notes END,
+             deactivated_at = CASE WHEN $5 = FALSE THEN COALESCE(deactivated_at, now()) WHEN $5 = TRUE THEN NULL ELSE deactivated_at END,
+             deactivated_by = CASE WHEN $5 = FALSE THEN $10::uuid WHEN $5 = TRUE THEN NULL ELSE deactivated_by END,
+             updated_at = now()
          WHERE id = $6 AND tenant_id = $7
          RETURNING *`,
-        [nextCode, nextName, nextType, nextCustomType, nextActive, id, u.tenantId]
+        [nextCode, nextName, nextType, nextCustomType, nextActive, id, u.tenantId, body.reason?.trim() || null, body.notes?.trim() || null, u.id]
       );
       await writeAuditLog(client, {
         tenantId: u.tenantId,
@@ -694,11 +628,18 @@ export function registerInstitutionRoutes(app: FastifyInstance): void {
         actorType: 'USER',
         actorId: u.id,
         actorLabel: u.name,
-        action: 'INSTITUTION_UPDATED',
+        action: body.is_active === false ? 'INSTITUTION_DEACTIVATED' : body.is_active === true && old.is_active === false ? 'INSTITUTION_REACTIVATED' : 'INSTITUTION_UPDATED',
         entityType: 'institutions',
         entityId: id,
         oldValue: { code: old.code, name: old.name, unit_type: old.unit_type, is_active: old.is_active },
-        newValue: { code: nextCode, name: nextName, unit_type: nextType, is_active: nextActive },
+        newValue: {
+          code: nextCode,
+          name: nextName,
+          unit_type: nextType,
+          is_active: nextActive,
+          ...(body.reason ? { reason: body.reason.trim() } : {}),
+          ...(body.notes ? { notes: body.notes.trim() } : {})
+        },
         ipAddress: req.ip
       });
       return { code: 200 as const, item: upd.rows[0] };

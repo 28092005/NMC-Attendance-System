@@ -1,9 +1,10 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
 import { ClockTimePicker, getCurrentHHMM, getTodayISO } from '@/components/ClockTimePicker';
+import { TypeaheadSearch, type TypeaheadItem } from '@/components/TypeaheadSearch';
 import { Badge, Banner, Button, Card, FormField, LoadingView, Toast } from '@/components/ui';
 import { useAuth } from '@/state/AuthContext';
 import { useTheme } from '@/theme/ThemeContext';
@@ -40,6 +41,18 @@ export default function StaffLeaveScreen() {
   const [err, setErr] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [unavailable, setUnavailable] = useState(false);
+  const [activeTab, setActiveTab] = useState<'requests' | 'matrix'>('requests');
+  const [leaveSearch, setLeaveSearch] = useState('');
+
+  // Substitution Matrix State
+  const [matrixDate, setMatrixDate] = useState(getTodayISO);
+  const [matrixData, setMatrixData] = useState<{ teachers: any[]; classes: Array<{ class_name: string; division: string; class_section: string }>; assignments: any[] }>({ teachers: [], classes: [], assignments: [] });
+  const [selectedAbsentTeacherId, setSelectedAbsentTeacherId] = useState<string>('');
+  const [subSearch, setSubSearch] = useState('');
+  const [matrixExpiresTime, setMatrixExpiresTime] = useState('17:00');
+  // Map key `${substituteUserId}::${classSection}` -> slot metadata
+  const [matrixSelections, setMatrixSelections] = useState<Record<string, { substitute_user_id: string; class_name: string; division: string; class_section: string }>>({});
+  const [savingMatrix, setSavingMatrix] = useState(false);
 
   // Apply form (explicit Name field prefilled from logged-in profile!)
   const [applicantName, setApplicantName] = useState(user?.fullName ?? '');
@@ -68,17 +81,35 @@ export default function StaffLeaveScreen() {
     setLoading(true);
     try {
       const qs = `?institutionId=${encodeURIComponent(activeInstitution.id)}`;
-      const [lv, st, cf, cl, caps] = await Promise.all([
+      const [lv, st, cf, cl, caps, mx] = await Promise.all([
         apiRequest<any>(`/api/v1/leaves${qs}`),
         apiRequest<any>(`/api/v1/staff-directory${qs}`).catch(() => ({ items: [] })),
         apiRequest<any>(`/api/v1/custom-fields${qs}`).catch(() => ({ items: [] })),
         apiRequest<any>(`/api/v1/attendance/classes${qs}`).catch(() => ({ items: [] })),
-        apiRequest<any>(`/api/v1/me/workflow-capabilities${qs}`).catch(() => null)
+        apiRequest<any>(`/api/v1/me/workflow-capabilities${qs}`).catch(() => null),
+        apiRequest<any>(`/api/v1/substitutions/matrix${qs}&date=${encodeURIComponent(matrixDate)}`).catch(() => null)
       ]);
       if (caps) setRoutedApproveLeaves(Boolean(caps.canApproveLeaves));
       setLeaves(lv.items ?? []);
       setStaff(st.items ?? []);
       setClasses(cl.items ?? []);
+      if (mx) {
+        setMatrixData({
+          teachers: mx.teachers ?? [],
+          classes: mx.classes ?? [],
+          assignments: mx.assignments ?? []
+        });
+        const selMap: Record<string, { substitute_user_id: string; class_name: string; division: string; class_section: string }> = {};
+        for (const a of mx.assignments ?? []) {
+          selMap[`${a.substitute_user_id}::${a.class_section}`] = {
+            substitute_user_id: a.substitute_user_id,
+            class_name: a.class_name,
+            division: a.division || '',
+            class_section: a.class_section
+          };
+        }
+        setMatrixSelections(selMap);
+      }
       setCustomFieldDefs(
         (cf.items ?? []).filter(
           (f: any) =>
@@ -93,7 +124,7 @@ export default function StaffLeaveScreen() {
     } finally {
       setLoading(false);
     }
-  }, [activeInstitution?.id]);
+  }, [activeInstitution?.id, matrixDate]);
 
   useEffect(() => {
     void loadAll();
@@ -192,10 +223,143 @@ export default function StaffLeaveScreen() {
     }
   };
 
+  const selectedAbsentTeacher = useMemo(
+    () => matrixData.teachers.find((t) => t.id === selectedAbsentTeacherId) ?? null,
+    [matrixData.teachers, selectedAbsentTeacherId]
+  );
+
+  const lockedClassTeacherOf = useMemo(() => {
+    if (!selectedAbsentTeacher) return 'Select a teacher to view assigned class';
+    const cls = selectedAbsentTeacher.assigned_classes ?? [];
+    return cls.length > 0 ? cls.join(', ') : 'Non-Class Teacher (No fixed class)';
+  }, [selectedAbsentTeacher]);
+
+  const classAssignmentCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const sl of Object.values(matrixSelections)) {
+      counts[sl.class_section] = (counts[sl.class_section] ?? 0) + 1;
+    }
+    return counts;
+  }, [matrixSelections]);
+
+  const filteredMatrixTeachers = useMemo(() => {
+    const q = subSearch.trim().toLowerCase();
+    return matrixData.teachers.filter((t) => {
+      if (!q) return true;
+      return (
+        String(t.full_name ?? '').toLowerCase().includes(q) ||
+        String(t.username ?? '').toLowerCase().includes(q) ||
+        (t.assigned_classes ?? []).join(' ').toLowerCase().includes(q)
+      );
+    });
+  }, [matrixData.teachers, subSearch]);
+
+  const toggleMatrixCell = (teacher: any, cls: { class_name: string; division: string; class_section: string }) => {
+    if (!canApproveLeave) return;
+    const key = `${teacher.id}::${cls.class_section}`;
+    setMatrixSelections((cur) => {
+      const next = { ...cur };
+      if (next[key]) delete next[key];
+      else {
+        next[key] = {
+          substitute_user_id: teacher.id,
+          class_name: cls.class_name,
+          division: cls.division,
+          class_section: cls.class_section
+        };
+      }
+      return next;
+    });
+  };
+
+  const saveMatrixAssignments = async () => {
+    if (!activeInstitution) return;
+    setSavingMatrix(true);
+    setErr(null);
+    try {
+      const slots = Object.values(matrixSelections).map((s) => ({
+        ...s,
+        expires_time: matrixExpiresTime || '17:00'
+      }));
+      await apiRequest('/api/v1/substitutions/matrix', {
+        method: 'PUT',
+        body: JSON.stringify({
+          institution_id: activeInstitution.id,
+          assignment_date: matrixDate,
+          absent_teacher_user_id: selectedAbsentTeacher?.id ?? null,
+          absent_teacher_name: selectedAbsentTeacher?.full_name ?? null,
+          home_class_section: selectedAbsentTeacher?.assigned_classes?.[0] ?? null,
+          slots
+        })
+      });
+      setToast(`Saved ${slots.length} Substitution Matrix assignment(s) for ${formatDate(matrixDate)}.`);
+      await loadAll();
+    } catch (e: any) {
+      setErr(e?.message || 'Failed to save substitution matrix.');
+    } finally {
+      setSavingMatrix(false);
+    }
+  };
+
+  const searchLeavesAutocomplete = useCallback(
+    async (query: string): Promise<TypeaheadItem[]> => {
+      const q = query.trim().toLowerCase();
+      return leaves
+        .filter(
+          (l) =>
+            String(l.applicant_name ?? '').toLowerCase().includes(q) ||
+            String(l.class_section ?? '').toLowerCase().includes(q) ||
+            String(l.substitute_name ?? '').toLowerCase().includes(q) ||
+            String(l.reason ?? '').toLowerCase().includes(q)
+        )
+        .map((l) => ({
+          id: l.id,
+          title: l.applicant_name,
+          subtitle: `${l.class_section || 'No Class'} · ${formatDate(l.start_date)}${l.substitute_name ? ` · Sub: ${l.substitute_name}` : ''}`,
+          badge: formatStatusLabel(l.status),
+          raw: l
+        }));
+    },
+    [leaves]
+  );
+
+  const searchMatrixTeachersAutocomplete = useCallback(
+    async (query: string): Promise<TypeaheadItem[]> => {
+      const q = query.trim().toLowerCase();
+      return matrixData.teachers
+        .filter(
+          (t) =>
+            String(t.full_name ?? '').toLowerCase().includes(q) ||
+            String(t.username ?? '').toLowerCase().includes(q) ||
+            (t.assigned_classes ?? []).join(' ').toLowerCase().includes(q)
+        )
+        .map((t) => ({
+          id: t.id,
+          title: t.full_name,
+          subtitle: `@${t.username} · Class Teacher: ${(t.assigned_classes ?? []).join(', ') || 'None'}`,
+          badge: t.on_leave_on_date ? 'On Leave' : t.is_unavailable ? 'Unavailable' : 'Available',
+          raw: t
+        }));
+    },
+    [matrixData.teachers]
+  );
+
+  const filteredLeaves = useMemo(() => {
+    const q = leaveSearch.trim().toLowerCase();
+    if (!q) return leaves;
+    return leaves.filter((l) =>
+      [l.applicant_name, l.class_section, l.substitute_name, l.reason, l.leave_type, l.status]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [leaves, leaveSearch]);
+
   return (
     <AppShell
       title="Staff Leave & Substitution"
-      subtitle="Apply for leave, track notice rules, approve requests & assign substitutes"
+      subtitle="Apply for leave, track notice rules, approve requests & manage the Substitution Matrix"
       headerRight={
         <Button
           label={unavailable ? 'Status: Unavailable' : 'Status: Available'}
@@ -205,6 +369,202 @@ export default function StaffLeaveScreen() {
       }
     >
       {err ? <Banner message={err} tone="error" /> : null}
+
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 14 }}>
+        <Pressable
+          onPress={() => setActiveTab('requests')}
+          style={[styles.chip, activeTab === 'requests' && { backgroundColor: theme.primary, borderColor: theme.primary }]}
+        >
+          <Text style={{ fontSize: 13, fontWeight: '800', color: activeTab === 'requests' ? '#FFFFFF' : '#334155' }}>
+            Leave Requests ({leaves.length})
+          </Text>
+        </Pressable>
+        <Pressable
+          onPress={() => setActiveTab('matrix')}
+          style={[styles.chip, activeTab === 'matrix' && { backgroundColor: '#0D9488', borderColor: '#0D9488' }]}
+        >
+          <Text style={{ fontSize: 13, fontWeight: '800', color: activeTab === 'matrix' ? '#FFFFFF' : '#334155' }}>
+            Substitution Matrix ({Object.keys(matrixSelections).length})
+          </Text>
+        </Pressable>
+      </View>
+
+      {activeTab === 'matrix' ? (
+        <View style={{ gap: 14 }}>
+          <Card style={{ overflow: 'visible' as any }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 10 }}>
+              <View style={{ flex: 1, minWidth: 220 }}>
+                <Text style={styles.secTitle}>Substitution Matrix (Class &amp; Division Grid)</Text>
+                <Text style={{ fontSize: 12.5, color: '#64748B' }}>
+                  Select a Class Teacher to view their locked home class, then toggle multiple Class &amp; Division cells for any Substitution Teacher.
+                </Text>
+              </View>
+              {canApproveLeave ? (
+                <Button label="Save Matrix Assignments" variant="accent" loading={savingMatrix} onPress={() => void saveMatrixAssignments()} />
+              ) : null}
+            </View>
+
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 12, marginBottom: 12 }}>
+              <View style={{ flex: 1, minWidth: 180 }}>
+                <CalendarDatePickerField label="Assignment Date" value={matrixDate} onChange={setMatrixDate} />
+              </View>
+              <View style={{ flex: 1, minWidth: 180 }}>
+                <ClockTimePicker label="Coverage Expires At" value={matrixExpiresTime} onChange={setMatrixExpiresTime} />
+              </View>
+            </View>
+
+            <Text style={{ fontSize: 12, fontWeight: '800', color: '#0F172A', marginBottom: 6 }}>
+              1. Select Leave / Class Teacher (Auto-locks Assigned Class Teacher Of)
+            </Text>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+              {matrixData.teachers.map((t) => {
+                const active = selectedAbsentTeacherId === t.id;
+                return (
+                  <Pressable
+                    key={`abs-${t.id}`}
+                    onPress={() => setSelectedAbsentTeacherId(active ? '' : t.id)}
+                    style={[
+                      styles.chip,
+                      active && { backgroundColor: '#0F2747', borderColor: '#0F2747' },
+                      t.on_leave_on_date && !active && { borderColor: '#D97706', backgroundColor: '#FFFBEB' }
+                    ]}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#FFFFFF' : '#0F172A' }}>
+                      {t.full_name}
+                      {t.on_leave_on_date ? ' (On Leave)' : ''}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            <FormField
+              label="Class Teacher Of (Locked)"
+              value={lockedClassTeacherOf}
+              editable={false}
+              helper="Automatically populated and locked from the selected teacher's assigned class & division."
+            />
+
+            <View style={{ marginTop: 8, marginBottom: 10, position: 'relative', zIndex: 100, overflow: 'visible' as any }}>
+              <TypeaheadSearch
+                label="2. Search Substitution Teacher (Autocomplete)"
+                value={subSearch}
+                onChangeText={setSubSearch}
+                onFetch={searchMatrixTeachersAutocomplete}
+                onSelect={(item) => setSubSearch(item.title)}
+                onSubmitQuery={(q) => setSubSearch(q)}
+                placeholder="Type teacher name or class..."
+              />
+            </View>
+
+            {matrixData.classes.length === 0 ? (
+              <Text style={{ color: '#64748B', fontSize: 13 }}>No classes/divisions found yet for this unit. Admit students or add classes first.</Text>
+            ) : (
+              <ScrollView horizontal showsHorizontalScrollIndicator style={{ zIndex: 1 }}>
+                <View style={{ minWidth: Math.max(700, 220 + matrixData.classes.length * 105), borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 10, overflow: 'hidden' }}>
+                  <View style={{ flexDirection: 'row', backgroundColor: '#F8FAFC', borderBottomWidth: 1, borderColor: '#CBD5E1' }}>
+                    <View style={{ width: 220, padding: 10, borderRightWidth: 1, borderColor: '#CBD5E1', justifyContent: 'center' }}>
+                      <Text style={{ fontSize: 11, fontWeight: '800', color: '#475569' }}>SUBSTITUTION TEACHER</Text>
+                      <Text style={{ fontSize: 10, color: '#64748B' }}>Tap cells to assign multi-class coverage</Text>
+                    </View>
+                    {matrixData.classes.map((cls) => (
+                      <View
+                        key={`col-${cls.class_section}`}
+                        style={{
+                          width: 105,
+                          paddingVertical: 8,
+                          paddingHorizontal: 6,
+                          borderRightWidth: 1,
+                          borderColor: '#E2E8F0',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          backgroundColor: (classAssignmentCounts[cls.class_section] ?? 0) > 1 ? '#FFFBEB' : '#F8FAFC'
+                        }}
+                      >
+                        <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#0F2747' }}>{cls.class_name}</Text>
+                        <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#0D9488' }}>
+                          {cls.division ? `Div ${cls.division}` : 'All Div'}
+                        </Text>
+                      </View>
+                    ))}
+                  </View>
+
+                  {filteredMatrixTeachers.map((teacher) => {
+                    const hasConflictState = teacher.is_unavailable || teacher.on_leave_on_date;
+                    return (
+                      <View key={`row-${teacher.id}`} style={{ flexDirection: 'row', borderBottomWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#FFFFFF' }}>
+                        <View style={{ width: 220, padding: 10, borderRightWidth: 1, borderColor: '#CBD5E1', gap: 2 }}>
+                          <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F2747' }} numberOfLines={1}>
+                            {teacher.full_name}
+                          </Text>
+                          <Text style={{ fontSize: 10.5, color: '#64748B' }} numberOfLines={1}>
+                            Class Teacher: {(teacher.assigned_classes ?? []).join(', ') || 'None'}
+                          </Text>
+                          {hasConflictState ? (
+                            <Badge
+                              label={teacher.on_leave_on_date ? '⚠ On Approved Leave' : '⚠ Marked Unavailable'}
+                              color="#D97706"
+                            />
+                          ) : null}
+                        </View>
+                        {matrixData.classes.map((cls) => {
+                          const key = `${teacher.id}::${cls.class_section}`;
+                          const checked = Boolean(matrixSelections[key]);
+                          const multiConflict = checked && (classAssignmentCounts[cls.class_section] ?? 0) > 1;
+                          const cellConflict = checked && (hasConflictState || multiConflict);
+                          return (
+                            <Pressable
+                              key={`cell-${key}`}
+                              disabled={!canApproveLeave}
+                              onPress={() => toggleMatrixCell(teacher, cls)}
+                              style={{
+                                width: 105,
+                                minHeight: 54,
+                                borderRightWidth: 1,
+                                borderColor: '#E2E8F0',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                padding: 6,
+                                backgroundColor: cellConflict
+                                  ? '#FEF2F2'
+                                  : checked
+                                    ? '#F0FDFA'
+                                    : '#FFFFFF'
+                              }}
+                            >
+                              <View
+                                style={{
+                                  width: 24,
+                                  height: 24,
+                                  borderRadius: 6,
+                                  borderWidth: 1.5,
+                                  borderColor: cellConflict ? '#DC2626' : checked ? '#0D9488' : '#CBD5E1',
+                                  backgroundColor: cellConflict ? '#DC2626' : checked ? '#0D9488' : '#FFFFFF',
+                                  alignItems: 'center',
+                                  justifyContent: 'center'
+                                }}
+                              >
+                                <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '900' }}>
+                                  {checked ? (cellConflict ? '!' : '✓') : ''}
+                                </Text>
+                              </View>
+                              {cellConflict ? (
+                                <Text style={{ fontSize: 9.5, fontWeight: '700', color: '#B91C1C', marginTop: 2 }} numberOfLines={1}>
+                                  {hasConflictState ? 'Leave/Unavail' : 'Double Booked'}
+                                </Text>
+                              ) : null}
+                            </Pressable>
+                          );
+                        })}
+                      </View>
+                    );
+                  })}
+                </View>
+              </ScrollView>
+            )}
+          </Card>
+        </View>
+      ) : (
       <View style={{ gap: 14 }}>
         {(canApplyLeave || canApproveLeave) ? (
         <Card>
@@ -338,14 +698,27 @@ export default function StaffLeaveScreen() {
           </Card>
         ) : null}
 
-        <Card>
-          <Text style={styles.secTitle}>Leave Requests ({leaves.length})</Text>
+        <Card style={{ overflow: 'visible' as any }}>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+            <Text style={[styles.secTitle, { marginBottom: 0 }]}>Leave Requests ({filteredLeaves.length})</Text>
+          </View>
+          <View style={{ marginBottom: 10, position: 'relative', zIndex: 100, overflow: 'visible' as any }}>
+            <TypeaheadSearch
+              label="Search Leave & Substitution Records (Autocomplete)"
+              value={leaveSearch}
+              onChangeText={setLeaveSearch}
+              onFetch={searchLeavesAutocomplete}
+              onSelect={(item) => setLeaveSearch(item.title)}
+              onSubmitQuery={(q) => setLeaveSearch(q)}
+              placeholder="Type staff name, class, substitute, or reason..."
+            />
+          </View>
           {loading ? (
             <LoadingView />
-          ) : leaves.length === 0 ? (
-            <Text style={{ color: '#64748B', fontSize: 13 }}>No leave requests yet.</Text>
+          ) : filteredLeaves.length === 0 ? (
+            <Text style={{ color: '#64748B', fontSize: 13 }}>No leave requests match.</Text>
           ) : (
-            leaves.map((l) => (
+            filteredLeaves.map((l) => (
               <View key={l.id} style={styles.rowItem}>
                 <View style={{ flex: 1, minWidth: 200 }}>
                   <Text style={{ fontWeight: '800', color: '#0F172A' }}>
@@ -387,6 +760,7 @@ export default function StaffLeaveScreen() {
           )}
         </Card>
       </View>
+      )}
       <Toast message={toast} onDismiss={() => setToast(null)} />
     </AppShell>
   );

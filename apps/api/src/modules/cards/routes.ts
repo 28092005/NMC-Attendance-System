@@ -36,6 +36,7 @@ import { withDbContext } from '../../db/pool.js';
 import { CHANNELS, publishEvent } from '../../db/redis.js';
 import { requirePermission } from '../../plugins/auth.js';
 import { storageProvider } from '../../providers/storage.js';
+import { verifyActingAdminPassword } from '../../utils/admin-verify.js';
 import { writeAuditLog } from '../../utils/audit.js';
 import { decryptTempQrPayload, encryptTempQrPayload } from '../../utils/crypto.js';
 import { generateCardQrToken, parseCardQrPayload, renderQrDataUrl, verifyTokenHash } from '../../utils/qr.js';
@@ -695,6 +696,9 @@ export function registerCardRoutes(app: FastifyInstance): void {
           return { validationError: checked.errorReason ?? 'Invalid field format' };
         }
         const nextUniqueId = checked.fields.unique_id;
+        if (nextUniqueId !== String(old.unique_id ?? '').toUpperCase()) {
+          return { validationError: 'Existing Student/Staff ID is locked and cannot be changed.' };
+        }
         const normPatch = checked.fields;
         const pParts =
           body.first_name !== undefined || body.last_name !== undefined
@@ -779,29 +783,79 @@ export function registerCardRoutes(app: FastifyInstance): void {
   app.delete(
     '/api/v1/people/:id',
     { preHandler: [requirePermission('cards', 'issue')] },
+    async (_req, reply) => {
+      return reply.code(403).send({
+        error: 'PERMANENT_DELETE_DISABLED',
+        message: 'Permanent deletion of student/staff profiles is disabled to protect historical logs. Use Deactivate instead.'
+      });
+    }
+  );
+
+  app.patch(
+    '/api/v1/people/:id/status',
+    { preHandler: [requirePermission('cards', 'issue')] },
     async (req, reply) => {
       const { id } = req.params as { id: string };
+      const body = z
+        .object({
+          is_active: z.boolean(),
+          reason: z.string().trim().max(240).optional(),
+          notes: z.string().trim().max(500).optional().nullable(),
+          admin_password: z.string().optional()
+        })
+        .parse(req.body ?? {});
       const u = req.authUser!;
-      const ok = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
-        const old = await client.query('SELECT id, institution_id, unique_id, full_name FROM people WHERE id=$1 AND tenant_id=$2', [id, u.tenantId]);
-        if (!old.rowCount) return false;
-        await client.query('DELETE FROM people WHERE id=$1 AND tenant_id=$2', [id, u.tenantId]);
+      if (!body.is_active && (!body.reason || body.reason.trim().length < 2)) {
+        return reply.code(400).send({ error: 'REASON_REQUIRED', message: 'Deactivation reason is required.' });
+      }
+      const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+        const oldRes = await client.query('SELECT id, institution_id, full_name, unique_id, is_active FROM people WHERE id=$1 AND tenant_id=$2 LIMIT 1', [id, u.tenantId]);
+        if (!oldRes.rowCount) return { code: 404 as const, message: 'Person not found' };
+        const old = oldRes.rows[0];
+        if (!body.is_active) {
+          const pwCheck = await verifyActingAdminPassword(client, u, body.admin_password, req.ip);
+          if (!pwCheck.ok) return { code: pwCheck.statusCode as 400 | 401, message: pwCheck.message };
+        }
+        const upd = await client.query(
+          `UPDATE people
+           SET is_active = $1,
+               admission_status = CASE WHEN $1 THEN 'ACTIVE' ELSE 'INACTIVE' END,
+               deactivation_reason = CASE WHEN $1 = FALSE THEN $4 ELSE NULL END,
+               deactivation_notes = CASE WHEN $1 = FALSE THEN $5 ELSE NULL END,
+               deactivated_at = CASE WHEN $1 = FALSE THEN now() ELSE NULL END,
+               deactivated_by = CASE WHEN $1 = FALSE THEN $6::uuid ELSE NULL END,
+               updated_at = now()
+           WHERE id = $2 AND tenant_id = $3
+           RETURNING *`,
+          [body.is_active, id, u.tenantId, body.reason?.trim() || null, body.notes?.trim() || null, u.id]
+        );
+        const linkedUsers = await client.query<{ id: string }>(
+          'UPDATE users SET is_active = $1, deactivation_reason = CASE WHEN $1 = FALSE THEN $4 ELSE NULL END, deactivation_notes = CASE WHEN $1 = FALSE THEN $5 ELSE NULL END, deactivated_at = CASE WHEN $1 = FALSE THEN now() ELSE NULL END, deactivated_by = CASE WHEN $1 = FALSE THEN $6::uuid ELSE NULL END WHERE tenant_id = $2 AND linked_person_id = $3 RETURNING id',
+          [body.is_active, u.tenantId, id, body.reason?.trim() || null, body.notes?.trim() || null, u.id]
+        );
+        if (!body.is_active && linkedUsers.rowCount) {
+          await client.query('DELETE FROM refresh_tokens WHERE user_id = ANY($1::uuid[])', [linkedUsers.rows.map((r) => r.id)]);
+        }
         await writeAuditLog(client, {
           tenantId: u.tenantId,
-          institutionId: old.rows[0].institution_id,
+          institutionId: old.institution_id,
           actorType: 'USER',
           actorId: u.id,
           actorLabel: u.name,
-          action: 'PERSON_DELETED',
+          action: body.is_active ? 'PERSON_REACTIVATED' : 'PERSON_DEACTIVATED',
           entityType: 'people',
           entityId: id,
-          oldValue: old.rows[0],
+          oldValue: { is_active: old.is_active },
+          newValue: {
+            is_active: body.is_active,
+            ...(body.is_active ? {} : { reason: body.reason?.trim(), notes: body.notes?.trim() || null, acting_admin: u.name })
+          },
           ipAddress: req.ip
         });
-        return true;
+        return { code: 200 as const, person: upd.rows[0] };
       });
-      if (!ok) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Person not found' });
-      return reply.send({ ok: true });
+      if (out.code !== 200) return reply.code(out.code).send({ error: 'PERSON_STATUS_ERROR', message: out.message });
+      return reply.send({ person: out.person });
     }
   );
 

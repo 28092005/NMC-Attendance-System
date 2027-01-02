@@ -197,24 +197,124 @@ export function registerCustomFieldAndAuditRoutes(app: FastifyInstance): void {
     return reply.code(201).send(row);
   });
 
-  // Read-only append-only audit log viewer (tenant scoped by RLS)
+  // Read-only append-only audit log viewer (tenant scoped by RLS, with search & date/action/entity filters)
   app.get('/api/v1/audit-logs', { preHandler: [requirePermission('audit', 'read')] }, async (req) => {
-    const { limit = '100', entityType } = req.query as { limit?: string; entityType?: string };
-    const maxRows = Math.min(Math.max(Number(limit) || 100, 1), 500);
+    const { limit = '150', entityType, action, search, from, to } = req.query as {
+      limit?: string;
+      entityType?: string;
+      action?: string;
+      search?: string;
+      from?: string;
+      to?: string;
+    };
+    const maxRows = Math.min(Math.max(Number(limit) || 150, 1), 1000);
     const u = req.authUser!;
     return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
-      const params: unknown[] = [u.tenantId, maxRows];
-      let where = 'WHERE tenant_id = $1';
-      if (entityType) {
+      const params: unknown[] = [u.tenantId];
+      const conds = ['tenant_id = $1'];
+      if (entityType && entityType !== 'ALL') {
         params.push(entityType);
-        where += ' AND entity_type = $3';
+        conds.push(`entity_type = $${params.length}`);
       }
+      if (action && action !== 'ALL') {
+        params.push(`%${action}%`);
+        conds.push(`action ILIKE $${params.length}`);
+      }
+      if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) {
+        params.push(from);
+        conds.push(`created_at::date >= $${params.length}::date`);
+      }
+      if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) {
+        params.push(to);
+        conds.push(`created_at::date <= $${params.length}::date`);
+      }
+      if (search?.trim()) {
+        params.push(`%${search.trim()}%`);
+        const idx = params.length;
+        conds.push(
+          `(action ILIKE $${idx} OR COALESCE(actor_label,'') ILIKE $${idx} OR COALESCE(entity_type,'') ILIKE $${idx} OR COALESCE(entity_id::text,'') ILIKE $${idx} OR COALESCE(new_value::text,'') ILIKE $${idx})`
+        );
+      }
+      params.push(maxRows);
       const res = await client.query(
-        `SELECT * FROM audit_logs ${where} ORDER BY created_at DESC LIMIT $2`,
+        `SELECT * FROM audit_logs WHERE ${conds.join(' AND ')} ORDER BY created_at DESC LIMIT $${params.length}`,
         params
       );
       return { items: res.rows };
     });
+  });
+
+  // Filtered CSV Export for Tenant Audit Logs (actor, action, target ID, reason, timestamp)
+  app.get('/api/v1/audit-logs/export', { preHandler: [requirePermission('audit', 'read')] }, async (req, reply) => {
+    const { entityType, action, search, from, to } = req.query as {
+      entityType?: string;
+      action?: string;
+      search?: string;
+      from?: string;
+      to?: string;
+    };
+    const u = req.authUser!;
+    const csv = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const params: unknown[] = [u.tenantId];
+      const conds = ['tenant_id = $1'];
+      if (entityType && entityType !== 'ALL') {
+        params.push(entityType);
+        conds.push(`entity_type = $${params.length}`);
+      }
+      if (action && action !== 'ALL') {
+        params.push(`%${action}%`);
+        conds.push(`action ILIKE $${params.length}`);
+      }
+      if (from && /^\d{4}-\d{2}-\d{2}$/.test(from)) {
+        params.push(from);
+        conds.push(`created_at::date >= $${params.length}::date`);
+      }
+      if (to && /^\d{4}-\d{2}-\d{2}$/.test(to)) {
+        params.push(to);
+        conds.push(`created_at::date <= $${params.length}::date`);
+      }
+      if (search?.trim()) {
+        params.push(`%${search.trim()}%`);
+        const idx = params.length;
+        conds.push(
+          `(action ILIKE $${idx} OR COALESCE(actor_label,'') ILIKE $${idx} OR COALESCE(entity_type,'') ILIKE $${idx} OR COALESCE(entity_id::text,'') ILIKE $${idx} OR COALESCE(new_value::text,'') ILIKE $${idx})`
+        );
+      }
+      const res = await client.query(
+        `SELECT * FROM audit_logs WHERE ${conds.join(' AND ')} ORDER BY created_at DESC LIMIT 5000`,
+        params
+      );
+      const csvCell = (val: unknown): string => {
+        let s = String(val ?? '');
+        if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+        return `"${s.replace(/"/g, '""')}"`;
+      };
+      const header = ['TIMESTAMP', 'ACTOR', 'ACTOR_TYPE', 'ACTION', 'ENTITY_TYPE', 'TARGET_ID', 'REASON', 'DEVICE', 'IP_ADDRESS', 'DETAILS'];
+      const lines = res.rows.map((l: any) => {
+        const nv = l.new_value && typeof l.new_value === 'object' ? l.new_value : {};
+        const reason = nv.reason || nv.deactivation_reason || nv.notes || '';
+        const details = l.new_value ? JSON.stringify(l.new_value) : '';
+        return [
+          l.created_at instanceof Date ? l.created_at.toISOString() : String(l.created_at ?? ''),
+          l.actor_label ?? l.actor_type ?? '',
+          l.actor_type ?? '',
+          l.action ?? '',
+          l.entity_type ?? '',
+          l.entity_id ?? '',
+          reason,
+          l.device_summary ?? '',
+          l.ip_address ?? '',
+          details
+        ]
+          .map(csvCell)
+          .join(',');
+      });
+      return [header.join(','), ...lines].join('\n');
+    });
+
+    reply.header('Content-Type', 'text/csv; charset=utf-8');
+    reply.header('Content-Disposition', `attachment; filename="audit-logs-${new Date().toISOString().slice(0, 10)}.csv"`);
+    return reply.send(csv);
   });
 
   // Registered devices (for settings age visibility & future kiosk remote unlock)

@@ -722,16 +722,6 @@ export default function RolesScreen() {
     }
   };
 
-  const deleteRole = async (r: any) => {
-    try {
-      await apiRequest(`/api/v1/roles/${r.id}`, { method: 'DELETE' });
-      setToast(`Role "${r.name}" deleted`);
-      await load();
-    } catch (e: any) {
-      setErr(e.message);
-    }
-  };
-
   const webCount = roles.filter((r) => (r.allowed_platforms ?? []).includes('WEB')).length;
   const mobileCount = roles.filter((r) => (r.allowed_platforms ?? []).includes('MOBILE')).length;
 
@@ -854,7 +844,11 @@ export default function RolesScreen() {
                     </View>
                     <View style={{ width: 160, flexDirection: 'row', gap: 6 }}>
                       <Button label="Edit" variant="outline" onPress={() => openEditRole(r)} />
-                      <Button label="Delete" variant="danger" onPress={() => deleteRole(r)} />
+                      <Button
+                        label={r.is_active === false ? 'Enable' : 'Disable'}
+                        variant={r.is_active === false ? 'accent' : 'outline'}
+                        onPress={() => toggleRoleActive(r)}
+                      />
                     </View>
                   </View>
                 ))

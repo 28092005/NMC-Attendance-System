@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { usePathname, useRouter } from 'expo-router';
 import { BLOOD_GROUP_OPTIONS, composeFullName, extractIndianPhoneDigits, GENDER_OPTIONS, normalizeBloodGroup, normalizeClassKey, normalizeDobToIso, splitFullNameParts } from '@campus/shared';
 import { API_BASE_URL, apiRequest } from '@/api/client';
 import { AdminPasswordVerifyModal } from '@/components/AdminPasswordVerifyModal';
@@ -7,7 +8,9 @@ import { AppShell } from '@/components/AppShell';
 import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
 import { ClockTimePicker, getCurrentHHMM, getTodayISO } from '@/components/ClockTimePicker';
 import { ConfirmActionModal } from '@/components/ConfirmActionModal';
+import { DeactivateAccountModal } from '@/components/DeactivateAccountModal';
 import { PhoneField } from '@/components/PhoneField';
+import { TypeaheadSearch, type TypeaheadItem } from '@/components/TypeaheadSearch';
 import { Badge, Banner, Button, Card, FormField, LoadingView, SelectField, Toast } from '@/components/ui';
 import { useAuth } from '@/state/AuthContext';
 
@@ -30,6 +33,9 @@ const ALL_ADMISSION_FIELDS = [
 
 export default function StudentAdmissionsScreen() {
   const { activeInstitution, accessToken, user, hasPermission } = useAuth();
+  const router = useRouter();
+  const pathname = usePathname() || '';
+  const tenantSlugPrefix = pathname.split('/')[1] && !['admin', 'super'].includes(pathname.split('/')[1]) ? `/${pathname.split('/')[1]}` : '/admin';
   const isAdmAdmin = Boolean(user?.isSuperAdmin || user?.isTenantAdmin || user?.isUnitAdmin);
   const canCreateAdmission = isAdmAdmin || hasPermission('admissions.create') || hasPermission('users.manage');
   const canEditFormat = isAdmAdmin || hasPermission('admissions.edit');
@@ -80,6 +86,7 @@ export default function StudentAdmissionsScreen() {
   const [editErr, setEditErr] = useState<string | null>(null);
   const [statusTarget, setStatusTarget] = useState<any | null>(null);
   const [statusBusy, setStatusBusy] = useState(false);
+  const [statusErr, setStatusErr] = useState<string | null>(null);
 
   // Manual Entry Form (default date = today, default time = current time!)
   const [admDate, setAdmDate] = useState(getTodayISO);
@@ -463,13 +470,11 @@ export default function StudentAdmissionsScreen() {
       await apiRequest(`/api/v1/admissions/students/${editingStudent.id}`, {
         method: 'PATCH',
         body: JSON.stringify({
-          unique_id: editForm.unique_id?.trim().toUpperCase(),
           first_name: editForm.first_name.trim(),
           middle_name: editForm.middle_name?.trim() || null,
           last_name: editForm.last_name.trim(),
           class_name: editForm.class_name?.trim() || '',
           section: editForm.section?.trim() || null,
-          roll_no: editForm.roll_no?.trim() || null,
           date_of_birth: normalizedDob,
           gender: ['MALE', 'FEMALE', 'OTHER'].includes((editForm.gender || '').toUpperCase()) ? editForm.gender.toUpperCase() : null,
           blood_group: normalizeBloodGroup(editForm.blood_group),
@@ -491,25 +496,65 @@ export default function StudentAdmissionsScreen() {
     }
   };
 
-  const confirmToggleStudentStatus = async () => {
+  const confirmDeactivateStudent = async (payload: { reason: string; notes: string; adminPassword: string }) => {
     if (!statusTarget) return;
     setStatusBusy(true);
-    setErr(null);
+    setStatusErr(null);
     try {
-      const nextActive = statusTarget.is_active === false;
       await apiRequest(`/api/v1/admissions/students/${statusTarget.id}/status`, {
         method: 'PATCH',
-        body: JSON.stringify({ is_active: nextActive })
+        body: JSON.stringify({
+          is_active: false,
+          reason: payload.reason,
+          notes: payload.notes || null,
+          admin_password: payload.adminPassword
+        })
       });
-      setToast(`${statusTarget.full_name} account ${nextActive ? 'reactivated' : 'deactivated'}.`);
+      setToast(`${statusTarget.full_name} account deactivated (reason & audit logged).`);
       setStatusTarget(null);
       await loadAll();
     } catch (e: any) {
-      setErr(e?.message || 'Failed to update account status.');
+      setStatusErr(e?.message || 'Verification failed or could not deactivate student.');
     } finally {
       setStatusBusy(false);
     }
   };
+
+  const confirmReactivateStudent = async () => {
+    if (!statusTarget) return;
+    setStatusBusy(true);
+    setErr(null);
+    try {
+      await apiRequest(`/api/v1/admissions/students/${statusTarget.id}/status`, {
+        method: 'PATCH',
+        body: JSON.stringify({ is_active: true })
+      });
+      setToast(`${statusTarget.full_name} account reactivated.`);
+      setStatusTarget(null);
+      await loadAll();
+    } catch (e: any) {
+      setErr(e?.message || 'Failed to reactivate account.');
+    } finally {
+      setStatusBusy(false);
+    }
+  };
+
+  const searchStudentsAutocomplete = useCallback(
+    async (query: string): Promise<TypeaheadItem[]> => {
+      if (!activeInstitution) return [];
+      const res = await apiRequest<{ items: any[] }>(
+        `/api/v1/admissions/students?institutionId=${encodeURIComponent(activeInstitution.id)}&personType=ALL&status=${statusFilter}&search=${encodeURIComponent(query)}`
+      );
+      return (res.items ?? []).map((st) => ({
+        id: st.id,
+        title: st.full_name,
+        subtitle: `${st.unique_id}${st.roll_no ? ` · Roll #${st.roll_no}` : ''}${st.class_name ? ` · ${st.class_name}${st.section ? `-${st.section}` : ''}` : ''}`,
+        badge: st.person_type === 'STAFF' ? 'Staff' : 'Student',
+        raw: st
+      }));
+    },
+    [activeInstitution?.id, statusFilter]
+  );
 
   // Auto-generate next unique Roll No (locked / non-editable for Students) whenever Grade or Section changes
   const computeAutoRoll = useCallback(
@@ -948,7 +993,7 @@ export default function StudentAdmissionsScreen() {
                         <Text style={{ fontSize: 11, fontWeight: '700', color: nfType === tp ? '#FFFFFF' : '#334155' }}>{tp}</Text>
                       </Pressable>
                     ))}
-                    <Pressable onPress={() => setNfReq((v) => !v)} style={[styles.chip, nfReq && { backgroundColor: '#DC2626', borderColor: '#DC2626' }]}>
+                    <Pressable onPress={() => setNfReq((v) => !v)} style={[styles.chip, nfReq && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}>
                       <Text style={{ fontSize: 11, fontWeight: '700', color: nfReq ? '#FFFFFF' : '#334155' }}>{nfReq ? '* Required' : 'Optional'}</Text>
                     </Pressable>
                   </View>
@@ -1225,7 +1270,7 @@ export default function StudentAdmissionsScreen() {
                       <input ref={photoCaptureEnvRef} type="file" accept="image/*" capture="environment" style={{ display: 'none' }} onChange={handlePhotoFile} />
                       <Button label="Upload Image" variant="outline" onPress={() => photoUploadRef.current?.click?.()} />
                       {form.photo_url ? (
-                        <Button label="Clear Photo" variant="danger" onPress={() => setForm((cur) => ({ ...cur, photo_url: '' }))} />
+                        <Button label="Clear Photo" variant="outline" onPress={() => setForm((cur) => ({ ...cur, photo_url: '' }))} />
                       ) : null}
                       {isInsecureHttp ? (
                         <>
@@ -1308,19 +1353,23 @@ export default function StudentAdmissionsScreen() {
           </Card>
           ) : null}
 
-          <Card>
+          <Card style={{ overflow: 'visible' as any }}>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 10 }}>
               <Text style={[styles.secTitle, { marginBottom: 0 }]}>Students &amp; Records Directory ({students.length})</Text>
               <Button label="Download Roster CSV" variant="outline" onPress={() => downloadCsvFile('export', 'student-admissions-roster.csv')} />
             </View>
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 10, alignItems: 'center' }}>
-              <TextInput
-                value={searchQ}
-                onChangeText={setSearchQ}
-                placeholder="Search by Student Name, SRN, or Roll No..."
-                placeholderTextColor="#94A3B8"
-                style={{ flex: 1, minWidth: 220, borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, color: '#0F172A', backgroundColor: '#FFFFFF' }}
-              />
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 10, alignItems: 'flex-end', position: 'relative', zIndex: 100, overflow: 'visible' as any }}>
+              <View style={{ flex: 1, minWidth: 240 }}>
+                <TypeaheadSearch
+                  label="Search Students & Records (Autocomplete)"
+                  value={searchQ}
+                  onChangeText={setSearchQ}
+                  onFetch={searchStudentsAutocomplete}
+                  onSelect={(item) => setSearchQ(item.title)}
+                  onSubmitQuery={(q) => setSearchQ(q)}
+                  placeholder="Type Student Name, SRN, or Roll No..."
+                />
+              </View>
               {(['ALL', 'ACTIVE', 'INACTIVE'] as const).map((stOpt) => (
                 <Pressable
                   key={`st-${stOpt}`}
@@ -1426,13 +1475,25 @@ export default function StudentAdmissionsScreen() {
                           <Badge label={activeAcc ? 'Active' : 'Deactivated'} color={activeAcc ? '#16A34A' : '#DC2626'} />
                         </View>
                         <View style={{ flex: 1, minWidth: 190, flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6 }}>
+                          {st.person_type !== 'STAFF' ? (
+                            <Button
+                              label="Logs"
+                              variant="outline"
+                              onPress={() =>
+                                router.push(`${tenantSlugPrefix}/reports?tab=student-logs&studentId=${encodeURIComponent(st.id)}` as any)
+                              }
+                            />
+                          ) : null}
                           {canCreateAdmission || canEditFormat ? (
                             <>
                               <Button label="Edit" variant="outline" onPress={() => setVerifyEditTarget(st)} />
                               <Button
                                 label={activeAcc ? 'Deactivate' : 'Reactivate'}
                                 variant={activeAcc ? 'danger' : 'accent'}
-                                onPress={() => setStatusTarget(st)}
+                                onPress={() => {
+                                  setStatusErr(null);
+                                  setStatusTarget(st);
+                                }}
                               />
                             </>
                           ) : null}
@@ -1465,7 +1526,7 @@ export default function StudentAdmissionsScreen() {
                         <Text style={{ fontSize: 11, fontWeight: '700', color: nfType === tp ? '#FFFFFF' : '#334155' }}>{tp}</Text>
                       </Pressable>
                     ))}
-                    <Pressable onPress={() => setNfReq((v) => !v)} style={[styles.chip, nfReq && { backgroundColor: '#DC2626', borderColor: '#DC2626' }]}>
+                    <Pressable onPress={() => setNfReq((v) => !v)} style={[styles.chip, nfReq && { backgroundColor: '#0F2747', borderColor: '#0F2747' }]}>
                       <Text style={{ fontSize: 11, fontWeight: '700', color: nfReq ? '#FFFFFF' : '#334155' }}>{nfReq ? '* Required' : 'Optional'}</Text>
                     </Pressable>
                   </View>
@@ -1678,19 +1739,28 @@ export default function StudentAdmissionsScreen() {
         }}
       />
 
+      <DeactivateAccountModal
+        visible={Boolean(statusTarget && statusTarget.is_active !== false)}
+        entityLabel={statusTarget?.person_type === 'STAFF' ? 'Staff Account' : 'Student Account'}
+        targetName={statusTarget ? `${statusTarget.full_name} (${statusTarget.unique_id})` : undefined}
+        busy={statusBusy}
+        serverError={statusErr}
+        onCancel={() => {
+          setStatusTarget(null);
+          setStatusErr(null);
+        }}
+        onConfirm={confirmDeactivateStudent}
+      />
+
       <ConfirmActionModal
-        visible={Boolean(statusTarget)}
-        title={statusTarget?.is_active === false ? 'Reactivate Account' : 'Deactivate Account'}
-        message={
-          statusTarget?.is_active === false
-            ? `Are you sure you want to reactivate ${statusTarget?.full_name}'s account? They will regain attendance and portal access.`
-            : `Are you sure you want to deactivate ${statusTarget?.full_name}'s account? Attendance marking and portal login will be disabled while historical records are preserved.`
-        }
-        confirmLabel={statusTarget?.is_active === false ? 'Reactivate' : 'Deactivate'}
-        confirmVariant={statusTarget?.is_active === false ? 'accent' : 'danger'}
+        visible={Boolean(statusTarget && statusTarget.is_active === false)}
+        title="Reactivate Account"
+        message={`Are you sure you want to reactivate ${statusTarget?.full_name}'s account? They will regain attendance and portal access.`}
+        confirmLabel="Reactivate"
+        confirmVariant="accent"
         busy={statusBusy}
         onCancel={() => setStatusTarget(null)}
-        onConfirm={() => void confirmToggleStudentStatus()}
+        onConfirm={() => void confirmReactivateStudent()}
       />
 
       <Modal visible={editModalOpen} transparent animationType="fade" onRequestClose={() => setEditModalOpen(false)}>
@@ -1706,18 +1776,23 @@ export default function StudentAdmissionsScreen() {
               {editErr ? <Banner message={editErr} tone="error" /> : null}
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
                 <View style={{ flex: 1, minWidth: 170 }}>
-                  <FormField label="SRN / ID" required value={editForm.unique_id ?? ''} onChangeText={(v) => setEditForm((c) => ({ ...c, unique_id: v.toUpperCase() }))} />
+                  <FormField
+                    label="SRN / ID (Locked)"
+                    value={editForm.unique_id ?? ''}
+                    editable={false}
+                    helper="Auto-generated ID cannot be changed."
+                  />
                 </View>
                 {editingStudent?.person_type !== 'STAFF' ? (
                   <>
                     <View style={{ flex: 1, minWidth: 140 }}>
-                      <FormField label="Grade / Class" required value={editForm.class_name ?? ''} onChangeText={(v) => setEditForm((c) => ({ ...c, class_name: v }))} />
+                      <FormField label="Class / Grade" required value={editForm.class_name ?? ''} onChangeText={(v) => setEditForm((c) => ({ ...c, class_name: v }))} />
                     </View>
                     <View style={{ flex: 1, minWidth: 120 }}>
                       <FormField label="Division / Section" value={editForm.section ?? ''} onChangeText={(v) => setEditForm((c) => ({ ...c, section: v }))} />
                     </View>
                     <View style={{ flex: 0.8, minWidth: 110 }}>
-                      <FormField label="Roll No" value={editForm.roll_no ?? ''} onChangeText={(v) => setEditForm((c) => ({ ...c, roll_no: v }))} />
+                      <FormField label="Roll No (Locked)" value={editForm.roll_no ?? ''} editable={false} />
                     </View>
                   </>
                 ) : null}
