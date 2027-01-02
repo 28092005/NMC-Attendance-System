@@ -27,9 +27,10 @@ const ALL_ADMISSION_FIELDS = [
 ];
 
 export default function StudentAdmissionsScreen() {
-  const { activeInstitution, accessToken, hasPermission } = useAuth();
-  const canCreateAdmission = hasPermission('admissions.create') || hasPermission('cards.issue') || hasPermission('users.manage');
-  const canEditFormat = hasPermission('admissions.edit') || hasPermission('cards.design') || hasPermission('settings.update');
+  const { activeInstitution, accessToken, user, hasPermission } = useAuth();
+  const isAdmAdmin = Boolean(user?.isSuperAdmin || user?.isTenantAdmin || user?.isUnitAdmin);
+  const canCreateAdmission = isAdmAdmin || hasPermission('admissions.create') || hasPermission('users.manage');
+  const canEditFormat = isAdmAdmin || hasPermission('admissions.edit');
   const [tab, setTab] = useState<AdmTab>('directory');
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);

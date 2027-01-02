@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import {
   ALL_SCREENS,
+  PERMISSION_CATALOG,
   alertRouteItemSchema,
   approvalRouteItemSchema,
   createRoleSchema,
@@ -15,9 +16,26 @@ import { writeAuditLog } from '../../utils/audit.js';
 import { hashSecret } from '../../utils/crypto.js';
 import { validatePasswordStrength } from '../../utils/passwordPolicy.js';
 
+let catalogSynced = false;
+async function ensurePermissionCatalog(): Promise<void> {
+  if (catalogSynced) return;
+  await withDbContext({ isSuperAdmin: true }, async (client) => {
+    for (const p of PERMISSION_CATALOG) {
+      await client.query(
+        `INSERT INTO permissions (module, action, description)
+         VALUES ($1, $2, $3)
+         ON CONFLICT (module, action) DO UPDATE SET description = EXCLUDED.description`,
+        [p.module, p.action, p.description]
+      );
+    }
+  });
+  catalogSynced = true;
+}
+
 export function registerRbacRoutes(app: FastifyInstance): void {
   // Permission catalog + screens list for the Role Builder UI
   app.get('/api/v1/permissions', { preHandler: [requirePermission('roles', 'read')] }, async () => {
+    await ensurePermissionCatalog();
     return withDbContext({ isSuperAdmin: true }, async (client) => {
       const res = await client.query('SELECT * FROM permissions ORDER BY module, action');
       return { items: res.rows, screens: ALL_SCREENS };
@@ -27,8 +45,9 @@ export function registerRbacRoutes(app: FastifyInstance): void {
   app.get('/api/v1/roles', { preHandler: [requirePermission('roles', 'read')] }, async (req) => {
     const { institutionId } = req.query as { institutionId?: string };
     const u = req.authUser!;
+    await ensurePermissionCatalog();
     return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
-      // Ensure UNIT_ADMIN role always exists cleanly for every tenant
+      // Ensure UNIT_ADMIN and BUS_DRIVER default roles exist cleanly for every tenant
       const hasUa = await client.query<{ id: string }>(
         `SELECT id FROM roles WHERE tenant_id = $1 AND upper(code) = 'UNIT_ADMIN' LIMIT 1`,
         [u.tenantId]
@@ -42,7 +61,7 @@ export function registerRbacRoutes(app: FastifyInstance): void {
              $1, NULL, 'UNIT_ADMIN', 'Unit Admin',
              'Full Admin capabilities (edit/manage everything) scoped strictly to assigned unit(s) only.',
              'admin.dashboard', TRUE, TRUE, ARRAY['WEB', 'MOBILE']::text[],
-             '["admin.dashboard","principal.home","teacher.home","admin.settings.timings_rules","admin.branding","admin.roles","admin.users","admin.admissions","admin.routing","admin.custom_fields","admin.audit","scanner.main","cards.designer","passes.manage","attendance.roll","leave.manage","wallet.manage","transport.home","reports.hub"]'::jsonb,
+             '["admin.dashboard","principal.home","teacher.home","admin.settings.timings_rules","admin.settings.events","admin.settings.payment","admin.branding","admin.roles","admin.users","admin.admissions","admin.routing","admin.custom_fields","admin.audit","scanner.main","cards.designer","passes.manage","attendance.roll","leave.manage","wallet.manage","transport.home","reports.hub"]'::jsonb,
              '[]'::jsonb
            ) ON CONFLICT DO NOTHING RETURNING id`,
           [u.tenantId]
@@ -55,6 +74,35 @@ export function registerRbacRoutes(app: FastifyInstance): void {
                AND NOT (p.module = 'billing' AND p.action = 'upgrade')
              ON CONFLICT DO NOTHING`,
             [u.tenantId, insUa.rows[0].id]
+          );
+        }
+      }
+
+      const hasDriver = await client.query<{ id: string }>(
+        `SELECT id FROM roles WHERE tenant_id = $1 AND upper(code) = 'BUS_DRIVER' LIMIT 1`,
+        [u.tenantId]
+      );
+      if (!hasDriver.rowCount) {
+        const insDrv = await client.query<{ id: string }>(
+          `INSERT INTO roles (
+             tenant_id, institution_id, code, name, description, default_screen,
+             is_active, is_template_seed, allowed_platforms, allowed_screens, allowed_menus
+           ) VALUES (
+             $1, NULL, 'BUS_DRIVER', 'Bus Driver',
+             'Dedicated Bus Driver login: streams GPS & scans Pickup/Drop ONLY for assigned bus route.',
+             'transport.home', TRUE, TRUE, ARRAY['MOBILE', 'WEB']::text[],
+             '["transport.home"]'::jsonb,
+             '["transport.home"]'::jsonb
+           ) ON CONFLICT DO NOTHING RETURNING id`,
+          [u.tenantId]
+        );
+        if (insDrv.rowCount) {
+          await client.query(
+            `INSERT INTO role_permissions (tenant_id, role_id, permission_id)
+             SELECT $1, $2, p.id FROM permissions p
+             WHERE (p.module || '.' || p.action) IN ('transport.read', 'transport.operate', 'scanner.bus')
+             ON CONFLICT DO NOTHING`,
+            [u.tenantId, insDrv.rows[0].id]
           );
         }
       }
@@ -87,6 +135,7 @@ export function registerRbacRoutes(app: FastifyInstance): void {
   app.post('/api/v1/roles', { preHandler: [requirePermission('roles', 'manage')] }, async (req, reply) => {
     const body = createRoleSchema.parse(req.body);
     const u = req.authUser!;
+    await ensurePermissionCatalog();
     const created = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
       const rRes = await client.query(
         `INSERT INTO roles (tenant_id, institution_id, code, name, description, default_screen, is_active, is_template_seed, allowed_platforms, allowed_screens, allowed_menus)
@@ -140,6 +189,7 @@ export function registerRbacRoutes(app: FastifyInstance): void {
     const { id } = req.params as { id: string };
     const body = createRoleSchema.partial().parse(req.body);
     const u = req.authUser!;
+    await ensurePermissionCatalog();
     const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
       const oldRes = await client.query('SELECT * FROM roles WHERE id = $1 AND tenant_id = $2', [id, u.tenantId]);
       if (!oldRes.rowCount) return null;

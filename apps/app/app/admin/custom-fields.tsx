@@ -4,6 +4,7 @@ import { CUSTOM_FIELD_FORMS } from '@campus/shared';
 import { apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { Badge, Banner, Button, Card, FormField, LoadingView, Toast, ToggleRow } from '@/components/ui';
+import { useAuth } from '@/state/AuthContext';
 import { useTheme } from '@/theme/ThemeContext';
 
 type EntityType = 'STUDENT' | 'STAFF' | 'GUARDIAN';
@@ -21,7 +22,9 @@ const DEFAULT_FORMS: Record<EntityType, string[]> = {
 };
 
 export default function CustomFieldsScreen() {
+  const { user, hasPermission } = useAuth();
   const { theme } = useTheme();
+  const canManageFields = Boolean(user?.isSuperAdmin || user?.isTenantAdmin || user?.isUnitAdmin || hasPermission('custom_fields.manage'));
   const [fields, setFields] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [err, setErr] = useState<string | null>(null);
@@ -150,6 +153,7 @@ export default function CustomFieldsScreen() {
         <LoadingView />
       ) : (
         <>
+          {canManageFields ? (
           <Card>
             <Text style={{ fontSize: 17, fontWeight: '800', color: theme.text, marginBottom: 12 }}>
               + Add a New Extra Field
@@ -248,6 +252,7 @@ export default function CustomFieldsScreen() {
               <Button label={`Add ${targetEntity === 'STUDENT' ? 'Student' : targetEntity === 'STAFF' ? 'Staff' : 'Parent'} Field`} variant="accent" onPress={add} />
             </View>
           </Card>
+          ) : null}
 
           <Card>
             <Text style={{ fontSize: 17, fontWeight: '800', color: theme.text, marginBottom: 4 }}>
@@ -276,11 +281,11 @@ export default function CustomFieldsScreen() {
                         {f.is_visible === false ? <Badge label="Hidden" color="#64748B" /> : null}
                         {f.is_sensitive_pii ? <Badge label="Private / DPDP" color="#EA580C" /> : null}
                       </View>
-                      <Button label="Delete" variant="danger" onPress={() => void removeField(f)} />
+                      {canManageFields ? <Button label="Delete" variant="danger" onPress={() => void removeField(f)} /> : null}
                     </View>
 
                     <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#475569', marginBottom: 5 }}>
-                      Appears in (tap to add/remove):
+                      Appears in {canManageFields ? '(tap to add/remove)' : ''}:
                     </Text>
                     <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
                       {CUSTOM_FIELD_FORMS.map((fm) => {
@@ -288,7 +293,8 @@ export default function CustomFieldsScreen() {
                         return (
                           <Pressable
                             key={fm.key}
-                            onPress={() => void toggleExistingForm(f, fm.key)}
+                            disabled={!canManageFields}
+                            onPress={() => canManageFields && void toggleExistingForm(f, fm.key)}
                             style={{
                               backgroundColor: on ? '#EFF6FF' : '#F8FAFC',
                               borderColor: on ? '#2563EB' : '#CBD5E1',

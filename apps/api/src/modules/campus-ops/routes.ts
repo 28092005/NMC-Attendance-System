@@ -19,11 +19,64 @@ import { writeAuditLog } from '../../utils/audit.js';
 import { decryptSecretAes256Gcm, hashSecret, sha256Hex, verifySecret } from '../../utils/crypto.js';
 
 function hasAnyPerm(
-  user: { isSuperAdmin: boolean; isTenantAdmin: boolean; permissions: Set<string> },
+  user: { isSuperAdmin: boolean; isTenantAdmin: boolean; isUnitAdmin?: boolean; permissions: Set<string> },
   perms: string[]
 ): boolean {
-  if (user.isSuperAdmin || user.isTenantAdmin || user.permissions.has('*')) return true;
+  if (user.isSuperAdmin || user.isTenantAdmin || user.isUnitAdmin || user.permissions.has('*')) return true;
   return perms.some((p) => user.permissions.has(p));
+}
+
+async function isBusDriverUser(
+  client: any,
+  tenantId: string,
+  userId: string
+): Promise<boolean> {
+  const r = await client.query(
+    `SELECT r.code, r.name
+     FROM user_roles ur
+     JOIN roles r ON r.id = ur.role_id AND r.tenant_id = ur.tenant_id
+     WHERE ur.tenant_id = $1 AND ur.user_id = $2 AND r.is_active = TRUE
+       AND (ur.valid_from IS NULL OR ur.valid_from <= now())
+       AND (ur.valid_until IS NULL OR ur.valid_until >= now())`,
+    [tenantId, userId]
+  );
+  return r.rows.some((row: any) => /DRIVER/i.test(String(row.code ?? '')) || /DRIVER/i.test(String(row.name ?? '')));
+}
+
+async function verifyDriverCanOperateRoute(
+  client: any,
+  u: { id: string; tenantId: string | null; isSuperAdmin: boolean; isTenantAdmin: boolean; isUnitAdmin?: boolean; permissions: Set<string> },
+  routeId: string
+): Promise<{ ok: true; route: any } | { ok: false; code: number; error: string; message: string }> {
+  const targetRes = await client.query(`SELECT * FROM bus_routes WHERE id = $1 AND tenant_id = $2 LIMIT 1`, [routeId, u.tenantId]);
+  if (!targetRes.rowCount) {
+    return { ok: false, code: 404, error: 'NOT_FOUND', message: 'Bus route not found.' };
+  }
+  const target = targetRes.rows[0];
+  const isTransportAdmin = hasAnyPerm(u, ['transport.manage', 'institutions.update', 'settings.update', 'users.manage']);
+  if (isTransportAdmin) return { ok: true, route: target };
+
+  if (target.driver_user_id && target.driver_user_id !== u.id) {
+    return {
+      ok: false,
+      code: 403,
+      error: 'DRIVER_ROUTE_MISMATCH',
+      message: `Route ${target.route_code} is assigned to a different Bus Driver.`
+    };
+  }
+  const ownOther = await client.query(
+    `SELECT route_code FROM bus_routes WHERE tenant_id = $1 AND driver_user_id = $2 AND id <> $3 LIMIT 1`,
+    [u.tenantId, u.id, routeId]
+  );
+  if (ownOther.rowCount) {
+    return {
+      ok: false,
+      code: 403,
+      error: 'DRIVER_ROUTE_MISMATCH',
+      message: `Your Bus Driver login is assigned to ${ownOther.rows[0].route_code} — cannot operate ${target.route_code}.`
+    };
+  }
+  return { ok: true, route: target };
 }
 
 const csvSafe = (val: unknown): string => {
@@ -807,8 +860,8 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
       })
       .parse(req.body);
     const u = req.authUser!;
-    if (!hasAnyPerm(u, ['users.manage', 'attendance.unlock'])) {
-      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only Admin or Principal can update wallet PIN or daily limit.' });
+    if (!hasAnyPerm(u, ['wallet.oversight', 'users.manage', 'attendance.unlock'])) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only Admin or Principal can update wallet daily limit.' });
     }
     const cleanPin = (body.pin ?? '').trim();
     if (!cleanPin && body.daily_limit_inr === undefined) {
@@ -871,7 +924,7 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
     const { personId } = z.object({ personId: z.string().uuid() }).parse(req.params);
     const { institution_id } = z.object({ institution_id: z.string().uuid() }).parse(req.body);
     const u = req.authUser!;
-    if (!hasAnyPerm(u, ['users.manage', 'attendance.unlock', 'passes.approve_final'])) {
+    if (!hasAnyPerm(u, ['wallet.oversight', 'users.manage', 'attendance.unlock', 'passes.approve_final'])) {
       return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only Admin or Principal can flag a PIN reset.' });
     }
     const baseUrl =
@@ -1019,7 +1072,7 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
       })
       .parse(req.body);
     const u = req.authUser!;
-    if (!hasAnyPerm(u, ['scanner.mess', 'users.manage', 'settings.update'])) {
+    if (!hasAnyPerm(u, ['mess.manage', 'scanner.mess', 'wallet.oversight', 'users.manage', 'settings.update'])) {
       return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing permission to configure meal plans.' });
     }
     const saved = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
@@ -2019,10 +2072,13 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
   });
 
   // ===== 2. BUS & TRANSPORT =====
-  app.get('/api/v1/transport/routes', { preHandler: [authenticate] }, async (req) => {
+  app.get('/api/v1/transport/routes', { preHandler: [authenticate] }, async (req, reply) => {
     const { institutionId } = z.object({ institutionId: z.string().uuid() }).parse(req.query);
     const u = req.authUser!;
-    const showSecretKey = hasAnyPerm(u, ['scanner.bus', 'settings.update', 'institutions.update']);
+    if (!hasAnyPerm(u, ['transport.read', 'transport.operate', 'transport.manage', 'scanner.bus', 'attendance.read', 'settings.read', 'notices.read'])) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing transport read permission.' });
+    }
+    const showSecretKey = hasAnyPerm(u, ['transport.manage', 'settings.update', 'institutions.update']);
     return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
       const res = await client.query(
         `SELECT r.*,
@@ -2063,12 +2119,21 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
       })
       .parse(req.body);
     const u = req.authUser!;
-    if (!hasAnyPerm(u, ['scanner.bus', 'settings.update', 'institutions.update'])) {
-      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing transport management permission.' });
+    if (!hasAnyPerm(u, ['transport.manage', 'institutions.update', 'settings.update'])) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only Admin or Transport Manager can create bus routes.' });
     }
     const cleanDeviceId = body.gps_device_id?.trim() || null;
     const ingestKey = `bgps_${crypto.randomBytes(16).toString('hex')}`;
     const row = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      if (body.driver_user_id) {
+        const isDrv = await isBusDriverUser(client, u.tenantId!, body.driver_user_id);
+        if (!isDrv) {
+          throw Object.assign(
+            new Error('Only users with the Bus Driver role can be assigned as a route driver.'),
+            { statusCode: 400 }
+          );
+        }
+      }
       const dup = await client.query(
         `SELECT route_code FROM bus_routes
          WHERE tenant_id = $1 AND institution_id = $2 AND upper(vehicle_number) = upper($3) LIMIT 1`,
@@ -2127,11 +2192,20 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
       })
       .parse(req.body ?? {});
     const u = req.authUser!;
-    if (!hasAnyPerm(u, ['scanner.bus', 'settings.update', 'institutions.update'])) {
-      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing transport binding permission.' });
+    if (!hasAnyPerm(u, ['transport.manage', 'institutions.update', 'settings.update'])) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only Admin or Transport Manager can bind drivers/GPS hardware.' });
     }
     const cleanDev = body.gps_device_id !== undefined ? (body.gps_device_id?.trim() || null) : undefined;
     const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      if (body.driver_user_id) {
+        const isDrv = await isBusDriverUser(client, u.tenantId!, body.driver_user_id);
+        if (!isDrv) {
+          return {
+            code: 400 as const,
+            message: 'Only users with the Bus Driver role can be assigned to a bus route.'
+          };
+        }
+      }
       const curRes = await client.query(`SELECT * FROM bus_routes WHERE id = $1 AND tenant_id = $2 LIMIT 1`, [id, u.tenantId]);
       if (!curRes.rowCount) return { code: 404 as const, message: 'Bus route not found.' };
       const cur = curRes.rows[0];
@@ -2176,15 +2250,17 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
       })
       .parse(req.body);
     const u = req.authUser!;
-    if (!hasAnyPerm(u, ['scanner.bus', 'settings.update', 'notices.send'])) {
+    if (!hasAnyPerm(u, ['transport.operate', 'transport.manage', 'scanner.bus', 'settings.update', 'notices.send'])) {
       return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing transport permission.' });
     }
-    const row = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+    const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const check = await verifyDriverCanOperateRoute(client, u, id);
+      if (!check.ok && !hasAnyPerm(u, ['notices.send'])) return check;
       const upd = await client.query(
         `UPDATE bus_routes SET status=$1, delay_minutes=$2, delay_note=$3 WHERE id=$4 AND tenant_id=$5 RETURNING *`,
         [body.status, body.delay_minutes, body.delay_note ?? null, id, u.tenantId]
       );
-      if (!upd.rowCount) return null;
+      if (!upd.rowCount) return { ok: false as const, code: 404, error: 'NOT_FOUND', message: 'Bus route not found' };
       const rt = upd.rows[0];
       if (body.status === 'DELAYED') {
         await client.query(
@@ -2199,10 +2275,10 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
           ]
         );
       }
-      return rt;
+      return { ok: true as const, route: rt };
     });
-    if (!row) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Bus route not found' });
-    return reply.send(row);
+    if (!out.ok) return reply.code(out.code).send({ error: out.error, message: out.message });
+    return reply.send(out.route);
   });
 
   app.get('/api/v1/transport/boardings', { preHandler: [authenticate] }, async (req) => {
@@ -2239,10 +2315,12 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
       })
       .parse(req.body);
     const u = req.authUser!;
-    if (!hasAnyPerm(u, ['scanner.bus', 'settings.update'])) {
+    if (!hasAnyPerm(u, ['transport.operate', 'transport.manage', 'scanner.bus', 'settings.update'])) {
       return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing bus boarding permission.' });
     }
-    const row = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+    const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const check = await verifyDriverCanOperateRoute(client, u, body.route_id);
+      if (!check.ok) return check;
       const res = await client.query(
         `INSERT INTO bus_boarding_logs (tenant_id, institution_id, route_id, person_id, direction, stop_name, recorded_by, recorded_by_name)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
@@ -2271,9 +2349,10 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
           ]
         );
       }
-      return res.rows[0];
+      return { ok: true as const, data: res.rows[0] };
     });
-    return reply.code(201).send(row);
+    if (!out.ok) return reply.code(out.code).send({ error: out.error, message: out.message });
+    return reply.code(201).send(out.data);
   });
 
   // Bus Scanner QR Pickup / Drop endpoint (auto-resolves QR or SRN + alerts linked Parents!)
@@ -2288,11 +2367,13 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
       })
       .parse(req.body);
     const u = req.authUser!;
-    if (!hasAnyPerm(u, ['scanner.bus', 'settings.update'])) {
+    if (!hasAnyPerm(u, ['transport.operate', 'transport.manage', 'scanner.bus', 'settings.update'])) {
       return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing bus scanner permission.' });
     }
     const raw = body.qr_text.trim();
     const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const check = await verifyDriverCanOperateRoute(client, u, body.route_id);
+      if (!check.ok) return check;
       let pRes = await client.query<{ id: string; full_name: string; unique_id: string }>(
         `SELECT id, full_name, unique_id FROM people WHERE tenant_id = $1 AND institution_id = $2 AND is_active AND lower(unique_id) = lower($3) LIMIT 1`,
         [u.tenantId, body.institution_id, raw]
@@ -2331,10 +2412,11 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
           ]
         );
       }
-      return { boarding: bRes.rows[0], person: p, route_code: rCode };
+      return { ok: true as const, code: 201, data: { boarding: bRes.rows[0], person: p, route_code: rCode } };
     });
     if (!out) return reply.code(404).send({ error: 'NOT_FOUND', message: 'No active student found for this QR code or SRN.' });
-    return reply.code(201).send(out);
+    if ('ok' in out && !out.ok) return reply.code(out.code).send({ error: out.error, message: out.message });
+    return reply.code(201).send((out as any).data);
   });
 
   // ===== 2b. LIVE BUS GPS TRACKING (Strict Per-Bus Driver / Device Isolation) =====
@@ -2353,10 +2435,10 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
       })
       .parse(req.body);
     const u = req.authUser!;
-    if (!hasAnyPerm(u, ['scanner.bus', 'settings.update', 'institutions.update'])) {
+    if (!hasAnyPerm(u, ['transport.operate', 'transport.manage', 'scanner.bus', 'settings.update', 'institutions.update'])) {
       return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing permission to publish bus GPS location.' });
     }
-    const isAdminOrDispatcher = u.isSuperAdmin || u.isTenantAdmin || u.isUnitAdmin || hasAnyPerm(u, ['settings.update', 'users.manage']);
+    const isAdminOrDispatcher = hasAnyPerm(u, ['transport.manage', 'institutions.update', 'settings.update', 'users.manage']);
 
     const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
       const targetRes = await client.query(`SELECT * FROM bus_routes WHERE id = $1 AND tenant_id = $2 LIMIT 1`, [id, u.tenantId]);
@@ -2498,18 +2580,21 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
   app.post('/api/v1/transport/routes/:id/gps/stop', { preHandler: [authenticate] }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const u = req.authUser!;
-    if (!hasAnyPerm(u, ['scanner.bus', 'settings.update', 'institutions.update'])) {
+    if (!hasAnyPerm(u, ['transport.operate', 'transport.manage', 'scanner.bus', 'settings.update', 'institutions.update'])) {
       return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing permission.' });
     }
-    const updated = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+    const out = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
+      const check = await verifyDriverCanOperateRoute(client, u, id);
+      if (!check.ok) return check;
       const rRes = await client.query(
         `UPDATE bus_routes SET gps_sharing_active = FALSE, gps_device_session_id = NULL WHERE id = $1 AND tenant_id = $2 RETURNING *`,
         [id, u.tenantId]
       );
-      return rRes.rows[0] ?? null;
+      if (!rRes.rowCount) return { ok: false as const, code: 404, error: 'NOT_FOUND', message: 'Bus route not found' };
+      return { ok: true as const, route: rRes.rows[0] };
     });
-    if (!updated) return reply.code(404).send({ error: 'NOT_FOUND', message: 'Bus route not found' });
-    return reply.send(updated);
+    if (!out.ok) return reply.code(out.code).send({ error: out.error, message: out.message });
+    return reply.send(out.route);
   });
 
   app.get('/api/v1/transport/routes/:id/gps/history', { preHandler: [authenticate] }, async (req) => {
@@ -2559,8 +2644,8 @@ export function registerCampusOpsRoutes(app: FastifyInstance): void {
       })
       .parse(req.body);
     const u = req.authUser!;
-    if (!hasAnyPerm(u, ['settings.update', 'exports.sats_kseab', 'reports.export'])) {
-      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only Admin/Principal can update KSEAB/SATS setup.' });
+    if (!hasAnyPerm(u, ['govt_portal.manage', 'settings.update'])) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only Admin/Principal with portal setup permission can update KSEAB/SATS config.' });
     }
     const saved = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
       const r = await client.query(

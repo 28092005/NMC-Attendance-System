@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { holidayItemSchema, institutionSettingsPayloadSchema } from '@campus/shared';
 import { withDbContext } from '../../db/pool.js';
 import { CHANNELS, publishEvent } from '../../db/redis.js';
-import { requirePermission } from '../../plugins/auth.js';
+import { requireAnyPermission, requirePermission } from '../../plugins/auth.js';
 import { writeAuditLog } from '../../utils/audit.js';
 
 type CalendarTemplateItem = {
@@ -233,7 +233,7 @@ export function registerSettingsRoutes(app: FastifyInstance): void {
   // Holiday Calendar
   app.get(
     '/api/v1/institutions/:id/holidays',
-    { preHandler: [requirePermission('settings', 'read')] },
+    { preHandler: [requireAnyPermission(['settings.read', 'events.read', 'events.manage', 'attendance.read', 'notices.read', 'transport.read'])] },
     async (req) => {
       const { id } = req.params as { id: string };
       const { year } = req.query as { year?: string };
@@ -258,7 +258,7 @@ export function registerSettingsRoutes(app: FastifyInstance): void {
 
   app.post(
     '/api/v1/institutions/:id/holidays',
-    { preHandler: [requirePermission('settings', 'update')] },
+    { preHandler: [requireAnyPermission(['events.manage', 'settings.update'])] },
     async (req, reply) => {
       const { id } = req.params as { id: string };
       const body = holidayItemSchema.parse(req.body);
@@ -303,7 +303,7 @@ export function registerSettingsRoutes(app: FastifyInstance): void {
 
   app.post(
     '/api/v1/institutions/:id/holidays/auto-fill',
-    { preHandler: [requirePermission('settings', 'update')] },
+    { preHandler: [requireAnyPermission(['events.manage', 'settings.update'])] },
     async (req) => {
       const { id } = req.params as { id: string };
       const { year } = z.object({ year: z.number().int().min(2024).max(2050) }).parse(req.body);
@@ -340,7 +340,7 @@ export function registerSettingsRoutes(app: FastifyInstance): void {
 
   app.delete(
     '/api/v1/institutions/:id/holidays/:holidayId',
-    { preHandler: [requirePermission('settings', 'update')] },
+    { preHandler: [requireAnyPermission(['events.manage', 'settings.update'])] },
     async (req, reply) => {
       const { id, holidayId } = req.params as { id: string; holidayId: string };
       const u = req.authUser!;

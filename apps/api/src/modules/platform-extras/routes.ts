@@ -1263,8 +1263,8 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
   app.post('/api/v1/institutions/:id/govt-portal/test', { preHandler: [authenticate] }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const u = req.authUser!;
-    if (!u.isTenantAdmin && !u.isSuperAdmin && !u.permissions.has('settings.update') && !u.permissions.has('exports.sats_kseab')) {
-      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing permission to test portal connection.' });
+    if (!u.isTenantAdmin && !u.isSuperAdmin && !u.isUnitAdmin && !u.permissions.has('settings.update') && !u.permissions.has('govt_portal.manage')) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only Admin/Principal with portal setup permission can test SATS/KSEAB connection.' });
     }
     const result = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
       const inst = await client.query('SELECT govt_portal_config FROM institutions WHERE id = $1 AND tenant_id = $2', [id, u.tenantId]);
@@ -1285,8 +1285,8 @@ export function registerPlatformExtrasRoutes(app: FastifyInstance): void {
   app.post('/api/v1/institutions/:id/govt-portal/sync', { preHandler: [authenticate] }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const u = req.authUser!;
-    if (!u.isTenantAdmin && !u.isSuperAdmin && !u.permissions.has('settings.update') && !u.permissions.has('exports.sats_kseab')) {
-      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing permission to run portal sync.' });
+    if (!u.isTenantAdmin && !u.isSuperAdmin && !u.isUnitAdmin && !u.permissions.has('settings.update') && !u.permissions.has('govt_portal.manage')) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Only Admin with portal setup permission can run manual govt portal sync.' });
     }
     const result = await withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
       const cntRes = await client.query<{ cnt: number }>(

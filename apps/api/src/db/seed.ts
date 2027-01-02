@@ -15,7 +15,7 @@ const ROLE_TEMPLATES = [
     allowed_platforms: ['WEB', 'MOBILE'],
     allowed_screens: [
       'principal.home',
-      'admin.settings.timings_rules',
+      'admin.settings.events',
       'admin.audit',
       'passes.manage',
       'attendance.roll',
@@ -28,13 +28,17 @@ const ROLE_TEMPLATES = [
       'institutions.read',
       'settings.read',
       'settings.history',
+      'events.read',
       'users.read',
+      'passes.read',
       'passes.approve_final',
       'attendance.read',
       'attendance.unlock',
+      'leave.read',
       'leave.approve',
       'leave.substitute_assign',
       'availability.toggle',
+      'transport.read',
       'notices.read',
       'notices.send',
       'reports.read',
@@ -49,14 +53,18 @@ const ROLE_TEMPLATES = [
     default_screen: 'principal.home',
     description: 'Editable template acting as co-approver or backup for Principal.',
     allowed_platforms: ['WEB', 'MOBILE'],
-    allowed_screens: ['principal.home', 'passes.manage', 'attendance.roll', 'leave.manage', 'transport.home', 'reports.hub'],
+    allowed_screens: ['principal.home', 'admin.settings.events', 'passes.manage', 'attendance.roll', 'leave.manage', 'transport.home', 'reports.hub'],
     perms: [
       'institutions.read',
       'settings.read',
+      'events.read',
+      'passes.read',
       'passes.approve_final',
       'attendance.read',
+      'leave.read',
       'leave.approve',
       'leave.substitute_assign',
+      'transport.read',
       'notices.read',
       'notices.send',
       'reports.read',
@@ -69,17 +77,28 @@ const ROLE_TEMPLATES = [
     default_screen: 'teacher.home',
     description: 'Editable template for class attendance roll, class passes, and staff leave.',
     allowed_platforms: ['MOBILE', 'WEB'],
-    allowed_screens: ['teacher.home', 'attendance.roll', 'passes.manage', 'leave.manage', 'reports.hub'],
+    allowed_screens: ['teacher.home', 'attendance.roll', 'passes.manage', 'leave.manage', 'reports.hub', 'admin.settings.events'],
     perms: [
-      'settings.read',
-      'passes.approve_class',
+      'events.read',
+      'passes.read',
       'passes.request',
       'attendance.mark',
       'attendance.read',
+      'leave.read',
       'leave.request',
       'availability.toggle',
+      'transport.read',
       'notices.read'
     ]
+  },
+  {
+    code: 'BUS_DRIVER',
+    name: 'Bus Driver',
+    default_screen: 'transport.home',
+    description: 'Dedicated Bus Driver login: streams GPS & scans Pickup/Drop ONLY for assigned bus route.',
+    allowed_platforms: ['MOBILE', 'WEB'],
+    allowed_screens: ['transport.home'],
+    perms: ['transport.read', 'transport.operate', 'scanner.bus']
   },
   {
     code: 'GUARD',
@@ -106,7 +125,7 @@ const ROLE_TEMPLATES = [
     description: 'Editable template for mess and canteen QR scanning and m-Wallet.',
     allowed_platforms: ['MOBILE', 'WEB'],
     allowed_screens: ['wallet.manage', 'scanner.main'],
-    perms: ['settings.read', 'cards.read', 'scanner.mess', 'scanner.canteen']
+    perms: ['settings.read', 'cards.read', 'scanner.mess', 'scanner.canteen', 'mess.manage']
   },
   {
     code: 'PARENT',
@@ -114,8 +133,8 @@ const ROLE_TEMPLATES = [
     default_screen: 'parent.home',
     description: 'Editable template for parent notices and child gate pass requests.',
     allowed_platforms: ['MOBILE', 'WEB'],
-    allowed_screens: ['parent.home', 'passes.manage', 'reports.hub'],
-    perms: ['passes.request', 'notices.read', 'attendance.read']
+    allowed_screens: ['parent.home', 'passes.manage', 'reports.hub', 'transport.home', 'admin.settings.events'],
+    perms: ['passes.request', 'notices.read', 'attendance.read', 'transport.read', 'events.read']
   },
   {
     code: 'STUDENT',
@@ -123,8 +142,8 @@ const ROLE_TEMPLATES = [
     default_screen: 'parent.home',
     description: 'Editable template for student view.',
     allowed_platforms: ['MOBILE', 'WEB'],
-    allowed_screens: ['parent.home', 'passes.manage', 'reports.hub'],
-    perms: ['passes.request', 'notices.read', 'attendance.read']
+    allowed_screens: ['parent.home', 'passes.manage', 'reports.hub', 'transport.home', 'admin.settings.events'],
+    perms: ['passes.request', 'notices.read', 'attendance.read', 'transport.read', 'events.read']
   },
   {
     code: 'UNIT_ADMIN',
@@ -134,6 +153,7 @@ const ROLE_TEMPLATES = [
     allowed_platforms: ['WEB', 'MOBILE'],
     allowed_screens: [
       'admin.dashboard', 'principal.home', 'teacher.home', 'admin.settings.timings_rules',
+      'admin.settings.events', 'admin.settings.payment',
       'admin.branding', 'admin.roles', 'admin.users', 'admin.admissions', 'admin.routing',
       'admin.custom_fields', 'admin.audit', 'scanner.main', 'cards.designer', 'passes.manage',
       'attendance.roll', 'leave.manage', 'wallet.manage', 'transport.home', 'reports.hub'

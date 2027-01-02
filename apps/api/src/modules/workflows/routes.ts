@@ -728,20 +728,51 @@ export function registerWorkflowRoutes(app: FastifyInstance): void {
     return reply.send({ ok: true });
   });
 
-  // Staff list helper for substitute dropdown (safe non-admin lookup)
+  // Staff list helper for substitute & bus driver dropdowns (safe non-admin lookup)
   app.get('/api/v1/staff-directory', { preHandler: [authenticate] }, async (req) => {
-    const { institutionId } = z.object({ institutionId: z.string().uuid() }).parse(req.query);
+    const q = z
+      .object({
+        institutionId: z.string().uuid(),
+        roleFilter: z.enum(['ALL', 'DRIVER', 'TEACHER']).optional().default('ALL')
+      })
+      .parse(req.query);
     const u = req.authUser!;
     return withDbContext({ tenantId: u.tenantId, userId: u.id }, async (client) => {
-      const res = await client.query(
-        `SELECT u.id, u.full_name, u.username, u.is_unavailable
+      const res = await client.query<{
+        id: string;
+        full_name: string;
+        username: string;
+        is_unavailable: boolean;
+        role_codes: string[];
+        role_names: string[];
+      }>(
+        `SELECT u.id, u.full_name, u.username, u.is_unavailable,
+           COALESCE(array_agg(DISTINCT r.code) FILTER (WHERE r.id IS NOT NULL), ARRAY[]::text[]) AS role_codes,
+           COALESCE(array_agg(DISTINCT r.name) FILTER (WHERE r.id IS NOT NULL), ARRAY[]::text[]) AS role_names
          FROM users u
+         LEFT JOIN user_roles ur ON ur.user_id = u.id AND ur.tenant_id = u.tenant_id
+           AND (ur.valid_from IS NULL OR ur.valid_from <= now())
+           AND (ur.valid_until IS NULL OR ur.valid_until >= now())
+         LEFT JOIN roles r ON r.id = ur.role_id AND r.tenant_id = ur.tenant_id AND r.is_active = TRUE
          WHERE u.tenant_id = $1 AND u.is_active = TRUE
            AND (u.institution_id = $2 OR u.institution_id IS NULL)
+         GROUP BY u.id, u.full_name, u.username, u.is_unavailable
          ORDER BY u.full_name ASC`,
-        [u.tenantId, institutionId]
+        [u.tenantId, q.institutionId]
       );
-      return { items: res.rows };
+      let items = res.rows;
+      if (q.roleFilter === 'DRIVER') {
+        items = items.filter((row) =>
+          (row.role_codes ?? []).some((c) => /DRIVER/i.test(String(c))) ||
+          (row.role_names ?? []).some((n) => /DRIVER/i.test(String(n)))
+        );
+      } else if (q.roleFilter === 'TEACHER') {
+        items = items.filter((row) =>
+          (row.role_codes ?? []).some((c) => /TEACHER|FACULTY|PRINCIPAL/i.test(String(c))) ||
+          (row.role_names ?? []).some((n) => /TEACHER|FACULTY|PRINCIPAL/i.test(String(n)))
+        );
+      }
+      return { items };
     });
   });
 

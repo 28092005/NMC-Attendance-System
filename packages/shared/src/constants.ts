@@ -12,10 +12,18 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   { module: 'branding', action: 'read', description: 'View institution branding' },
   { module: 'branding', action: 'update', description: 'Update institution logo and theme colours' },
 
-  // Settings & Timings/Rules
+  // Student & Staff Admissions
+  { module: 'admissions', action: 'read', description: 'View admitted students and roster' },
+  { module: 'admissions', action: 'create', description: 'Admit students/staff and bulk import roster' },
+  { module: 'admissions', action: 'edit', description: 'Edit admission details and form/Excel setup' },
+  { module: 'admissions', action: 'delete', description: 'Remove or deactivate admitted records' },
+
+  // Settings, Timings & Event Calendar
   { module: 'settings', action: 'read', description: 'View timings, rules, and holiday calendar' },
   { module: 'settings', action: 'update', description: 'Update timings, rules, and holiday calendar' },
   { module: 'settings', action: 'history', description: 'View version history of rules' },
+  { module: 'events', action: 'read', description: 'View campus event and holiday calendar' },
+  { module: 'events', action: 'manage', description: 'Create, edit, auto-fill, and delete calendar events' },
 
   // Roles, Users & Routing
   { module: 'roles', action: 'read', description: 'View roles and permission matrices' },
@@ -53,22 +61,33 @@ export const PERMISSION_CATALOG: PermissionDefinition[] = [
   { module: 'scanner', action: 'canteen', description: 'Use scanner in Canteen mode' },
   { module: 'scanner', action: 'bus', description: 'Use scanner in Bus mode' },
   { module: 'scanner', action: 'exceptions_review', description: 'Review offline sync conflicts & clock skew' },
+  { module: 'transport', action: 'read', description: 'View bus routes, live GPS map, and boarding logs' },
+  { module: 'transport', action: 'operate', description: 'Broadcast assigned bus GPS, mark delays & scan boardings' },
+  { module: 'transport', action: 'manage', description: 'Create bus routes and bind Bus Drivers & GPS hardware' },
+  { module: 'wallet', action: 'oversight', description: 'Configure student canteen daily limits & force PIN resets' },
+  { module: 'mess', action: 'manage', description: 'Configure flexible mess meal plans & slot caps' },
+  { module: 'passes', action: 'read', description: 'View gate pass requests and approval status' },
   { module: 'passes', action: 'request', description: 'Request gate pass or half-day pass' },
   { module: 'passes', action: 'approve_class', description: 'Approve class-level gate pass' },
   { module: 'passes', action: 'approve_final', description: 'Approve final gate pass exit' },
   { module: 'passes', action: 'forgotten_issue', description: 'Handle forgotten/lost/damaged card lookup' },
+  { module: 'passes', action: 'delete', description: 'Delete or cancel gate pass records' },
   { module: 'attendance', action: 'mark', description: 'Mark and confirm class attendance roll' },
   { module: 'attendance', action: 'unlock', description: 'Approve edits to locked class rolls' },
   { module: 'attendance', action: 'read', description: 'View attendance records and summaries' },
+  { module: 'attendance', action: 'delete', description: 'Delete or reset draft attendance rolls' },
+  { module: 'leave', action: 'read', description: 'View staff leave and substitute coverage list' },
   { module: 'leave', action: 'request', description: 'Apply for staff leave or half-day' },
   { module: 'leave', action: 'approve', description: 'Approve staff leave requests' },
   { module: 'leave', action: 'substitute_assign', description: 'Assign substitute teacher access' },
+  { module: 'leave', action: 'delete', description: 'Delete staff leave records' },
   { module: 'availability', action: 'toggle', description: 'Mark self unavailable for backup routing' },
   { module: 'notices', action: 'read', description: 'View notices and college issues' },
   { module: 'notices', action: 'send', description: 'Send notices to parents/staff' },
   { module: 'reports', action: 'read', description: 'View weekly, monthly, yearly reports' },
   { module: 'reports', action: 'export', description: 'Export reports as PDF, Excel, or CSV' },
-  { module: 'exports', action: 'sats_kseab', description: 'Generate configurable SATS/KSEAB export' }
+  { module: 'exports', action: 'sats_kseab', description: 'Generate configurable SATS/KSEAB export' },
+  { module: 'govt_portal', action: 'manage', description: 'Configure UDISE / SATS / KSEAB government portal settings' }
 ];
 
 export const permKey = (module: string, action: string): string => `${module}.${action}`;
@@ -79,6 +98,8 @@ export const ALL_SCREENS = [
   { key: 'teacher.home', label: 'Teacher Dashboard & Class Roll', platform: 'BOTH' },
   { key: 'admin.institutions', label: 'Institutions / Units', platform: 'WEB' },
   { key: 'admin.settings.timings_rules', label: 'Timings & Rules', platform: 'BOTH' },
+  { key: 'admin.settings.events', label: 'Event Calendar', platform: 'BOTH' },
+  { key: 'admin.settings.payment', label: 'Payment & Email Setup', platform: 'WEB' },
   { key: 'admin.branding', label: 'Branding & Preview', platform: 'WEB' },
   { key: 'admin.roles', label: 'Role Builder', platform: 'WEB' },
   { key: 'admin.users', label: 'Users & Password Resets', platform: 'WEB' },

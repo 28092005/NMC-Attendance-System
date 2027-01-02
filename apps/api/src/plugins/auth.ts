@@ -450,3 +450,28 @@ export function requirePermission(moduleName: string, action: string) {
     });
   };
 }
+
+export function requireAnyPermission(permKeys: string[]) {
+  return async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+    await authenticate(request, reply);
+    if (reply.sent) return;
+    const u = request.authUser!;
+    if (!u.tenantId) {
+      reply.code(403).send({ error: 'FORBIDDEN', message: 'Tenant context required' });
+      return;
+    }
+    if (
+      u.isSuperAdmin ||
+      u.isTenantAdmin ||
+      u.isUnitAdmin ||
+      u.permissions.has('*') ||
+      permKeys.some((k) => u.permissions.has(k))
+    ) {
+      return;
+    }
+    reply.code(403).send({
+      error: 'FORBIDDEN',
+      message: `Missing required permission (${permKeys.join(' or ')})`
+    });
+  };
+}

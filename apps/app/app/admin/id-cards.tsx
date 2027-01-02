@@ -148,10 +148,26 @@ function normalizeTplFromApi(raw: any, cat: CardCategory): CardTemplateState {
 }
 
 export default function IdCardsScreen() {
-  const { activeInstitution, accessToken } = useAuth();
+  const { activeInstitution, accessToken, user, hasPermission } = useAuth();
   const { theme } = useTheme();
+  const isCardsAdmin = Boolean(user?.isSuperAdmin || user?.isTenantAdmin || user?.isUnitAdmin);
+  const canDesignCards = isCardsAdmin || hasPermission('cards.design');
+  const canIssueCards = isCardsAdmin || hasPermission('cards.issue') || canDesignCards;
+  const canTempCards = isCardsAdmin || hasPermission('cards.temp_issue') || hasPermission('passes.forgotten_issue') || canIssueCards;
+  const visibleTabs = TABS.filter((t) => {
+    if (t.key === 'designer') return canDesignCards || hasPermission('cards.read');
+    if (t.key === 'excel_setup') return canDesignCards;
+    if (t.key === 'import_qr') return canIssueCards;
+    if (t.key === 'temp') return canTempCards;
+    return false;
+  });
 
-  const [tab, setTab] = useState<TabKey>('designer');
+  const [tab, setTab] = useState<TabKey>(() => visibleTabs[0]?.key ?? 'designer');
+  useEffect(() => {
+    if (visibleTabs.length > 0 && !visibleTabs.some((t) => t.key === tab)) {
+      setTab(visibleTabs[0].key);
+    }
+  }, [canDesignCards, canIssueCards, canTempCards, tab]);
   const [loading, setLoading] = useState(true);
   const shellScrollRef = useRef<ScrollView>(null);
   const scrollToTop = () => {
@@ -1166,7 +1182,7 @@ export default function IdCardsScreen() {
 
   const stickyTabBar = (
     <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ alignItems: 'center', gap: 8 }}>
-      {TABS.map((t) => {
+      {visibleTabs.map((t) => {
         const active = tab === t.key;
         return (
           <Pressable key={t.key} onPress={() => { setTab(t.key); setPersonErrors({}); setErr(null, t.key); }} style={[styles.tabBtn, active && { backgroundColor: theme.primary, borderColor: theme.primary }]}>
@@ -1184,13 +1200,13 @@ export default function IdCardsScreen() {
       stickySubHeader={stickyTabBar}
       scrollRef={shellScrollRef}
       headerRight={
-        tab === 'designer' ? (
+        tab === 'designer' && canDesignCards ? (
           <Button label={`Save ${CARD_CATEGORY_META[activeCategory].shortLabel} Design`} variant="accent" loading={savingTpl} onPress={() => void persistTemplate(activeCategory, currentTpl)} />
-        ) : tab === 'excel_setup' ? (
+        ) : tab === 'excel_setup' && canDesignCards ? (
           <Button label="Save Excel Format" variant="accent" loading={savingExcelFmt} onPress={() => void saveExcelFormat()} />
-        ) : (
+        ) : canIssueCards ? (
           <Button label="Bulk Print A4" variant="primary" onPress={() => openPrintModal({ category: tab === 'temp' ? 'QR_ID' : (directoryType === 'STAFF' ? 'STAFF' : 'STUDENT'), label: 'All Active Cards' })} />
-        )
+        ) : undefined
       }
     >
       {err ? <Banner message={err} tone="error" /> : null}

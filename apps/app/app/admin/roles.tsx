@@ -187,12 +187,22 @@ const MODULE_GROUPS: ModuleGroupDef[] = [
     subs: [
       {
         key: 'wallet_ops',
-        label: 'Balances, Meal Plans & Charges',
+        label: 'Canteen / Mess / Shop POS (Scan & Refund)',
         actions: {
           view: ['cards.read'],
           create: ['scanner.mess', 'scanner.canteen'],
           edit: ['scanner.mess', 'scanner.canteen'],
           delete: ['scanner.exceptions_review']
+        }
+      },
+      {
+        key: 'wallet_oversight',
+        label: 'Meal Plans & Daily Cap Oversight (Mess / Admin)',
+        actions: {
+          view: ['cards.read'],
+          create: ['mess.manage'],
+          edit: ['mess.manage', 'wallet.oversight'],
+          delete: ['wallet.oversight']
         }
       }
     ]
@@ -204,13 +214,33 @@ const MODULE_GROUPS: ModuleGroupDef[] = [
     badge: 'Staff App',
     subs: [
       {
-        key: 'transport_ops',
-        label: 'Routes, Boarding & Live GPS',
+        key: 'transport_view',
+        label: 'Route Viewing, Live GPS Map & Boarding Logs',
         actions: {
-          view: ['settings.read'],
-          create: ['scanner.bus'],
-          edit: ['scanner.bus', 'settings.update'],
-          delete: ['settings.update']
+          view: ['transport.read'],
+          create: [],
+          edit: [],
+          delete: []
+        }
+      },
+      {
+        key: 'transport_ops',
+        label: 'Bus Driver Operations (GPS Broadcast & Pickup/Drop Scan)',
+        actions: {
+          view: ['transport.read'],
+          create: ['transport.operate', 'scanner.bus'],
+          edit: ['transport.operate', 'scanner.bus'],
+          delete: []
+        }
+      },
+      {
+        key: 'transport_admin',
+        label: 'Route Creation & Driver / GPS Hardware Binding (Admin)',
+        actions: {
+          view: ['transport.read'],
+          create: ['transport.manage'],
+          edit: ['transport.manage'],
+          delete: ['transport.manage']
         }
       }
     ]
@@ -222,12 +252,22 @@ const MODULE_GROUPS: ModuleGroupDef[] = [
     subs: [
       {
         key: 'reports_hub',
-        label: 'Reports Hub, Broadcasts & Exports',
+        label: 'Reports Hub, Broadcasts & CSV Exports',
         actions: {
           view: ['notices.read', 'reports.read'],
           create: ['notices.send'],
           edit: ['reports.export', 'exports.sats_kseab'],
           delete: ['notices.send']
+        }
+      },
+      {
+        key: 'govt_setup',
+        label: 'KSEAB / SATS Portal Credentials Setup (Admin)',
+        actions: {
+          view: ['reports.read'],
+          create: ['govt_portal.manage'],
+          edit: ['govt_portal.manage'],
+          delete: ['govt_portal.manage']
         }
       }
     ]
@@ -242,7 +282,7 @@ const MODULE_GROUPS: ModuleGroupDef[] = [
         key: 'parent_portal',
         label: 'Child Status, PIN & Gate Passes',
         actions: {
-          view: ['notices.read', 'attendance.read'],
+          view: ['notices.read', 'attendance.read', 'transport.read', 'events.read'],
           create: ['passes.request'],
           edit: ['passes.request'],
           delete: ['passes.delete']
@@ -255,6 +295,8 @@ const MODULE_GROUPS: ModuleGroupDef[] = [
     label: 'Settings, Roles & Admin',
     screens: [
       'admin.settings.timings_rules',
+      'admin.settings.events',
+      'admin.settings.payment',
       'admin.institutions',
       'admin.branding',
       'admin.roles',
@@ -267,8 +309,18 @@ const MODULE_GROUPS: ModuleGroupDef[] = [
     subs: [
       {
         key: 'timings',
-        label: 'Timings, Rules & Calendar',
+        label: 'Timings & Rules Configuration',
         actions: { view: ['settings.read', 'settings.history'], create: ['settings.update'], edit: ['settings.update'], delete: ['settings.update'] }
+      },
+      {
+        key: 'events_cal',
+        label: 'Event & Holiday Calendar',
+        actions: { view: ['events.read'], create: ['events.manage'], edit: ['events.manage'], delete: ['events.manage'] }
+      },
+      {
+        key: 'payment_cfg',
+        label: 'Payment & Email / SMTP Setup (Admin)',
+        actions: { view: ['settings.read'], create: ['settings.update'], edit: ['settings.update'], delete: ['settings.update'] }
       },
       {
         key: 'branding',
@@ -306,6 +358,8 @@ const MODULE_GROUPS: ModuleGroupDef[] = [
 
 const SUB_TO_SCREEN_MAP: Record<string, string[]> = {
   timings: ['admin.settings.timings_rules'],
+  events_cal: ['admin.settings.events'],
+  payment_cfg: ['admin.settings.payment'],
   branding: ['admin.branding'],
   rbac_roles: ['admin.roles'],
   user_mgmt: ['admin.users'],
@@ -313,7 +367,14 @@ const SUB_TO_SCREEN_MAP: Record<string, string[]> = {
   custom_fields_cfg: ['admin.custom_fields'],
   billing_audit: ['admin.plans', 'admin.audit'],
   admin_dash: ['admin.dashboard', 'admin.institutions'],
-  adm_roster: ['admin.admissions']
+  adm_roster: ['admin.admissions'],
+  transport_view: ['transport.home'],
+  transport_ops: ['transport.home'],
+  transport_admin: ['transport.home'],
+  wallet_ops: ['wallet.manage'],
+  wallet_oversight: ['wallet.manage'],
+  reports_hub: ['reports.hub'],
+  govt_setup: ['reports.hub']
 };
 
 const HOME_OPTIONS = [
@@ -397,8 +458,8 @@ export default function RolesScreen() {
   const [isActive, setIsActive] = useState(true);
   const [platforms, setPlatforms] = useState<Array<'WEB' | 'MOBILE'>>(['WEB', 'MOBILE']);
   const [defaultScreen, setDefaultScreen] = useState<string>('teacher.home');
-  // Track explicit ticked actions by `${sub.key}.${action}` so every View/Create/Edit/Delete toggle stays independent!
-  const [selectedActions, setSelectedActions] = useState<Set<string>>(new Set());
+  // Unified clickable permission set + module screen visibility (every View/Create/Edit/Delete & individual feature stays independent)
+  const [selectedPerms, setSelectedPerms] = useState<Set<string>>(new Set());
   const [selectedScreens, setSelectedScreens] = useState<Set<string>>(new Set());
   const [modalErr, setModalErr] = useState<string | null>(null);
 
@@ -419,19 +480,8 @@ export default function RolesScreen() {
     void load();
   }, [activeInstitution?.id]);
 
-  const computePermsFromActions = (acts: Set<string>): string[] => {
-    const out = new Set<string>();
-    for (const grp of MODULE_GROUPS) {
-      for (const sub of grp.subs) {
-        (['view', 'create', 'edit', 'delete'] as PermAction[]).forEach((a) => {
-          if (acts.has(`${sub.key}.${a}`)) {
-            sub.actions[a].forEach((p) => out.add(p));
-          }
-        });
-      }
-    }
-    return Array.from(out);
-  };
+  const getSubUniquePerms = (sub: SubModuleDef): string[] =>
+    Array.from(new Set((['view', 'create', 'edit', 'delete'] as PermAction[]).flatMap((a) => sub.actions[a])));
 
   const openNewRole = () => {
     setModalErr(null);
@@ -442,7 +492,7 @@ export default function RolesScreen() {
     setIsActive(true);
     setPlatforms(['WEB', 'MOBILE']);
     setDefaultScreen('teacher.home');
-    setSelectedActions(new Set());
+    setSelectedPerms(new Set());
     setSelectedScreens(new Set());
     setModalOpen(true);
   };
@@ -458,28 +508,7 @@ export default function RolesScreen() {
     setDefaultScreen(r.default_screen || (Array.isArray(r.allowed_screens) && r.allowed_screens[0]) || 'teacher.home');
     const perms = new Set<string>(Array.isArray(r.permission_keys) ? r.permission_keys : []);
     const screens = new Set<string>(Array.isArray(r.allowed_screens) ? r.allowed_screens : []);
-    const nextActs = new Set<string>();
-    for (const grp of MODULE_GROUPS) {
-      for (const sub of grp.subs) {
-        const subScreens = SUB_TO_SCREEN_MAP[sub.key] ?? grp.screens;
-        if (subScreens.some((s) => screens.has(s))) {
-          let matchedAny = false;
-          (['view', 'create', 'edit', 'delete'] as PermAction[]).forEach((a) => {
-            const reqs = sub.actions[a];
-            if (reqs.length > 0 && reqs.every((p) => perms.has(p))) {
-              if (grp.key === 'cards_designer' && !screens.has('cards.designer')) return;
-              nextActs.add(`${sub.key}.${a}`);
-              matchedAny = true;
-            }
-          });
-          // Ensure roles like PARENT that already have a screen assigned show ticked View so editing never wipes their portal access
-          if (!matchedAny && grp.key !== 'cards_designer') {
-            nextActs.add(`${sub.key}.view`);
-          }
-        }
-      }
-    }
-    setSelectedActions(nextActs);
+    setSelectedPerms(perms);
     setSelectedScreens(screens);
     setModalOpen(true);
   };
@@ -488,104 +517,143 @@ export default function RolesScreen() {
     setPlatforms((cur) => (cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p]));
   };
 
-  const syncScreensForActions = (acts: Set<string>): Set<string> => {
+  const syncScreensForPerms = (perms: Set<string>, prevScreens: Set<string>): Set<string> => {
     const nextScreens = new Set<string>();
     for (const grp of MODULE_GROUPS) {
       for (const sub of grp.subs) {
-        const anySub = (['view', 'create', 'edit', 'delete'] as PermAction[]).some((a) => acts.has(`${sub.key}.${a}`));
-        if (anySub) {
-          const targets = SUB_TO_SCREEN_MAP[sub.key] ?? grp.screens;
+        const subPerms = getSubUniquePerms(sub);
+        const targets = SUB_TO_SCREEN_MAP[sub.key] ?? grp.screens;
+        const hasPermMatch = subPerms.some((p) => perms.has(p));
+        if (hasPermMatch) {
           targets.forEach((s) => nextScreens.add(s));
         }
       }
     }
+    // Keep explicitly toggled screen if its sub had 0 matching perms yet
+    prevScreens.forEach((s) => {
+      if (s === 'parent.home' && perms.has('passes.request')) nextScreens.add(s);
+    });
     return nextScreens;
   };
 
-  const toggleSubAction = (sub: SubModuleDef, action: PermAction) => {
-    const key = `${sub.key}.${action}`;
-    const next = new Set(selectedActions);
-    // Strictly independent: toggling one action never auto-checks or unchecks View/siblings
-    if (next.has(key)) {
-      next.delete(key);
+  const togglePermKey = (permKeyStr: string, sub: SubModuleDef, grp: ModuleGroupDef) => {
+    const next = new Set(selectedPerms);
+    if (next.has(permKeyStr)) next.delete(permKeyStr);
+    else next.add(permKeyStr);
+    const targets = SUB_TO_SCREEN_MAP[sub.key] ?? grp.screens;
+    const nextScreens = new Set(selectedScreens);
+    if (next.has(permKeyStr)) {
+      targets.forEach((s) => nextScreens.add(s));
     } else {
-      next.add(key);
+      const stillActiveInScreen = targets.some((t) =>
+        MODULE_GROUPS.some((g) =>
+          g.subs.some(
+            (sb) =>
+              (SUB_TO_SCREEN_MAP[sb.key] ?? g.screens).includes(t) &&
+              getSubUniquePerms(sb).some((p) => next.has(p))
+          )
+        )
+      );
+      if (!stillActiveInScreen) targets.forEach((s) => nextScreens.delete(s));
     }
-    setSelectedActions(next);
-    setSelectedScreens(syncScreensForActions(next));
+    setSelectedPerms(next);
+    setSelectedScreens(nextScreens);
   };
 
-  const toggleSubAll = (sub: SubModuleDef) => {
-    const actions: PermAction[] = ['view', 'create', 'edit', 'delete'];
-    const allOn = actions.every((a) => selectedActions.has(`${sub.key}.${a}`));
-    const next = new Set(selectedActions);
-    actions.forEach((a) => (allOn ? next.delete(`${sub.key}.${a}`) : next.add(`${sub.key}.${a}`)));
-    setSelectedActions(next);
-    setSelectedScreens(syncScreensForActions(next));
+  const toggleSubAction = (sub: SubModuleDef, grp: ModuleGroupDef, action: PermAction) => {
+    const reqs = sub.actions[action];
+    if (reqs.length === 0) return;
+    const allOn = reqs.every((p) => selectedPerms.has(p));
+    const next = new Set(selectedPerms);
+    reqs.forEach((p) => (allOn ? next.delete(p) : next.add(p)));
+    const nextScreens = new Set(selectedScreens);
+    const targets = SUB_TO_SCREEN_MAP[sub.key] ?? grp.screens;
+    if (!allOn) {
+      targets.forEach((s) => nextScreens.add(s));
+    } else {
+      const stillAny = getSubUniquePerms(sub).some((p) => next.has(p));
+      if (!stillAny) {
+        targets.forEach((t) => {
+          const otherNeeds = MODULE_GROUPS.some((g) =>
+            g.subs.some(
+              (sb) =>
+                sb.key !== sub.key &&
+                (SUB_TO_SCREEN_MAP[sb.key] ?? g.screens).includes(t) &&
+                getSubUniquePerms(sb).some((p) => next.has(p))
+            )
+          );
+          if (!otherNeeds) nextScreens.delete(t);
+        });
+      }
+    }
+    setSelectedPerms(next);
+    setSelectedScreens(nextScreens);
+  };
+
+  const toggleSubAll = (sub: SubModuleDef, grp: ModuleGroupDef) => {
+    const allPerms = getSubUniquePerms(sub);
+    const allOn = allPerms.length > 0 && allPerms.every((p) => selectedPerms.has(p));
+    const next = new Set(selectedPerms);
+    allPerms.forEach((p) => (allOn ? next.delete(p) : next.add(p)));
+    setSelectedPerms(next);
+    setSelectedScreens(syncScreensForPerms(next, selectedScreens));
   };
 
   const toggleGroupAll = (grp: ModuleGroupDef) => {
-    const actions: PermAction[] = ['view', 'create', 'edit', 'delete'];
-    const allOn = grp.subs.every((sub) => actions.every((a) => selectedActions.has(`${sub.key}.${a}`)));
-    const next = new Set(selectedActions);
-    for (const sub of grp.subs) {
-      actions.forEach((a) => (allOn ? next.delete(`${sub.key}.${a}`) : next.add(`${sub.key}.${a}`)));
-    }
-    setSelectedActions(next);
-    setSelectedScreens(syncScreensForActions(next));
+    const allPerms = Array.from(new Set(grp.subs.flatMap(getSubUniquePerms)));
+    const allOn = allPerms.length > 0 && allPerms.every((p) => selectedPerms.has(p));
+    const next = new Set(selectedPerms);
+    allPerms.forEach((p) => (allOn ? next.delete(p) : next.add(p)));
+    setSelectedPerms(next);
+    setSelectedScreens(syncScreensForPerms(next, selectedScreens));
   };
 
-  const applyPreset = (preset: 'MOBILE_ONLY' | 'WEB_ONLY' | 'TEACHER_QR' | 'PRINCIPAL' | 'ALL' | 'CLEAR') => {
+  const applyPreset = (preset: 'MOBILE_ONLY' | 'WEB_ONLY' | 'TEACHER_QR' | 'BUS_DRIVER' | 'PRINCIPAL' | 'ALL' | 'CLEAR') => {
     const next = new Set<string>();
+    const nextScreens = new Set<string>();
     if (preset === 'CLEAR') {
-      setSelectedActions(next);
-      setSelectedScreens(new Set());
+      setSelectedPerms(next);
+      setSelectedScreens(nextScreens);
       return;
     }
     if (preset === 'ALL') {
-      MODULE_GROUPS.forEach((g) => g.subs.forEach((s) => (['view', 'create', 'edit', 'delete'] as PermAction[]).forEach((a) => next.add(`${s.key}.${a}`))));
+      MODULE_GROUPS.forEach((g) => {
+        g.screens.forEach((s) => nextScreens.add(s));
+        g.subs.forEach((sb) => getSubUniquePerms(sb).forEach((p) => next.add(p)));
+      });
       setPlatforms(['WEB', 'MOBILE']);
-      setSelectedActions(next);
-      setSelectedScreens(syncScreensForActions(next));
+      setSelectedPerms(next);
+      setSelectedScreens(nextScreens);
       return;
     }
     if (preset === 'MOBILE_ONLY') {
       setPlatforms(['MOBILE']);
-      ['gate_scan', 'facility_scan', 'gate_passes'].forEach((k) => {
-        next.add(`${k}.view`);
-        next.add(`${k}.create`);
-        next.add(`${k}.edit`);
-      });
+      ['cards.read', 'settings.read', 'scanner.gate_entry', 'scanner.gate_exit', 'passes.read', 'passes.forgotten_issue', 'cards.temp_issue'].forEach((p) => next.add(p));
+      ['scanner.main', 'passes.manage'].forEach((s) => nextScreens.add(s));
       setDefaultScreen('scanner.main');
+    } else if (preset === 'BUS_DRIVER') {
+      setPlatforms(['MOBILE', 'WEB']);
+      ['transport.read', 'transport.operate', 'scanner.bus'].forEach((p) => next.add(p));
+      nextScreens.add('transport.home');
+      setDefaultScreen('transport.home');
     } else if (preset === 'WEB_ONLY') {
       setPlatforms(['WEB']);
-      ['admin_dash', 'reports_hub', 'timings', 'branding', 'rbac_roles', 'user_mgmt', 'routing_cfg', 'custom_fields_cfg', 'billing_audit', 'card_design'].forEach((k) => {
-        next.add(`${k}.view`);
-        next.add(`${k}.create`);
-        next.add(`${k}.edit`);
-      });
+      ['institutions.read', 'reports.read', 'notices.read', 'notices.send', 'reports.export', 'exports.sats_kseab', 'govt_portal.manage', 'settings.read', 'settings.history', 'settings.update', 'events.read', 'events.manage', 'branding.read', 'branding.update', 'roles.read', 'roles.manage', 'users.read', 'users.manage', 'users.reset_password', 'routing.read', 'routing.manage', 'custom_fields.read', 'custom_fields.manage', 'consents.read', 'consents.manage', 'billing.read', 'audit.read', 'devices.read', 'devices.manage', 'cards.read', 'cards.design', 'cards.issue'].forEach((p) => next.add(p));
+      ['admin.dashboard', 'reports.hub', 'admin.settings.timings_rules', 'admin.settings.events', 'admin.settings.payment', 'admin.branding', 'admin.roles', 'admin.users', 'admin.routing', 'admin.custom_fields', 'admin.plans', 'admin.audit', 'cards.designer'].forEach((s) => nextScreens.add(s));
       setDefaultScreen('admin.dashboard');
     } else if (preset === 'TEACHER_QR') {
       setPlatforms(['WEB', 'MOBILE']);
-      // Notice: NO ID Card Designer (`card_design`) included for Teacher!
-      ['class_roll', 'gate_scan', 'gate_passes', 'leave_sub'].forEach((k) => {
-        next.add(`${k}.view`);
-        next.add(`${k}.create`);
-      });
-      next.add('class_roll.edit');
-      next.add('reports_hub.view');
+      ['attendance.read', 'attendance.mark', 'passes.read', 'passes.request', 'leave.read', 'leave.request', 'availability.toggle', 'cards.read', 'scanner.gate_entry', 'scanner.gate_exit', 'notices.read', 'reports.read', 'transport.read', 'events.read'].forEach((p) => next.add(p));
+      ['teacher.home', 'attendance.roll', 'scanner.main', 'passes.manage', 'leave.manage', 'reports.hub', 'transport.home', 'admin.settings.events'].forEach((s) => nextScreens.add(s));
       setDefaultScreen('teacher.home');
     } else if (preset === 'PRINCIPAL') {
       setPlatforms(['WEB', 'MOBILE']);
-      ['principal_cmd', 'class_roll', 'gate_scan', 'gate_passes', 'leave_sub', 'transport_ops', 'reports_hub', 'timings'].forEach((k) => {
-        next.add(`${k}.view`);
-        next.add(`${k}.create`);
-        next.add(`${k}.edit`);
-      });
+      ['institutions.read', 'reports.read', 'reports.export', 'notices.read', 'notices.send', 'attendance.read', 'attendance.unlock', 'passes.read', 'passes.approve_final', 'leave.read', 'leave.approve', 'leave.substitute_assign', 'availability.toggle', 'transport.read', 'events.read', 'settings.read', 'settings.history', 'audit.read', 'devices.read'].forEach((p) => next.add(p));
+      ['principal.home', 'attendance.roll', 'passes.manage', 'leave.manage', 'transport.home', 'reports.hub', 'admin.settings.events', 'admin.audit'].forEach((s) => nextScreens.add(s));
       setDefaultScreen('principal.home');
     }
-    setSelectedActions(next);
-    setSelectedScreens(syncScreensForActions(next));
+    setSelectedPerms(next);
+    setSelectedScreens(nextScreens);
   };
 
   const saveRole = async () => {
@@ -606,7 +674,7 @@ export default function RolesScreen() {
     }
     setSaving(true);
     try {
-      const permKeys = computePermsFromActions(selectedActions);
+      const permKeys = Array.from(selectedPerms);
       const screens = Array.from(selectedScreens);
       const payload: Record<string, any> = {
         institution_id: activeInstitution?.id ?? null,
@@ -676,7 +744,7 @@ export default function RolesScreen() {
     });
   }, [roles, platformFilter, searchQ]);
 
-  const totalPermsSelected = selectedActions.size;
+  const totalPermsSelected = selectedPerms.size;
 
   return (
     <AppShell
@@ -872,9 +940,10 @@ export default function RolesScreen() {
               <Text style={styles.sectionLbl}>Module &amp; Action Permissions</Text>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                 {[
-                  { k: 'MOBILE_ONLY' as const, label: 'Mobile Only Preset' },
-                  { k: 'WEB_ONLY' as const, label: 'Web Only' },
+                  { k: 'MOBILE_ONLY' as const, label: 'Mobile Guard Preset' },
+                  { k: 'WEB_ONLY' as const, label: 'Web Admin Preset' },
                   { k: 'TEACHER_QR' as const, label: 'Teacher + QR Scan' },
+                  { k: 'BUS_DRIVER' as const, label: '🚌 Bus Driver' },
                   { k: 'PRINCIPAL' as const, label: 'Principal' },
                   { k: 'ALL' as const, label: 'Select all' },
                   { k: 'CLEAR' as const, label: 'Clear' }
@@ -886,19 +955,16 @@ export default function RolesScreen() {
               </View>
 
               <Text style={{ fontSize: 12, color: '#64748B' }}>
-                Tick each piece separately. View, create, edit, and delete apply independently — nothing is hardcoded.
+                Tick View / Create / Edit / Delete or tap any individual feature permission chip below. View-only roles never see Admin edit/add forms.
               </Text>
 
               {/* Hierarchical Module Permission Cards */}
               <View style={{ gap: 10 }}>
                 {MODULE_GROUPS.map((grp) => {
-                  const totalGrpActions = grp.subs.length * 4;
-                  const onGrpActions = grp.subs.reduce(
-                    (sum, sub) => sum + (['view', 'create', 'edit', 'delete'] as PermAction[]).filter((a) => selectedActions.has(`${sub.key}.${a}`)).length,
-                    0
-                  );
-                  const allGrpOn = onGrpActions === totalGrpActions;
-                  const someGrpOn = onGrpActions > 0 && !allGrpOn;
+                  const grpPerms = Array.from(new Set(grp.subs.flatMap(getSubUniquePerms)));
+                  const onGrpPerms = grpPerms.filter((p) => selectedPerms.has(p)).length;
+                  const allGrpOn = grpPerms.length > 0 && onGrpPerms === grpPerms.length;
+                  const someGrpOn = onGrpPerms > 0 && !allGrpOn;
                   return (
                     <View key={grp.key} style={styles.permGroupCard}>
                       <View style={styles.permGroupHead}>
@@ -911,7 +977,7 @@ export default function RolesScreen() {
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
                           {someGrpOn ? (
                             <Text style={{ fontSize: 11, fontWeight: '700', color: '#0D9488' }}>
-                              {onGrpActions}/{totalGrpActions} partial
+                              {onGrpPerms}/{grpPerms.length} perms
                             </Text>
                           ) : null}
                           {grp.badge ? (
@@ -922,42 +988,66 @@ export default function RolesScreen() {
                           <Text style={{ fontSize: 11.5, color: '#64748B' }}>(select all)</Text>
                         </View>
                       </View>
-                      <View style={{ paddingLeft: 18, paddingTop: 6, gap: 8 }}>
+                      <View style={{ paddingLeft: 18, paddingTop: 6, gap: 10 }}>
                         {grp.subs.map((sub) => {
-                          const onSubActions = (['view', 'create', 'edit', 'delete'] as PermAction[]).filter((a) =>
-                            selectedActions.has(`${sub.key}.${a}`)
-                          ).length;
-                          const allSubOn = onSubActions === 4;
-                          const someSubOn = onSubActions > 0 && !allSubOn;
+                          const subPerms = getSubUniquePerms(sub);
+                          const onSubPerms = subPerms.filter((p) => selectedPerms.has(p)).length;
+                          const allSubOn = subPerms.length > 0 && onSubPerms === subPerms.length;
+                          const someSubOn = onSubPerms > 0 && !allSubOn;
+                          const actionList: Array<{ key: PermAction; label: string }> = [
+                            { key: 'view', label: 'View' },
+                            { key: 'create', label: 'Create' },
+                            { key: 'edit', label: 'Edit' },
+                            { key: 'delete', label: 'Delete' }
+                          ];
                           return (
-                            <View key={sub.key} style={{ borderLeftWidth: 2, borderColor: '#E2E8F0', paddingLeft: 10 }}>
+                            <View key={sub.key} style={{ borderLeftWidth: 2, borderColor: '#E2E8F0', paddingLeft: 10, gap: 4 }}>
                               <Checkbox
                                 checked={allSubOn}
                                 indeterminate={someSubOn}
-                                label={`${sub.label}${someSubOn ? ` (${onSubActions}/4)` : ''}`}
-                                onPress={() => toggleSubAll(sub)}
+                                label={`${sub.label}${someSubOn ? ` (${onSubPerms}/${subPerms.length})` : ''}`}
+                                onPress={() => toggleSubAll(sub, grp)}
                               />
-                              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 14, paddingLeft: 22, paddingTop: 2 }}>
-                                <Checkbox
-                                  checked={selectedActions.has(`${sub.key}.view`)}
-                                  label="View"
-                                  onPress={() => toggleSubAction(sub, 'view')}
-                                />
-                                <Checkbox
-                                  checked={selectedActions.has(`${sub.key}.create`)}
-                                  label="Create"
-                                  onPress={() => toggleSubAction(sub, 'create')}
-                                />
-                                <Checkbox
-                                  checked={selectedActions.has(`${sub.key}.edit`)}
-                                  label="Edit"
-                                  onPress={() => toggleSubAction(sub, 'edit')}
-                                />
-                                <Checkbox
-                                  checked={selectedActions.has(`${sub.key}.delete`)}
-                                  label="Delete"
-                                  onPress={() => toggleSubAction(sub, 'delete')}
-                                />
+                              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 14, paddingLeft: 22 }}>
+                                {actionList.map((a) => {
+                                  const reqs = sub.actions[a.key];
+                                  if (reqs.length === 0) return null;
+                                  const onCount = reqs.filter((p) => selectedPerms.has(p)).length;
+                                  return (
+                                    <Checkbox
+                                      key={a.key}
+                                      checked={onCount === reqs.length}
+                                      indeterminate={onCount > 0 && onCount < reqs.length}
+                                      label={a.label}
+                                      onPress={() => toggleSubAction(sub, grp, a.key)}
+                                    />
+                                  );
+                                })}
+                              </View>
+                              {/* Individual clickable feature / permission chips */}
+                              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5, paddingLeft: 22, paddingTop: 2 }}>
+                                {subPerms.map((pKey) => {
+                                  const activeChip = selectedPerms.has(pKey);
+                                  return (
+                                    <Pressable
+                                      key={`${sub.key}-${pKey}`}
+                                      onPress={() => togglePermKey(pKey, sub, grp)}
+                                      style={{
+                                        paddingHorizontal: 8,
+                                        paddingVertical: 3,
+                                        borderRadius: 999,
+                                        borderWidth: 1,
+                                        borderColor: activeChip ? '#0D9488' : '#CBD5E1',
+                                        backgroundColor: activeChip ? '#ECFDF5' : '#F8FAFC'
+                                      }}
+                                    >
+                                      <Text style={{ fontSize: 10.5, fontWeight: '700', color: activeChip ? '#065F46' : '#64748B' }}>
+                                        {activeChip ? '✓ ' : '+ '}
+                                        {pKey}
+                                      </Text>
+                                    </Pressable>
+                                  );
+                                })}
                               </View>
                             </View>
                           );

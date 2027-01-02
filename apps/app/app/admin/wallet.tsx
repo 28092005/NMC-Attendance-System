@@ -95,9 +95,10 @@ export default function WalletMessScreen() {
   const scrollRef = useRef<ScrollView>(null);
   const transactYRef = useRef<number>(0);
 
-  const isAdminOversight = Boolean(user?.isTenantAdmin || user?.isUnitAdmin);
-  const isVendor = !isAdminOversight && (hasPermission('scanner.mess') || hasPermission('scanner.canteen') || hasPermission('scanner.bus'));
-  const canSetLimit = hasPermission('users.manage') || hasPermission('attendance.unlock') || isAdminOversight;
+  const isAdminOversight = Boolean(user?.isSuperAdmin || user?.isTenantAdmin || user?.isUnitAdmin || hasPermission('wallet.oversight'));
+  const isVendor = !isAdminOversight && (hasPermission('scanner.mess') || hasPermission('scanner.canteen'));
+  const canSetLimit = isAdminOversight || hasPermission('users.manage') || hasPermission('wallet.oversight');
+  const canConfigureMealPlan = isAdminOversight || hasPermission('mess.manage');
 
   const [wallets, setWallets] = useState<any[]>([]);
   const [txns, setTxns] = useState<any[]>([]);
@@ -569,7 +570,7 @@ export default function WalletMessScreen() {
       subtitle="Scan Student ID QR → Visual Photo Check → Student enters secret PIN → Atomic Deduction & Receipt"
       headerRight={
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-          {hasPermission('scanner.mess') || canSetLimit ? (
+          {canConfigureMealPlan ? (
             <Button
               label={showMealPlanPanel ? 'Close Meal Plan' : `🍽 Meal Plan (${mealPlan.meals_per_day}/day)`}
               variant="outline"
@@ -842,16 +843,24 @@ export default function WalletMessScreen() {
                 </View>
               ) : (
                 <View style={{ gap: 10, padding: 12, borderRadius: 10, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0' }}>
-                  <Text style={{ fontWeight: '800', color: '#0F2747' }}>Admin Oversight Controls (No Self-Transactions Allowed)</Text>
-                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end' }}>
-                    <View style={{ width: 220 }}>
-                      <NumberField label="Daily Canteen Limit (₹)" value={newLimitInr} onChange={setNewLimitInr} />
-                    </View>
-                    <View style={{ marginBottom: 12, flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                      <Button label="Save Daily Limit" variant="primary" loading={busy} onPress={saveDailyLimit} />
-                      <Button label="Force Parent PIN Reset" variant="danger" loading={busy} onPress={forcePinReset} />
-                    </View>
-                  </View>
+                  {canSetLimit ? (
+                    <>
+                      <Text style={{ fontWeight: '800', color: '#0F2747' }}>Admin Oversight Controls (No Self-Transactions Allowed)</Text>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, alignItems: 'flex-end' }}>
+                        <View style={{ width: 220 }}>
+                          <NumberField label="Daily Canteen Limit (₹)" value={newLimitInr} onChange={setNewLimitInr} />
+                        </View>
+                        <View style={{ marginBottom: 12, flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                          <Button label="Save Daily Limit" variant="primary" loading={busy} onPress={saveDailyLimit} />
+                          <Button label="Force Parent PIN Reset" variant="danger" loading={busy} onPress={forcePinReset} />
+                        </View>
+                      </View>
+                    </>
+                  ) : (
+                    <Text style={{ fontSize: 12.5, color: '#64748B' }}>
+                      View-only access: Student wallet balances and canteen limits can only be updated by an Admin.
+                    </Text>
+                  )}
                 </View>
               )}
             </Card>

@@ -94,7 +94,8 @@ export function BrandingPreviewEditor({
   docCount = 0,
   onSave,
   saveLabel = 'Save & Apply Branding',
-  saving = false
+  saving = false,
+  readOnly = false
 }: {
   orgName: string;
   orgShortName?: string | null;
@@ -111,6 +112,7 @@ export function BrandingPreviewEditor({
   onSave: () => void;
   saveLabel?: string;
   saving?: boolean;
+  readOnly?: boolean;
 }) {
   const logoUrl = value.logo_object_key
     ? `${API_BASE_URL}/api/v1/branding/asset?key=${encodeURIComponent(value.logo_object_key)}`
@@ -131,6 +133,7 @@ export function BrandingPreviewEditor({
   return (
     <View style={styles.columns}>
       {/* LEFT: Identical Controls for Both Admin and Super Admin */}
+      {!readOnly ? (
       <View style={styles.leftCol}>
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 10 }}>
           <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>1. Identity, Logo, Favicon & Documents</Text>
@@ -380,6 +383,7 @@ export function BrandingPreviewEditor({
           <Button label={saveLabel} variant="accent" size="lg" loading={saving} onPress={onSave} />
         </View>
       </View>
+      ) : null}
 
       {/* RIGHT: Identical Live Browser Tab + Portal Welcome/Login Preview */}
       <View style={styles.rightCol}>

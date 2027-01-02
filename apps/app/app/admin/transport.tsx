@@ -195,7 +195,7 @@ export default function TransportScreen() {
         apiRequest<any>(`/api/v1/transport/routes${qs}`),
         apiRequest<any>(`/api/v1/transport/boardings${qs}`),
         apiRequest<any>(`/api/v1/people-lookup${qs}`).catch(() => ({ items: [] })),
-        apiRequest<any>(`/api/v1/staff-directory${qs}`).catch(() => ({ items: [] }))
+        apiRequest<any>(`/api/v1/staff-directory${qs}&roleFilter=DRIVER`).catch(() => ({ items: [] }))
       ]);
       setRoutes(rRes.items ?? []);
       setBoardings(bRes.items ?? []);
@@ -438,7 +438,26 @@ export default function TransportScreen() {
     }
   };
 
-  const canManage = hasPermission('scanner.bus') || hasPermission('settings.update');
+  const isTransportAdmin = Boolean(
+    user?.isSuperAdmin ||
+    user?.isTenantAdmin ||
+    user?.isUnitAdmin ||
+    hasPermission('transport.manage') ||
+    hasPermission('institutions.update')
+  );
+  const canOperateBus = Boolean(
+    isTransportAdmin ||
+    hasPermission('scanner.bus') ||
+    hasPermission('transport.operate')
+  );
+  const driverHasOwnRoute = routes.some((x) => x.driver_user_id && x.driver_user_id === user?.id);
+  const canOperateRoute = (r: any): boolean => {
+    if (isTransportAdmin) return true;
+    if (!canOperateBus) return false;
+    if (driverHasOwnRoute) return r.driver_user_id === user?.id;
+    return !r.driver_user_id || r.driver_user_id === user?.id;
+  };
+  const operatedRoutes = routes.filter(canOperateRoute);
 
   return (
     <AppShell
@@ -468,7 +487,7 @@ export default function TransportScreen() {
             <View style={{ padding: 14, borderRadius: 10, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', alignItems: 'center', gap: 4 }}>
               <Text style={{ fontSize: 14, fontWeight: '800', color: '#0F2747' }}>🚌 No Active Bus Routes for {activeInstitution?.name ?? 'this unit'}</Text>
               <Text style={{ color: '#64748B', fontSize: 12.5, textAlign: 'center' }}>
-                {canManage ? 'Use "Add New Bus Route" below to create routes and enable live GPS tracking.' : 'Live GPS tracking will appear here once transport routes are added.'}
+                {isTransportAdmin ? 'Use "Add New Bus Route" below to create routes and enable live GPS tracking.' : 'Live GPS tracking will appear here once transport routes are added.'}
               </Text>
             </View>
           ) : (
@@ -501,7 +520,7 @@ export default function TransportScreen() {
                     variant="outline"
                     onPress={() => setExpandedMapId((cur) => (cur === r.id ? null : r.id))}
                   />
-                  {canManage ? (
+                  {canOperateRoute(r) ? (
                     <>
                       <Button
                         label={trackingRouteId === r.id ? '⏹ Stop Live GPS' : '📍 Start Live GPS'}
@@ -509,26 +528,28 @@ export default function TransportScreen() {
                         onPress={() => toggleLiveGps(r)}
                       />
                       <Button label="📡 Send Pin Now" variant="outline" onPress={() => sendPinOnce(r)} />
-                      <Button
-                        label={bindRouteId === r.id ? 'Close Binding' : '⚙ Bind Driver / Device'}
-                        variant="outline"
-                        onPress={() => {
-                          if (bindRouteId === r.id) {
-                            setBindRouteId(null);
-                          } else {
-                            setBindRouteId(r.id);
-                            setBindDriverUserId(r.driver_user_id ?? null);
-                            setBindDeviceId(r.gps_device_id ?? '');
-                          }
-                        }}
-                      />
                       <Button label="On Time" variant="outline" onPress={() => updateRouteStatus(r.id, 'ON_TIME')} />
                       <Button label="Report Delay" variant="danger" onPress={() => setDelayTarget(r)} />
                     </>
                   ) : null}
+                  {isTransportAdmin ? (
+                    <Button
+                      label={bindRouteId === r.id ? 'Close Binding' : '⚙ Bind Driver / Device'}
+                      variant="outline"
+                      onPress={() => {
+                        if (bindRouteId === r.id) {
+                          setBindRouteId(null);
+                        } else {
+                          setBindRouteId(r.id);
+                          setBindDriverUserId(r.driver_user_id ?? null);
+                          setBindDeviceId(r.gps_device_id ?? '');
+                        }
+                      }}
+                    />
+                  ) : null}
                 </View>
 
-                {bindRouteId === r.id ? (
+                {isTransportAdmin && bindRouteId === r.id ? (
                   <View style={{ width: '100%', padding: 12, borderRadius: 10, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#CBD5E1', gap: 8 }}>
                     <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#0F2747' }}>
                       Per-Bus GPS Hardware &amp; Driver Binding ({r.route_code})
@@ -542,7 +563,7 @@ export default function TransportScreen() {
                       onChangeText={setBindDeviceId}
                       placeholder={`e.g. BUS-${r.route_code}-DEV`}
                     />
-                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#334155' }}>Assigned Driver Login:</Text>
+                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#334155' }}>Assigned Bus Driver Login (Bus Driver role only):</Text>
                     <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                       <Pressable
                         onPress={() => setBindDriverUserId(null)}
@@ -557,11 +578,16 @@ export default function TransportScreen() {
                           style={[styles.chip, bindDriverUserId === st.id && { backgroundColor: '#0D9488', borderColor: '#0D9488' }]}
                         >
                           <Text style={{ fontSize: 11.5, fontWeight: '700', color: bindDriverUserId === st.id ? '#FFFFFF' : '#334155' }}>
-                            {st.full_name} (@{st.username})
+                            🚌 {st.full_name} (@{st.username})
                           </Text>
                         </Pressable>
                       ))}
                     </View>
+                    {staffList.length === 0 ? (
+                      <Text style={{ fontSize: 11.5, color: '#B45309' }}>
+                        No active Bus Driver accounts found in this unit. Create or assign a user with the Bus Driver role in Users &amp; Resets.
+                      </Text>
+                    ) : null}
                     {r.gps_ingest_key ? (
                       <View style={{ padding: 10, borderRadius: 8, backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#6EE7B7', gap: 3 }}>
                         <Text style={{ fontSize: 11, fontWeight: '800', color: '#065F46' }}>
@@ -607,7 +633,7 @@ export default function TransportScreen() {
           </Card>
         ) : null}
 
-        {canManage && routes.length > 0 ? (
+        {canOperateBus && operatedRoutes.length > 0 ? (
           <Card style={{ borderColor: '#0D9488', borderWidth: 1.5 }}>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 6 }}>
               <Text style={[styles.secTitle, { marginBottom: 0 }]}>📷 Bus QR Boarding Scanner (Automatic Parent Alerts)</Text>
@@ -621,7 +647,7 @@ export default function TransportScreen() {
               Students scan their ID card QR inside the bus on Pickup &amp; Drop. Linked Parents immediately receive a 🔔 Bell alert!
             </Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
-              {routes.map((r) => (
+              {operatedRoutes.map((r) => (
                 <Pressable
                   key={r.id}
                   onPress={() => setSelRouteId(r.id)}
@@ -689,11 +715,11 @@ export default function TransportScreen() {
           </View>
         </Modal>
 
-        {canManage && routes.length > 0 && people.length > 0 ? (
+        {canOperateBus && operatedRoutes.length > 0 && people.length > 0 ? (
           <Card>
             <Text style={styles.secTitle}>Manual Backup: Log Pickup / Drop Boarding</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
-              {routes.map((r) => (
+              {operatedRoutes.map((r) => (
                 <Pressable
                   key={r.id}
                   onPress={() => setSelRouteId(r.id)}
@@ -744,7 +770,7 @@ export default function TransportScreen() {
           )}
         </Card>
 
-        {canManage ? (
+        {isTransportAdmin ? (
           <Card>
             <Text style={styles.secTitle}>Add New Bus Route</Text>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10 }}>
@@ -757,30 +783,33 @@ export default function TransportScreen() {
               <View style={{ flex: 1, minWidth: 190 }}><PhoneField label="Driver Phone" required value={driverPhone} onChangeDigits={setDriverPhone} /></View>
             </View>
             <FormField label="Bus GPS Device / Tablet ID (Optional, Unique per Bus)" value={gpsDeviceId} onChangeText={setGpsDeviceId} placeholder="e.g. BUS-02-TRACKER" />
-            {staffList.length > 0 ? (
-              <View style={{ marginBottom: 10, gap: 6 }}>
-                <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155' }}>Bind Driver Login (Optional):</Text>
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            <View style={{ marginBottom: 10, gap: 6 }}>
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155' }}>Bind Bus Driver Login (Bus Driver role only, Optional):</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                <Pressable
+                  onPress={() => setDriverUserId(null)}
+                  style={[styles.chip, driverUserId === null && { backgroundColor: '#475569', borderColor: '#475569' }]}
+                >
+                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: driverUserId === null ? '#FFFFFF' : '#334155' }}>None</Text>
+                </Pressable>
+                {staffList.map((st) => (
                   <Pressable
-                    onPress={() => setDriverUserId(null)}
-                    style={[styles.chip, driverUserId === null && { backgroundColor: '#475569', borderColor: '#475569' }]}
+                    key={`add-drv-${st.id}`}
+                    onPress={() => setDriverUserId(st.id)}
+                    style={[styles.chip, driverUserId === st.id && { backgroundColor: '#0D9488', borderColor: '#0D9488' }]}
                   >
-                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: driverUserId === null ? '#FFFFFF' : '#334155' }}>None</Text>
+                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: driverUserId === st.id ? '#FFFFFF' : '#334155' }}>
+                      🚌 {st.full_name} (@{st.username})
+                    </Text>
                   </Pressable>
-                  {staffList.slice(0, 12).map((st) => (
-                    <Pressable
-                      key={`add-drv-${st.id}`}
-                      onPress={() => setDriverUserId(st.id)}
-                      style={[styles.chip, driverUserId === st.id && { backgroundColor: '#0D9488', borderColor: '#0D9488' }]}
-                    >
-                      <Text style={{ fontSize: 11.5, fontWeight: '700', color: driverUserId === st.id ? '#FFFFFF' : '#334155' }}>
-                        {st.full_name} (@{st.username})
-                      </Text>
-                    </Pressable>
-                  ))}
-                </View>
+                ))}
               </View>
-            ) : null}
+              {staffList.length === 0 ? (
+                <Text style={{ fontSize: 11.5, color: '#64748B' }}>
+                  No users with the Bus Driver role yet — you can bind a driver later via ⚙ Bind Driver / Device.
+                </Text>
+              ) : null}
+            </View>
             <FormField label="Stops (comma-separated)" value={stopsText} onChangeText={setStopsText} placeholder="Stop A, Stop B, Campus Gate" />
             <Button label="Create Route" variant="primary" onPress={addRoute} />
           </Card>

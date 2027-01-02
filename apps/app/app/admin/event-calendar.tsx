@@ -58,8 +58,15 @@ const prettyTypeLabel = (code: string) =>
 
 export default function EventCalendarScreen() {
   const { width } = useWindowDimensions();
-  const { activeInstitution } = useAuth();
+  const { activeInstitution, user, hasPermission } = useAuth();
   const { theme } = useTheme();
+  const canEditEvents = Boolean(
+    user?.isSuperAdmin ||
+    user?.isTenantAdmin ||
+    user?.isUnitAdmin ||
+    hasPermission('events.manage') ||
+    hasPermission('settings.update')
+  );
   const scrollRef = useRef<ScrollView>(null);
 
   const monthWidth: any =
@@ -289,7 +296,9 @@ export default function EventCalendarScreen() {
       subtitle={activeInstitution ? `${activeInstitution.name} · Academic & Holiday Events (${calYear})` : 'Select an institution unit'}
       scrollRef={scrollRef}
       headerRight={
-        <Button label={isEditingExisting ? 'Update Event' : 'Save Event'} variant="accent" loading={saving} onPress={saveEvent} />
+        canEditEvents ? (
+          <Button label={isEditingExisting ? 'Update Event' : 'Save Event'} variant="accent" loading={saving} onPress={saveEvent} />
+        ) : undefined
       }
     >
       {err ? <Banner message={err} tone="error" /> : null}
@@ -298,7 +307,7 @@ export default function EventCalendarScreen() {
         <LoadingView label="Loading full-year calendar..." />
       ) : (
         <>
-          {/* Clean Year Stepper + Auto-Fill Toolbar */}
+          {/* Clean Year Stepper + Admin-only Auto-Fill Toolbar */}
           <Card style={styles.toolbarCard}>
             <View style={styles.toolbarLeft}>
               <Pressable onPress={() => setCalYear((y) => y - 1)} style={styles.yearBtn}>
@@ -312,10 +321,13 @@ export default function EventCalendarScreen() {
               </Pressable>
               <Badge label={`${yearEvents.length} event(s)`} color={theme.accent} />
             </View>
-            <Button label={`Auto-Fill ${calYear} Year Events`} variant="outline" onPress={() => autoFillYear(calYear)} />
+            {canEditEvents ? (
+              <Button label={`Auto-Fill ${calYear} Year Events`} variant="outline" onPress={() => autoFillYear(calYear)} />
+            ) : null}
           </Card>
 
-          {/* Add / Edit Event Form Card */}
+          {/* Add / Edit Event Form Card — Admin / Events Manager ONLY */}
+          {canEditEvents ? (
           <Card style={isEditingExisting ? { borderColor: '#0D9488', borderWidth: 2 } : undefined}>
             <View style={styles.cardHeader}>
               <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
@@ -453,6 +465,7 @@ export default function EventCalendarScreen() {
               </View>
             </View>
           </Card>
+          ) : null}
 
           {/* Balanced 12-Month Full-Year Calendar Grid */}
           <Card>
@@ -460,7 +473,9 @@ export default function EventCalendarScreen() {
               <View>
                 <Text style={styles.secTitle}>Full-Year Calendar — {calYear}</Text>
                 <Text style={{ fontSize: 12, color: theme.mutedText, marginTop: 2 }}>
-                  Tap any day cell below to add or edit that date&apos;s event.
+                  {canEditEvents
+                    ? "Tap any day cell below to add or edit that date's event."
+                    : 'Tap any highlighted date to view event details (view-only mode).'}
                 </Text>
               </View>
               <View style={styles.legendRow}>
@@ -513,6 +528,12 @@ export default function EventCalendarScreen() {
                           <Pressable
                             key={iso}
                             onPress={() => {
+                              if (!canEditEvents) {
+                                if (ev) {
+                                  setToast(`${toIsoDate(ev.holiday_date)}: ${ev.name} (${ev.disable_scanning ? 'Scan Blocked' : 'Scan Allowed'})`);
+                                }
+                                return;
+                              }
                               if (ev) {
                                 openEditFormFor(ev);
                               } else {
@@ -615,14 +636,16 @@ export default function EventCalendarScreen() {
                         color={h.disable_scanning ? '#DC2626' : '#16A34A'}
                       />
                     </View>
-                    <View style={styles.colActions}>
-                      <Pressable onPress={() => openEditFormFor(h)} style={styles.rowBtn}>
-                        <Text style={{ color: '#0F2747', fontWeight: '700', fontSize: 12 }}>Edit</Text>
-                      </Pressable>
-                      <Pressable onPress={() => deleteEvent(h.id)} style={[styles.rowBtn, { borderColor: '#FCA5A5', backgroundColor: '#FEF2F2' }]}>
-                        <Text style={{ color: '#DC2626', fontWeight: '700', fontSize: 12 }}>Delete</Text>
-                      </Pressable>
-                    </View>
+                    {canEditEvents ? (
+                      <View style={styles.colActions}>
+                        <Pressable onPress={() => openEditFormFor(h)} style={styles.rowBtn}>
+                          <Text style={{ color: '#0F2747', fontWeight: '700', fontSize: 12 }}>Edit</Text>
+                        </Pressable>
+                        <Pressable onPress={() => deleteEvent(h.id)} style={[styles.rowBtn, { borderColor: '#FCA5A5', backgroundColor: '#FEF2F2' }]}>
+                          <Text style={{ color: '#DC2626', fontWeight: '700', fontSize: 12 }}>Delete</Text>
+                        </Pressable>
+                      </View>
+                    ) : null}
                   </View>
                 );
               })

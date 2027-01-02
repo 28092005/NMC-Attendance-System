@@ -103,8 +103,9 @@ function getUnitLabels(unitType?: string) {
 
 export default function TimingsRulesScreen() {
   const router = useRouter();
-  const { tenant, activeInstitution, markSettingsSynced } = useAuth();
+  const { tenant, activeInstitution, markSettingsSynced, user, hasPermission } = useAuth();
   const { theme } = useTheme();
+  const canEditSettings = Boolean(user?.isSuperAdmin || user?.isTenantAdmin || user?.isUnitAdmin || hasPermission('settings.update'));
   const L = getUnitLabels(activeInstitution?.unit_type);
   const base = tenant?.slug ? `/${tenant.slug}` : '/admin';
 
@@ -252,13 +253,15 @@ export default function TimingsRulesScreen() {
           : 'Select an institution'
       }
       headerRight={
-        <Button
-          label="Save Settings"
-          variant="accent"
-          loading={saving}
-          onPress={handleSave}
-          testID="save-settings-top-btn"
-        />
+        canEditSettings ? (
+          <Button
+            label="Save Settings"
+            variant="accent"
+            loading={saving}
+            onPress={handleSave}
+            testID="save-settings-top-btn"
+          />
+        ) : undefined
       }
     >
       {error ? <Banner message={error} tone="error" /> : null}
@@ -1116,14 +1119,18 @@ export default function TimingsRulesScreen() {
                   Last Updated At: {updatedAt ? new Date(updatedAt).toLocaleString() : '—'} · Version v{version}
                 </Text>
               </View>
-              <Button
-                label="Save Settings"
-                size="lg"
-                variant="accent"
-                loading={saving}
-                onPress={handleSave}
-                testID="save-settings-btn"
-              />
+              {canEditSettings ? (
+                <Button
+                  label="Save Settings"
+                  size="lg"
+                  variant="accent"
+                  loading={saving}
+                  onPress={handleSave}
+                  testID="save-settings-btn"
+                />
+              ) : (
+                <Badge label="View-Only Mode" color="#64748B" />
+              )}
             </View>
           </Card>
         </>

@@ -8,7 +8,14 @@ import { useAuth } from '@/state/AuthContext';
 import { formatDate, formatNumber, formatStatusLabel } from '@/utils/format';
 
 export default function ReportsNoticesScreen() {
-  const { activeInstitution, accessToken, hasPermission } = useAuth();
+  const { activeInstitution, accessToken, user, hasPermission } = useAuth();
+  const canConfigureGovtPortal = Boolean(
+    user?.isSuperAdmin ||
+    user?.isTenantAdmin ||
+    user?.isUnitAdmin ||
+    hasPermission('govt_portal.manage') ||
+    hasPermission('settings.update')
+  );
 
   const [from, setFrom] = useState(() => {
     const d = new Date();
@@ -305,8 +312,8 @@ export default function ReportsNoticesScreen() {
           </>
         ) : null}
 
-        {/* KSEAB / SATS Government Portal Setup Card */}
-        {(hasPermission('settings.update') || hasPermission('exports.sats_kseab') || hasPermission('reports.export')) ? (
+        {/* KSEAB / SATS Government Portal Setup Card (Admin / Portal Config Only) */}
+        {canConfigureGovtPortal ? (
           <Card>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 6 }}>
               <Text style={[styles.secTitle, { marginBottom: 0 }]}>🏛 KSEAB / SATS Government Portal Setup</Text>

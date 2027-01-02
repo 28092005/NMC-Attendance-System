@@ -19,8 +19,9 @@ const INITIAL_BRANDING: BrandingState = {
 };
 
 export default function BrandingScreen() {
-  const { tenant, activeInstitution, refreshInstitutions, accessToken } = useAuth();
+  const { tenant, activeInstitution, refreshInstitutions, accessToken, user, hasPermission } = useAuth();
   const { applyBranding } = useTheme();
+  const canEditBranding = Boolean(user?.isSuperAdmin || user?.isTenantAdmin || user?.isUnitAdmin || hasPermission('branding.update'));
 
   const [branding, setBranding] = useState<BrandingState>(INITIAL_BRANDING);
   const [platformBgKey, setPlatformBgKey] = useState<string | null>(null);
@@ -187,14 +188,15 @@ export default function BrandingScreen() {
           portalSlug={tenant?.slug}
           value={branding}
           platformBackgroundKey={platformBgKey}
-          onChange={setBranding}
+          onChange={canEditBranding ? setBranding : (() => {})}
           onUpload={handleFileUpload}
-          onRemove={handleRemoveAsset}
+          onRemove={canEditBranding ? handleRemoveAsset : undefined}
           documents={docs}
           uploading={uploading}
           docCount={docs.length}
           onSave={save}
           saving={saving}
+          readOnly={!canEditBranding}
           saveLabel="Save & Apply Branding"
         />
       </Card>

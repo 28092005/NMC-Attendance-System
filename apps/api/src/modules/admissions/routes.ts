@@ -172,10 +172,9 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
       const hasAdmEditPerm =
         u.isSuperAdmin ||
         u.isTenantAdmin ||
+        u.isUnitAdmin ||
         u.permissions.has('*') ||
-        u.permissions.has('admissions.edit') ||
-        u.permissions.has('cards.design') ||
-        u.permissions.has('settings.update');
+        u.permissions.has('admissions.edit');
       if (!hasAdmEditPerm) {
         return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing permission to edit admission/Excel template setup.' });
       }
@@ -344,8 +343,8 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
       })
       .parse(req.body);
     const u = req.authUser!;
-    if (!u.isTenantAdmin && !u.isSuperAdmin && !u.permissions.has('*') && !u.permissions.has('admissions.create') && !u.permissions.has('cards.issue') && !u.permissions.has('users.manage')) {
-      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing admission permission.' });
+    if (!u.isTenantAdmin && !u.isSuperAdmin && !u.isUnitAdmin && !u.permissions.has('*') && !u.permissions.has('admissions.create') && !u.permissions.has('users.manage')) {
+      return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing admission creation permission.' });
     }
 
     const isStaff = body.person_type === 'STAFF';
@@ -590,7 +589,7 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
   app.post('/api/v1/admissions/import', { preHandler: [authenticate] }, async (req, reply) => {
     const q = z.object({ institutionId: z.string().uuid() }).parse(req.query);
     const u = req.authUser!;
-    if (!u.isTenantAdmin && !u.isSuperAdmin && !u.permissions.has('*') && !u.permissions.has('admissions.create') && !u.permissions.has('admissions.edit') && !u.permissions.has('cards.issue') && !u.permissions.has('users.manage')) {
+    if (!u.isTenantAdmin && !u.isSuperAdmin && !u.isUnitAdmin && !u.permissions.has('*') && !u.permissions.has('admissions.create') && !u.permissions.has('admissions.edit') && !u.permissions.has('users.manage')) {
       return reply.code(403).send({ error: 'FORBIDDEN', message: 'Missing admission import permission.' });
     }
     const file = await req.file();
