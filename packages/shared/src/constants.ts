@@ -925,3 +925,17 @@ export function formatDobDdMmYyyy(raw?: string | Date | null): string {
   if (isoMatch) return `${isoMatch[3]}-${isoMatch[2]}-${isoMatch[1]}`;
   return clean;
 }
+
+export const GENDER_OPTIONS = [
+  { value: 'MALE', label: 'Male' },
+  { value: 'FEMALE', label: 'Female' },
+  { value: 'OTHER', label: 'Other' }
+] as const;
+
+export const BLOOD_GROUP_OPTIONS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'] as const;
+
+export function normalizeBloodGroup(raw?: string | null): string | null {
+  const clean = String(raw ?? '').trim().toUpperCase().replace(/\s+/g, '');
+  if (!clean) return null;
+  return (BLOOD_GROUP_OPTIONS as readonly string[]).includes(clean) ? clean : clean;
+}

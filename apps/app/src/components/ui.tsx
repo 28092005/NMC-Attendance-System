@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
+  Modal,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Switch,
   Text,
@@ -132,6 +134,152 @@ export function FormField({
           </Pressable>
         ) : null}
       </View>
+      {helper ? <Text style={[styles.helper, { color: theme.mutedText }]}>{helper}</Text> : null}
+      {error ? <Text style={[styles.errorText, { color: theme.danger }]}>{error}</Text> : null}
+    </View>
+  );
+}
+
+export interface SelectOption {
+  value: string;
+  label: string;
+}
+
+export function SelectField({
+  label,
+  value,
+  options,
+  onChangeValue,
+  placeholder = 'Select...',
+  helper,
+  error,
+  required,
+  disabled
+}: {
+  label: string;
+  value: string;
+  options: ReadonlyArray<SelectOption | string>;
+  onChangeValue: (val: string) => void;
+  placeholder?: string;
+  helper?: string;
+  error?: string;
+  required?: boolean;
+  disabled?: boolean;
+}) {
+  const { theme } = useTheme();
+  const [modalOpen, setModalOpen] = useState(false);
+
+  const normalized: SelectOption[] = options.map((opt) =>
+    typeof opt === 'string' ? { value: opt, label: opt } : opt
+  );
+  const selectedLabel = normalized.find((o) => o.value === value)?.label ?? (value || '');
+
+  return (
+    <View style={styles.fieldWrap}>
+      <Text style={[styles.label, { color: theme.text }]}>
+        {label}
+        {required ? <Text style={{ color: theme.danger, fontWeight: '800' }}> *</Text> : null}
+      </Text>
+      {Platform.OS === 'web' ? (
+        React.createElement(
+          'select',
+          {
+            value: value ?? '',
+            disabled: Boolean(disabled),
+            onChange: (e: any) => onChangeValue(String(e?.target?.value ?? '')),
+            style: {
+              minHeight: 48,
+              width: '100%',
+              boxSizing: 'border-box',
+              borderWidth: error ? 1.5 : 1,
+              borderStyle: 'solid',
+              borderColor: error ? theme.danger : theme.border,
+              borderRadius: 8,
+              paddingLeft: 12,
+              paddingRight: 28,
+              fontSize: 16,
+              color: value ? theme.text : '#94A3B8',
+              backgroundColor: disabled ? '#F1F5F9' : error ? '#FEF2F2' : '#FFFFFF',
+              cursor: disabled ? 'not-allowed' : 'pointer',
+              outline: 'none'
+            }
+          },
+          React.createElement('option', { value: '' }, placeholder),
+          ...normalized.map((o) =>
+            React.createElement('option', { key: o.value, value: o.value, style: { color: '#0F172A' } }, o.label)
+          )
+        )
+      ) : (
+        <>
+          <Pressable
+            disabled={disabled}
+            onPress={() => setModalOpen(true)}
+            style={[
+              styles.input,
+              {
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                borderColor: error ? theme.danger : theme.border,
+                borderWidth: error ? 1.5 : 1,
+                backgroundColor: disabled ? '#F1F5F9' : error ? '#FEF2F2' : '#FFFFFF'
+              }
+            ]}
+          >
+            <Text style={{ fontSize: 16, color: selectedLabel ? theme.text : '#94A3B8' }} numberOfLines={1}>
+              {selectedLabel || placeholder}
+            </Text>
+            <Text style={{ fontSize: 12, color: theme.mutedText }}>▼</Text>
+          </Pressable>
+          <Modal visible={modalOpen} transparent animationType="fade" onRequestClose={() => setModalOpen(false)}>
+            <Pressable
+              onPress={() => setModalOpen(false)}
+              style={{ flex: 1, backgroundColor: 'rgba(15, 23, 42, 0.45)', justifyContent: 'center', padding: 20 }}
+            >
+              <View style={{ backgroundColor: '#FFFFFF', borderRadius: 12, maxHeight: 360, padding: 14, gap: 8 }}>
+                <Text style={{ fontSize: 15, fontWeight: '800', color: '#0F2747' }}>{label}</Text>
+                <ScrollView style={{ maxHeight: 260 }}>
+                  {!required ? (
+                    <Pressable
+                      onPress={() => {
+                        onChangeValue('');
+                        setModalOpen(false);
+                      }}
+                      style={{ paddingVertical: 11, paddingHorizontal: 10, borderBottomWidth: 1, borderColor: '#E2E8F0' }}
+                    >
+                      <Text style={{ fontSize: 14, color: '#64748B' }}>{placeholder}</Text>
+                    </Pressable>
+                  ) : null}
+                  {normalized.map((o) => {
+                    const active = o.value === value;
+                    return (
+                      <Pressable
+                        key={o.value}
+                        onPress={() => {
+                          onChangeValue(o.value);
+                          setModalOpen(false);
+                        }}
+                        style={{
+                          paddingVertical: 11,
+                          paddingHorizontal: 10,
+                          borderRadius: 6,
+                          backgroundColor: active ? '#EFF6FF' : '#FFFFFF',
+                          borderBottomWidth: 1,
+                          borderColor: '#E2E8F0'
+                        }}
+                      >
+                        <Text style={{ fontSize: 15, fontWeight: active ? '800' : '500', color: active ? '#0F2747' : '#334155' }}>
+                          {o.label}
+                        </Text>
+                      </Pressable>
+                    );
+                  })}
+                </ScrollView>
+              </View>
+            </Pressable>
+          </Modal>
+        </>
+      )}
       {helper ? <Text style={[styles.helper, { color: theme.mutedText }]}>{helper}</Text> : null}
       {error ? <Text style={[styles.errorText, { color: theme.danger }]}>{error}</Text> : null}
     </View>

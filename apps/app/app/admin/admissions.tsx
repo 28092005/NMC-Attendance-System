@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
-import { composeFullName, normalizeClassKey, normalizeDobToIso } from '@campus/shared';
+import { BLOOD_GROUP_OPTIONS, composeFullName, GENDER_OPTIONS, normalizeBloodGroup, normalizeClassKey, normalizeDobToIso } from '@campus/shared';
 import { API_BASE_URL, apiRequest } from '@/api/client';
 import { AppShell } from '@/components/AppShell';
 import { CalendarDatePickerField } from '@/components/CalendarDatePicker';
 import { ClockTimePicker, getCurrentHHMM, getTodayISO } from '@/components/ClockTimePicker';
 import { PhoneField } from '@/components/PhoneField';
-import { Badge, Banner, Button, Card, FormField, LoadingView, Toast } from '@/components/ui';
+import { Badge, Banner, Button, Card, FormField, LoadingView, SelectField, Toast } from '@/components/ui';
 import { useAuth } from '@/state/AuthContext';
 
 type AdmTab = 'directory' | 'format' | 'import';
@@ -603,7 +603,7 @@ export default function StudentAdmissionsScreen() {
           section: isStaff ? '' : (form.section?.trim() || ''),
           date_of_birth: normalizedDob,
           gender: ['MALE', 'FEMALE', 'OTHER'].includes((form.gender || '').toUpperCase()) ? form.gender.toUpperCase() : null,
-          blood_group: form.blood_group?.trim() || null,
+          blood_group: normalizeBloodGroup(form.blood_group),
           guardian_first_name: isStaff ? null : (form.guardian_first_name?.trim() || null),
           guardian_middle_name: isStaff ? null : (form.guardian_middle_name?.trim() || null),
           guardian_last_name: isStaff ? null : (form.guardian_last_name?.trim() || null),
@@ -949,6 +949,34 @@ export default function StudentAdmissionsScreen() {
                           maxDate={getTodayISO()}
                           allowManualTyping
                           placeholder="DD-MM-YYYY"
+                        />
+                      </View>
+                    );
+                  }
+                  if (colKey === 'gender') {
+                    return (
+                      <View key={colKey} style={{ flex: 1, minWidth: 185 }}>
+                        <SelectField
+                          label={labelFor(colKey)}
+                          required={requiredCols.includes(colKey)}
+                          value={(form.gender ?? '').toUpperCase()}
+                          placeholder="Select Gender"
+                          options={[...GENDER_OPTIONS]}
+                          onChangeValue={(v) => setForm((cur) => ({ ...cur, gender: v }))}
+                        />
+                      </View>
+                    );
+                  }
+                  if (colKey === 'blood_group') {
+                    return (
+                      <View key={colKey} style={{ flex: 1, minWidth: 185 }}>
+                        <SelectField
+                          label={labelFor(colKey)}
+                          required={requiredCols.includes(colKey)}
+                          value={(form.blood_group ?? '').toUpperCase()}
+                          placeholder="Select Blood Group"
+                          options={[...BLOOD_GROUP_OPTIONS]}
+                          onChangeValue={(v) => setForm((cur) => ({ ...cur, blood_group: v }))}
                         />
                       </View>
                     );

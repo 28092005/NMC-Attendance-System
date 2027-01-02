@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Image, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import {
   applyFieldRule,
+  BLOOD_GROUP_OPTIONS,
   CARD_CATEGORY_META,
   CARD_ISSUE_REASONS,
   composeFullName,
@@ -12,7 +13,9 @@ import {
   EXPORT_COLUMN_OPTIONS,
   extractPrefixAndDigits,
   formatIssueReasonLabel,
+  GENDER_OPTIONS,
   getEffectiveFieldRule,
+  normalizeBloodGroup,
   normalizeDobToIso,
   resolveCardDimensions,
   splitFullNameParts,
@@ -38,7 +41,7 @@ import {
   type CustomFieldDef
 } from '@/components/CardDesignerPanel';
 import { TempPassHub } from '@/components/TempPassHub';
-import { Badge, Banner, Button, Card, FormField, LoadingView, NumberField, Toast } from '@/components/ui';
+import { Badge, Banner, Button, Card, FormField, LoadingView, NumberField, SelectField, Toast } from '@/components/ui';
 import { useAuth } from '@/state/AuthContext';
 import { useTheme } from '@/theme/ThemeContext';
 import { plural } from '@/utils/format';
@@ -217,7 +220,7 @@ export default function IdCardsScreen() {
   const [formType, setFormType] = useState<'STUDENT' | 'STAFF'>('STUDENT');
   const [editingPerson, setEditingPerson] = useState<any | null>(null);
   const [personForm, setPersonForm] = useState({
-    unique_id: '', first_name: '', middle_name: '', last_name: '', full_name: '', class_name: '', section: '', date_of_birth: '', blood_group: '', phone: '', guardian_first_name: '', guardian_middle_name: '', guardian_last_name: '', guardian_name: '', guardian_phone: '', photo_url: ''
+    unique_id: '', first_name: '', middle_name: '', last_name: '', full_name: '', class_name: '', section: '', gender: '', date_of_birth: '', blood_group: '', phone: '', guardian_first_name: '', guardian_middle_name: '', guardian_last_name: '', guardian_name: '', guardian_phone: '', photo_url: ''
   });
   const [customDraft, setCustomDraft] = useState<Record<string, string>>({});
   const [personErrors, setPersonErrors] = useState<Record<string, string>>({});
@@ -723,8 +726,9 @@ export default function IdCardsScreen() {
         full_name: composedName,
         class_name: personForm.class_name || null,
         section: formType === 'STUDENT' ? (personForm.section || null) : null,
+        gender: ['MALE', 'FEMALE', 'OTHER'].includes((personForm.gender || '').toUpperCase()) ? personForm.gender.toUpperCase() : null,
         date_of_birth: normalizedDob,
-        blood_group: personForm.blood_group || null,
+        blood_group: normalizeBloodGroup(personForm.blood_group),
         phone: personForm.phone || null,
         guardian_first_name: formType === 'STUDENT' ? (personForm.guardian_first_name.trim() || null) : null,
         guardian_middle_name: formType === 'STUDENT' ? (personForm.guardian_middle_name.trim() || null) : null,
@@ -743,7 +747,7 @@ export default function IdCardsScreen() {
         setIssuedPreview({ name: res.person.full_name, uniqueId: res.person.unique_id, version: res.card.card_version, payload: res.qrPayload, dataUrl: res.qrDataUrl, ec: 'H' });
         setToast(`Added ${res.person.full_name} & issued Permanent QR ID!`);
       }
-      setPersonForm({ unique_id: '', first_name: '', middle_name: '', last_name: '', full_name: '', class_name: '', section: '', date_of_birth: '', blood_group: '', phone: '', guardian_first_name: '', guardian_middle_name: '', guardian_last_name: '', guardian_name: '', guardian_phone: '', photo_url: '' });
+      setPersonForm({ unique_id: '', first_name: '', middle_name: '', last_name: '', full_name: '', class_name: '', section: '', gender: '', date_of_birth: '', blood_group: '', phone: '', guardian_first_name: '', guardian_middle_name: '', guardian_last_name: '', guardian_name: '', guardian_phone: '', photo_url: '' });
       setCustomDraft({});
       setPersonErrors({});
       setShowAddForm(false);
@@ -770,8 +774,9 @@ export default function IdCardsScreen() {
       full_name: p.full_name || '',
       class_name: p.class_name || '',
       section: p.section || '',
+      gender: (p.gender || '').toUpperCase(),
       date_of_birth: dobParsed.iso || '',
-      blood_group: p.blood_group || '',
+      blood_group: (p.blood_group || '').toUpperCase(),
       phone: p.phone || '',
       guardian_first_name: p.guardian_first_name || splitGuard.first,
       guardian_middle_name: p.guardian_middle_name || splitGuard.middle,
@@ -2123,16 +2128,63 @@ export default function IdCardsScreen() {
                             <FormField label="Parent Last Name" value={personForm.guardian_last_name} onChangeText={(v) => setPersonForm({ ...personForm, guardian_last_name: v })} />
                           </>
                         ) : null}
-                        <FormField label="Blood Group" value={personForm.blood_group} onChangeText={(v) => setPersonForm({ ...personForm, blood_group: v })} />
+                        <View style={{ minWidth: 185, flex: 1 }}>
+                          <SelectField
+                            label="Gender"
+                            value={(personForm.gender || '').toUpperCase()}
+                            placeholder="Select Gender"
+                            options={[...GENDER_OPTIONS]}
+                            onChangeValue={(v) => setPersonForm({ ...personForm, gender: v })}
+                          />
+                        </View>
+                        <View style={{ minWidth: 185, flex: 1 }}>
+                          <SelectField
+                            label="Blood Group"
+                            value={(personForm.blood_group || '').toUpperCase()}
+                            placeholder="Select Blood Group"
+                            options={[...BLOOD_GROUP_OPTIONS]}
+                            onChangeValue={(v) => setPersonForm({ ...personForm, blood_group: v })}
+                          />
+                        </View>
                         <PhoneField
                     label={formType === 'STUDENT' ? 'Parent Phone' : 'Mobile Phone'}
                     value={formType === 'STUDENT' ? personForm.guardian_phone : personForm.phone}
                     onChangeDigits={(d) => setPersonForm(formType === 'STUDENT' ? { ...personForm, guardian_phone: d } : { ...personForm, phone: d })}
                   />
                         <FormField label="Photo URL / Drive Link" value={personForm.photo_url} onChangeText={(v) => setPersonForm({ ...personForm, photo_url: v })} />
-                        {(formType === 'STUDENT' ? studentCustomFields : staffCustomFields).map((cf) => (
-                          <FormField key={cf.id} label={cf.label} required={Boolean(cf.is_required)} error={personErrors[`cf_${cf.field_key}`]} value={customDraft[cf.field_key] ?? ''} onChangeText={(v) => setCustomDraft((cur) => ({ ...cur, [cf.field_key]: v }))} />
-                        ))}
+                        {(formType === 'STUDENT' ? studentCustomFields : staffCustomFields).map((cf) => {
+                          if (cf.field_key === 'gender') {
+                            return (
+                              <SelectField
+                                key={cf.id}
+                                label={cf.label}
+                                required={Boolean(cf.is_required)}
+                                error={personErrors[`cf_${cf.field_key}`]}
+                                value={(customDraft[cf.field_key] ?? '').toUpperCase()}
+                                placeholder="Select Gender"
+                                options={[...GENDER_OPTIONS]}
+                                onChangeValue={(v) => setCustomDraft((cur) => ({ ...cur, [cf.field_key]: v }))}
+                              />
+                            );
+                          }
+                          if (cf.field_key === 'blood_group') {
+                            return (
+                              <SelectField
+                                key={cf.id}
+                                label={cf.label}
+                                required={Boolean(cf.is_required)}
+                                error={personErrors[`cf_${cf.field_key}`]}
+                                value={(customDraft[cf.field_key] ?? '').toUpperCase()}
+                                placeholder="Select Blood Group"
+                                options={[...BLOOD_GROUP_OPTIONS]}
+                                onChangeValue={(v) => setCustomDraft((cur) => ({ ...cur, [cf.field_key]: v }))}
+                              />
+                            );
+                          }
+                          return (
+                            <FormField key={cf.id} label={cf.label} required={Boolean(cf.is_required)} error={personErrors[`cf_${cf.field_key}`]} value={customDraft[cf.field_key] ?? ''} onChangeText={(v) => setCustomDraft((cur) => ({ ...cur, [cf.field_key]: v }))} />
+                          );
+                        })}
                       </View>
                       <View style={{ flexDirection: 'row', gap: 8 }}>
                         <Button label={editingPerson ? 'Save Changes' : 'Add & Issue Permanent QR'} variant="accent" loading={savingPerson} onPress={() => void savePerson()} />

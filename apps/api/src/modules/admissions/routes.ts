@@ -717,7 +717,7 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
             section || null,
             ['MALE', 'FEMALE', 'OTHER'].includes((raw.gender || '').toUpperCase()) ? raw.gender.toUpperCase() : null,
             dob,
-            raw.blood_group || null,
+            raw.blood_group ? raw.blood_group.trim().toUpperCase().replace(/\s+/g, '') : null,
             raw.phone || null,
             raw.guardian_name || null,
             raw.guardian_phone || null,
