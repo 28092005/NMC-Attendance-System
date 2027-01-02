@@ -49,7 +49,24 @@ export function registerSuperConsoleRoutes(app: FastifyInstance): void {
             (SELECT count(*)::int FROM tenants WHERE status = 'OVERDUE') AS overdue_organizations,
             (SELECT count(*)::int FROM tenants WHERE status = 'HOLD') AS held_organizations,
             (SELECT count(*)::int FROM tenants WHERE status = 'TRIAL') AS trial_organizations,
-            (SELECT count(*)::int FROM subscriptions WHERE status IN ('ACTIVE', 'TRIAL')) AS live_subscriptions,
+            (SELECT count(*)::int FROM (
+              SELECT DISTINCT ON (s.tenant_id) s.tenant_id, s.status AS sub_status, t.status AS tenant_status
+              FROM subscriptions s
+              JOIN tenants t ON t.id = s.tenant_id
+              ORDER BY s.tenant_id, s.created_at DESC
+            ) latest WHERE latest.sub_status = 'ACTIVE' AND latest.tenant_status = 'ACTIVE') AS live_subscriptions,
+            (SELECT count(*)::int FROM (
+              SELECT DISTINCT ON (s.tenant_id) s.tenant_id, s.status AS sub_status, t.status AS tenant_status
+              FROM subscriptions s
+              JOIN tenants t ON t.id = s.tenant_id
+              ORDER BY s.tenant_id, s.created_at DESC
+            ) latest WHERE latest.sub_status = 'TRIAL' AND latest.tenant_status NOT IN ('HOLD', 'SUSPENDED', 'CANCELLED')) AS trial_subscriptions,
+            (SELECT count(*)::int FROM (
+              SELECT DISTINCT ON (s.tenant_id) s.tenant_id, s.status AS sub_status, t.status AS tenant_status
+              FROM subscriptions s
+              JOIN tenants t ON t.id = s.tenant_id
+              ORDER BY s.tenant_id, s.created_at DESC
+            ) latest WHERE latest.sub_status IN ('ACTIVE', 'TRIAL') AND latest.tenant_status NOT IN ('HOLD', 'SUSPENDED', 'CANCELLED')) AS total_live_subscriptions,
             (SELECT count(*)::int FROM super_notifications WHERE is_read = FALSE) AS unread_notifications,
             (SELECT count(*)::int FROM enquiries WHERE status = 'NEW') AS new_enquiries
         `),

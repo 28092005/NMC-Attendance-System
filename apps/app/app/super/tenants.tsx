@@ -804,6 +804,12 @@ export default function SuperOrganizationsConsole() {
         <Card style={[styles.kpiCard, isPhone && { flexBasis: '46%', minWidth: 140 }]}>
           <Text style={styles.kpiLabel}>Live subscriptions</Text>
           <Text style={styles.kpiValue}>{kpis ? formatNumber(kpis.live_subscriptions) : '—'}</Text>
+          {kpis ? (
+            <Text style={styles.kpiSub}>
+              {formatNumber(kpis.live_subscriptions)} paid active ·{' '}
+              {formatNumber(kpis.trial_subscriptions ?? kpis.trial_organizations ?? 0)} trial
+            </Text>
+          ) : null}
         </Card>
         <Card style={[styles.kpiCard, isPhone && { flexBasis: '46%', minWidth: 140 }]}>
           <Text style={styles.kpiLabel}>Overdue / Est. MRR</Text>
