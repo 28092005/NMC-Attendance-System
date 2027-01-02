@@ -354,17 +354,17 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
     }
 
     const isStaff = body.person_type === 'STAFF';
-    const rawFull = composeFullName(body.first_name, isStaff ? null : body.middle_name, body.last_name) || (body.full_name ?? '').trim();
+    const rawFull = composeFullName(body.first_name, body.middle_name, body.last_name) || (body.full_name ?? '').trim();
     if (rawFull.length < 2) {
       return reply.code(400).send({ error: 'VALIDATION_ERROR', message: 'First Name and Last Name (minimum 2 characters) are required.' });
     }
     const parts = body.first_name
       ? {
           first: body.first_name.trim(),
-          middle: isStaff ? '' : String(body.middle_name ?? '').trim(),
+          middle: String(body.middle_name ?? '').trim(),
           last: String(body.last_name ?? '').trim()
         }
-      : splitFullNameParts(rawFull, isStaff ? 'two' : 'three');
+      : splitFullNameParts(rawFull, 'three');
     const guardianFull = isStaff
       ? null
       : (composeFullName(body.guardian_first_name, body.guardian_middle_name, body.guardian_last_name) || (body.guardian_name?.trim() || null));
@@ -477,7 +477,7 @@ export function registerAdmissionsRoutes(app: FastifyInstance): void {
           body.person_type,
           rawFull,
           parts.first || null,
-          isStaff ? null : (parts.middle || null),
+          parts.middle || null,
           parts.last || null,
           body.class_name || null,
           body.section || null,

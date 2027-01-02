@@ -29,8 +29,9 @@ export interface SessionUser {
 
 export const SCREEN_KEY_TO_PATH: Record<string, string> = {
   'admin.dashboard': 'dashboard',
-  'principal.home': 'principal',
-  'teacher.home': 'teacher',
+  'staff.list': 'staff',
+  'principal.home': 'staff-attendance',
+  'teacher.home': 'staff-attendance',
   'admin.settings.timings_rules': 'settings/timings-rules',
   'admin.institutions': 'institutions',
   'admin.branding': 'branding',
@@ -44,7 +45,7 @@ export const SCREEN_KEY_TO_PATH: Record<string, string> = {
   'scanner.main': 'scanner',
   'cards.designer': 'id-cards',
   'passes.manage': 'passes',
-  'attendance.roll': 'teacher',
+  'attendance.roll': 'staff-attendance',
   'leave.manage': 'leave',
   'wallet.manage': 'wallet',
   'transport.home': 'transport',
@@ -60,15 +61,15 @@ export function resolveHomeRoute(user: SessionUser, slug?: string | null): strin
     return `${base}/${SCREEN_KEY_TO_PATH[user.defaultScreen]}`;
   }
   const priority = [
-    'principal.home',
-    'teacher.home',
+    'attendance.roll',
+    'staff.list',
+    'leave.manage',
     'scanner.main',
     'wallet.manage',
     'transport.home',
     'reports.hub',
     'parent.home',
     'passes.manage',
-    'leave.manage',
     'admin.dashboard'
   ];
   for (const key of priority) {

@@ -1,11 +1,11 @@
 import React from 'react';
-import PrincipalHomeScreen from '../admin/principal';
+import StaffAttendanceAndStudentLeaveScreen from '../admin/staff-attendance';
 import { WorkspaceGuard } from '@/components/WorkspaceGuard';
 
-export default function SlugPrincipal() {
+export default function SlugPrincipalFallback() {
   return (
-    <WorkspaceGuard screenKey="principal.home">
-      <PrincipalHomeScreen />
+    <WorkspaceGuard screenKey={['attendance.roll', 'principal.home']}>
+      <StaffAttendanceAndStudentLeaveScreen />
     </WorkspaceGuard>
   );
 }

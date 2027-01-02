@@ -94,8 +94,9 @@ export const permKey = (module: string, action: string): string => `${module}.${
 
 export const ALL_SCREENS = [
   { key: 'admin.dashboard', label: 'Admin Dashboard', platform: 'BOTH' },
-  { key: 'principal.home', label: 'Principal Command Center', platform: 'BOTH' },
-  { key: 'teacher.home', label: 'Teacher Dashboard & Class Roll', platform: 'BOTH' },
+  { key: 'staff.list', label: 'Staff List (Teaching & Non-Teaching)', platform: 'BOTH' },
+  { key: 'leave.manage', label: 'Leave & Substitution', platform: 'BOTH' },
+  { key: 'attendance.roll', label: 'Attendance & Student Leave', platform: 'BOTH' },
   { key: 'admin.institutions', label: 'Institutions / Units', platform: 'WEB' },
   { key: 'admin.settings.timings_rules', label: 'Timings & Rules', platform: 'BOTH' },
   { key: 'admin.settings.events', label: 'Event Calendar', platform: 'BOTH' },
@@ -111,8 +112,6 @@ export const ALL_SCREENS = [
   { key: 'scanner.main', label: 'QR Scanner / Guard Kiosk', platform: 'BOTH' },
   { key: 'cards.designer', label: 'ID Cards & QR Designer', platform: 'BOTH' },
   { key: 'passes.manage', label: 'Gate & Temp Passes', platform: 'BOTH' },
-  { key: 'attendance.roll', label: 'Class Attendance Roll', platform: 'BOTH' },
-  { key: 'leave.manage', label: 'Leave & Substitution', platform: 'BOTH' },
   { key: 'wallet.manage', label: 'm-Wallet, Mess & Canteen', platform: 'BOTH' },
   { key: 'transport.home', label: 'Bus & Transport', platform: 'BOTH' },
   { key: 'reports.hub', label: 'Notices & Reports', platform: 'BOTH' },

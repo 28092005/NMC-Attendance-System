@@ -1,11 +1,11 @@
 import React from 'react';
-import TeacherHomeScreen from '../admin/teacher';
+import StaffAttendanceAndStudentLeaveScreen from '../admin/staff-attendance';
 import { WorkspaceGuard } from '@/components/WorkspaceGuard';
 
-export default function SlugTeacher() {
+export default function SlugTeacherFallback() {
   return (
-    <WorkspaceGuard screenKey={['teacher.home', 'attendance.roll']}>
-      <TeacherHomeScreen />
+    <WorkspaceGuard screenKey={['attendance.roll', 'teacher.home']}>
+      <StaffAttendanceAndStudentLeaveScreen />
     </WorkspaceGuard>
   );
 }

@@ -47,36 +47,39 @@ const MODULE_GROUPS: ModuleGroupDef[] = [
     ]
   },
   {
-    key: 'principal',
-    label: 'Principal Command Center',
-    screens: ['principal.home'],
-    subs: [
-      {
-        key: 'principal_cmd',
-        label: 'Campus KPIs, Alerts & Unlocks',
-        actions: {
-          view: ['reports.read', 'attendance.read'],
-          create: ['notices.send'],
-          edit: ['passes.approve_final', 'leave.approve', 'attendance.unlock'],
-          delete: ['leave.delete']
-        }
-      }
-    ]
-  },
-  {
-    key: 'teacher',
-    label: 'Teacher & Class Attendance',
-    screens: ['teacher.home', 'attendance.roll'],
+    key: 'staff_mgmt',
+    label: 'Staff (List, Leave & Attendance)',
+    screens: ['staff.list', 'leave.manage', 'attendance.roll'],
     badge: 'Staff App',
     subs: [
       {
-        key: 'class_roll',
-        label: 'Class Attendance Roll',
+        key: 'staff_list',
+        label: 'Staff List (Teaching & Non-Teaching)',
         actions: {
-          view: ['attendance.read'],
-          create: ['attendance.mark'],
-          edit: ['attendance.mark'],
-          delete: ['attendance.delete']
+          view: ['users.read', 'admissions.read'],
+          create: ['users.manage', 'admissions.create'],
+          edit: ['users.manage', 'admissions.edit'],
+          delete: ['users.manage', 'admissions.delete']
+        }
+      },
+      {
+        key: 'staff_leave',
+        label: 'Leave & Substitution',
+        actions: {
+          view: ['leave.read'],
+          create: ['leave.request'],
+          edit: ['leave.approve', 'leave.substitute_assign', 'availability.toggle'],
+          delete: ['leave.delete']
+        }
+      },
+      {
+        key: 'class_roll',
+        label: 'Attendance & Student Leave',
+        actions: {
+          view: ['attendance.read', 'passes.read'],
+          create: ['attendance.mark', 'passes.request'],
+          edit: ['attendance.mark', 'attendance.unlock', 'passes.approve_final'],
+          delete: ['attendance.delete', 'passes.delete']
         }
       }
     ]
@@ -372,6 +375,9 @@ const SUB_TO_SCREEN_MAP: Record<string, string[]> = {
   transport_ops: ['transport.home'],
   transport_admin: ['transport.home'],
   wallet_ops: ['wallet.manage'],
+  staff_list: ['staff.list'],
+  staff_leave: ['leave.manage'],
+  class_roll: ['attendance.roll'],
   wallet_oversight: ['wallet.manage'],
   reports_hub: ['reports.hub'],
   govt_setup: ['reports.hub']
@@ -379,8 +385,9 @@ const SUB_TO_SCREEN_MAP: Record<string, string[]> = {
 
 const HOME_OPTIONS = [
   { key: 'admin.dashboard', label: 'Admin Dashboard' },
-  { key: 'principal.home', label: 'Principal Home' },
-  { key: 'teacher.home', label: 'Teacher & Roll' },
+  { key: 'staff.list', label: 'Staff List' },
+  { key: 'leave.manage', label: 'Leave & Substitution' },
+  { key: 'attendance.roll', label: 'Attendance & Student Leave' },
   { key: 'admin.admissions', label: 'Admissions & Roster' },
   { key: 'scanner.main', label: 'QR Scanner' },
   { key: 'passes.manage', label: 'Gate Passes' },
@@ -457,7 +464,7 @@ export default function RolesScreen() {
   const [description, setDescription] = useState('');
   const [isActive, setIsActive] = useState(true);
   const [platforms, setPlatforms] = useState<Array<'WEB' | 'MOBILE'>>(['WEB', 'MOBILE']);
-  const [defaultScreen, setDefaultScreen] = useState<string>('teacher.home');
+  const [defaultScreen, setDefaultScreen] = useState<string>('attendance.roll');
   // Unified clickable permission set + module screen visibility (every View/Create/Edit/Delete & individual feature stays independent)
   const [selectedPerms, setSelectedPerms] = useState<Set<string>>(new Set());
   const [selectedScreens, setSelectedScreens] = useState<Set<string>>(new Set());
@@ -491,7 +498,7 @@ export default function RolesScreen() {
     setDescription('');
     setIsActive(true);
     setPlatforms(['WEB', 'MOBILE']);
-    setDefaultScreen('teacher.home');
+    setDefaultScreen('attendance.roll');
     setSelectedPerms(new Set());
     setSelectedScreens(new Set());
     setModalOpen(true);
@@ -505,7 +512,7 @@ export default function RolesScreen() {
     setDescription(r.description ?? '');
     setIsActive(r.is_active !== false);
     setPlatforms(r.allowed_platforms?.length ? [...r.allowed_platforms] : []);
-    setDefaultScreen(r.default_screen || (Array.isArray(r.allowed_screens) && r.allowed_screens[0]) || 'teacher.home');
+    setDefaultScreen(r.default_screen || (Array.isArray(r.allowed_screens) && r.allowed_screens[0]) || 'attendance.roll');
     const perms = new Set<string>(Array.isArray(r.permission_keys) ? r.permission_keys : []);
     const screens = new Set<string>(Array.isArray(r.allowed_screens) ? r.allowed_screens : []);
     setSelectedPerms(perms);
@@ -644,13 +651,13 @@ export default function RolesScreen() {
     } else if (preset === 'TEACHER_QR') {
       setPlatforms(['WEB', 'MOBILE']);
       ['attendance.read', 'attendance.mark', 'passes.read', 'passes.request', 'leave.read', 'leave.request', 'availability.toggle', 'cards.read', 'scanner.gate_entry', 'scanner.gate_exit', 'notices.read', 'reports.read', 'transport.read', 'events.read'].forEach((p) => next.add(p));
-      ['teacher.home', 'attendance.roll', 'scanner.main', 'passes.manage', 'leave.manage', 'reports.hub', 'transport.home', 'admin.settings.events'].forEach((s) => nextScreens.add(s));
-      setDefaultScreen('teacher.home');
+      ['staff.list', 'attendance.roll', 'scanner.main', 'passes.manage', 'leave.manage', 'reports.hub', 'transport.home', 'admin.settings.events'].forEach((s) => nextScreens.add(s));
+      setDefaultScreen('attendance.roll');
     } else if (preset === 'PRINCIPAL') {
       setPlatforms(['WEB', 'MOBILE']);
       ['institutions.read', 'reports.read', 'reports.export', 'notices.read', 'notices.send', 'attendance.read', 'attendance.unlock', 'passes.read', 'passes.approve_final', 'leave.read', 'leave.approve', 'leave.substitute_assign', 'availability.toggle', 'transport.read', 'events.read', 'settings.read', 'settings.history', 'audit.read', 'devices.read'].forEach((p) => next.add(p));
-      ['principal.home', 'attendance.roll', 'passes.manage', 'leave.manage', 'transport.home', 'reports.hub', 'admin.settings.events', 'admin.audit'].forEach((s) => nextScreens.add(s));
-      setDefaultScreen('principal.home');
+      ['staff.list', 'attendance.roll', 'passes.manage', 'leave.manage', 'transport.home', 'reports.hub', 'admin.settings.events', 'admin.audit'].forEach((s) => nextScreens.add(s));
+      setDefaultScreen('attendance.roll');
     }
     setSelectedPerms(next);
     setSelectedScreens(nextScreens);

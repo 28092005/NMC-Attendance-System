@@ -292,12 +292,12 @@ export default function AdminDashboardScreen() {
                   <Text style={styles.linkTxt}>Staff Leave Requests</Text>
                   <Badge label={String(pulse?.pending?.leaves ?? 0)} color="#0F2747" />
                 </Pressable>
-                <Pressable style={styles.linkRow} onPress={() => router.push(`${base}/principal` as any)}>
+                <Pressable style={styles.linkRow} onPress={() => router.push(`${base}/staff-attendance` as any)}>
                   <Text style={styles.linkTxt}>Roll Unlock / Alerts</Text>
                   <Badge label={String(pulse?.pending?.unlocks ?? 0)} color="#0D9488" />
                 </Pressable>
                 {Number(pulse?.pending?.scan_blocks ?? 0) > 0 ? (
-                  <Pressable style={styles.linkRow} onPress={() => router.push(`${base}/principal` as any)}>
+                  <Pressable style={styles.linkRow} onPress={() => router.push(`${base}/staff-attendance` as any)}>
                     <Text style={[styles.linkTxt, { color: '#991B1B' }]}>Blocked Repeat QR Scans</Text>
                     <Badge label={String(pulse.pending.scan_blocks)} color="#DC2626" />
                   </Pressable>

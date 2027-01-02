@@ -696,7 +696,7 @@ export default function IdCardsScreen() {
     }
     const composedName = composeFullName(
       personForm.first_name,
-      formType === 'STUDENT' ? personForm.middle_name : '',
+      personForm.middle_name,
       personForm.last_name
     );
     const composedGuardian = composeFullName(
@@ -721,7 +721,7 @@ export default function IdCardsScreen() {
         person_type: formType,
         unique_id: srnCheck.value,
         first_name: personForm.first_name.trim(),
-        middle_name: formType === 'STUDENT' ? (personForm.middle_name.trim() || null) : null,
+        middle_name: personForm.middle_name.trim() || null,
         last_name: personForm.last_name.trim(),
         full_name: composedName,
         class_name: personForm.class_name || null,
@@ -2105,7 +2105,7 @@ export default function IdCardsScreen() {
                           })()}
                         </View>
                         <FormField label="First Name" required error={personErrors.first_name} value={personForm.first_name} onChangeText={(v) => setPersonForm({ ...personForm, first_name: v })} />
-                        {formType === 'STUDENT' ? <FormField label="Middle Name" value={personForm.middle_name} onChangeText={(v) => setPersonForm({ ...personForm, middle_name: v })} /> : null}
+                        <FormField label="Middle Name" value={personForm.middle_name} onChangeText={(v) => setPersonForm({ ...personForm, middle_name: v })} />
                         <FormField label="Last Name" required error={personErrors.last_name} value={personForm.last_name} onChangeText={(v) => setPersonForm({ ...personForm, last_name: v })} />
                         <View style={{ minWidth: 200, flex: 1 }}>
                           <CalendarDatePickerField

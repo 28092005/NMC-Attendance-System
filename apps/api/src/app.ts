@@ -20,6 +20,7 @@ import { registerPublicRoutes } from './modules/public/routes.js';
 import { registerRbacRoutes } from './modules/rbac/routes.js';
 import { registerScannerRoutes } from './modules/scanner/routes.js';
 import { registerSettingsRoutes } from './modules/settings/routes.js';
+import { registerStaffRoutes } from './modules/staff/routes.js';
 import { registerSuperAdminRoutes } from './modules/super-admin/routes.js';
 import { registerSuperConsoleRoutes } from './modules/super-console/routes.js';
 import { registerWorkflowRoutes } from './modules/workflows/routes.js';
@@ -135,6 +136,7 @@ export async function buildApp() {
   registerPlatformExtrasRoutes(app);
   registerInstitutionRoutes(app);
   registerRbacRoutes(app);
+  registerStaffRoutes(app);
   registerScannerRoutes(app);
   registerAttendanceRoutes(app);
   registerWorkflowRoutes(app);

@@ -292,7 +292,7 @@ export function registerRbacRoutes(app: FastifyInstance): void {
         instFilter = 'AND u.is_tenant_admin = FALSE AND (u.institution_id = ANY($2::uuid[]) OR u.unit_admin_institution_ids && $2::uuid[])';
       }
       const res = await client.query(
-        `SELECT u.id, u.institution_id, u.unit_admin_institution_ids, u.username, u.email, u.phone, u.full_name, u.first_name, u.last_name, u.user_category,
+        `SELECT u.id, u.institution_id, u.unit_admin_institution_ids, u.username, u.email, u.phone, u.full_name, u.first_name, u.middle_name, u.last_name, u.user_category,
                 u.is_tenant_admin, u.is_active, u.must_change_password, u.linked_person_id,
                 u.teacher_scope, u.assigned_classes, u.view_classes,
                 u.is_unavailable, u.last_login_at, u.created_at,
@@ -360,12 +360,12 @@ export function registerRbacRoutes(app: FastifyInstance): void {
       const composedFull =
         composeFullName(body.first_name, body.middle_name, body.last_name) || (body.full_name ?? '').trim();
       const nameParts = body.first_name
-        ? { first: body.first_name.trim(), last: String(body.last_name ?? '').trim() }
-        : splitFullNameParts(composedFull, 'two');
+        ? { first: body.first_name.trim(), middle: String(body.middle_name ?? '').trim(), last: String(body.last_name ?? '').trim() }
+        : splitFullNameParts(composedFull, 'three');
       const res = await client.query(
-        `INSERT INTO users (tenant_id, institution_id, unit_admin_institution_ids, email, phone, username, password_hash, full_name, first_name, last_name, is_tenant_admin, user_category, linked_person_id, teacher_scope, assigned_classes, view_classes, must_change_password)
-         VALUES ($1,$2,$3::uuid[],$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15::text[],$16::text[],$17)
-         RETURNING id, institution_id, unit_admin_institution_ids, username, email, phone, full_name, first_name, last_name, is_tenant_admin, is_active, linked_person_id, teacher_scope, assigned_classes, view_classes, must_change_password, created_at`,
+        `INSERT INTO users (tenant_id, institution_id, unit_admin_institution_ids, email, phone, username, password_hash, full_name, first_name, middle_name, last_name, is_tenant_admin, user_category, linked_person_id, teacher_scope, assigned_classes, view_classes, must_change_password)
+         VALUES ($1,$2,$3::uuid[],$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16::text[],$17::text[],$18)
+         RETURNING id, institution_id, unit_admin_institution_ids, username, email, phone, full_name, first_name, middle_name, last_name, is_tenant_admin, is_active, linked_person_id, teacher_scope, assigned_classes, view_classes, must_change_password, created_at`,
         [
           u.tenantId,
           body.is_tenant_admin ? null : (body.institution_id ?? cleanUnitIds[0] ?? null),
@@ -376,6 +376,7 @@ export function registerRbacRoutes(app: FastifyInstance): void {
           pwHash,
           composedFull,
           nameParts.first || null,
+          nameParts.middle || null,
           nameParts.last || null,
           body.is_tenant_admin,
           body.is_tenant_admin ? 'ADMIN' : 'STAFF',
@@ -450,32 +451,42 @@ export function registerRbacRoutes(app: FastifyInstance): void {
               : [];
 
       const nextFullName =
-        body.first_name !== undefined || body.last_name !== undefined
-          ? composeFullName(body.first_name ?? cur.first_name, body.middle_name ?? null, body.last_name ?? cur.last_name) || cur.full_name
+        body.first_name !== undefined || body.middle_name !== undefined || body.last_name !== undefined
+          ? composeFullName(
+              body.first_name ?? cur.first_name,
+              body.middle_name !== undefined ? body.middle_name : cur.middle_name,
+              body.last_name ?? cur.last_name
+            ) || cur.full_name
           : (body.full_name ?? cur.full_name);
       const nextParts =
-        body.first_name !== undefined || body.last_name !== undefined
-          ? { first: String(body.first_name ?? cur.first_name ?? '').trim(), last: String(body.last_name ?? cur.last_name ?? '').trim() }
-          : splitFullNameParts(nextFullName, 'two');
+        body.first_name !== undefined || body.middle_name !== undefined || body.last_name !== undefined
+          ? {
+              first: String(body.first_name ?? cur.first_name ?? '').trim(),
+              middle: String(body.middle_name !== undefined ? (body.middle_name ?? '') : (cur.middle_name ?? '')).trim(),
+              last: String(body.last_name ?? cur.last_name ?? '').trim()
+            }
+          : splitFullNameParts(nextFullName, 'three');
 
       const upd = await client.query(
         `UPDATE users
          SET full_name = $1,
              first_name = $2,
-             last_name = $3,
-             email = $4,
-             phone = $5,
-             is_active = $6,
-             linked_person_id = $7,
-             teacher_scope = $8,
-             assigned_classes = $9::text[],
-             view_classes = $10::text[],
-             unit_admin_institution_ids = $11::uuid[]
-         WHERE id = $12 AND tenant_id = $13
-         RETURNING id, institution_id, unit_admin_institution_ids, username, email, phone, full_name, first_name, last_name, is_tenant_admin, is_active, linked_person_id, teacher_scope, assigned_classes, view_classes`,
+             middle_name = $3,
+             last_name = $4,
+             email = $5,
+             phone = $6,
+             is_active = $7,
+             linked_person_id = $8,
+             teacher_scope = $9,
+             assigned_classes = $10::text[],
+             view_classes = $11::text[],
+             unit_admin_institution_ids = $12::uuid[]
+         WHERE id = $13 AND tenant_id = $14
+         RETURNING id, institution_id, unit_admin_institution_ids, username, email, phone, full_name, first_name, middle_name, last_name, is_tenant_admin, is_active, linked_person_id, teacher_scope, assigned_classes, view_classes`,
         [
           nextFullName,
           nextParts.first || null,
+          nextParts.middle || null,
           nextParts.last || null,
           body.email !== undefined ? body.email : cur.email,
           nextPhone,

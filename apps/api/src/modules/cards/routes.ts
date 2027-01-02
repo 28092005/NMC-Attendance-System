@@ -513,7 +513,7 @@ export function registerCardRoutes(app: FastifyInstance): void {
         );
         const cfLabels = new Map(cfRes.rows.map((f) => [f.field_key, f.label]));
         const isStaff = body.person_type === 'STAFF';
-        const composedName = composeFullName(body.first_name, isStaff ? null : body.middle_name, body.last_name) || (body.full_name ?? '').trim();
+        const composedName = composeFullName(body.first_name, body.middle_name, body.last_name) || (body.full_name ?? '').trim();
         const composedGuardian = isStaff
           ? null
           : (composeFullName(body.guardian_first_name, body.guardian_middle_name, body.guardian_last_name) || body.guardian_name || null);
@@ -567,7 +567,7 @@ export function registerCardRoutes(app: FastifyInstance): void {
             body.person_type,
             normFields.full_name,
             pParts.first || null,
-            isStaff ? null : (pParts.middle || null),
+            pParts.middle || null,
             pParts.last || null,
             normFields.class_name ?? null,
             normFields.section ?? null,
@@ -733,7 +733,7 @@ export function registerCardRoutes(app: FastifyInstance): void {
             nextType,
             normPatch.full_name,
             pParts.first || null,
-            isStaff ? null : (pParts.middle || null),
+            pParts.middle || null,
             pParts.last || null,
             normPatch.class_name,
             normPatch.section,

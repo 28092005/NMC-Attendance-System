@@ -252,7 +252,7 @@ export default function UsersScreen() {
     const fe: Record<string, string> = {};
     const composedName = composeFullName(
       form.first_name,
-      isParentOrStudentRoleSelected ? form.middle_name : '',
+      form.middle_name,
       form.last_name
     );
     if (form.first_name.trim().length < 1) fe.first_name = 'Enter first name.';
@@ -286,7 +286,7 @@ export default function UsersScreen() {
           method: 'PUT',
           body: JSON.stringify({
             first_name: form.first_name.trim(),
-            middle_name: isParentOrStudentRoleSelected ? (form.middle_name.trim() || null) : null,
+            middle_name: form.middle_name.trim() || null,
             last_name: form.last_name.trim(),
             full_name: composedName,
             email: form.email.trim() || null,
@@ -309,7 +309,7 @@ export default function UsersScreen() {
             institution_id: isUnitAdminRoleSelected ? (unitAdminIds[0] ?? activeInstitution?.id ?? null) : (activeInstitution?.id ?? null),
             unit_admin_institution_ids: isUnitAdminRoleSelected ? unitAdminIds : [],
             first_name: form.first_name.trim(),
-            middle_name: isParentOrStudentRoleSelected ? (form.middle_name.trim() || null) : null,
+            middle_name: form.middle_name.trim() || null,
             last_name: form.last_name.trim(),
             full_name: composedName,
             username: form.username.trim(),
@@ -623,16 +623,15 @@ export default function UsersScreen() {
                     onChangeText={(v) => setForm({ ...form, first_name: v })}
                   />
                 </View>
-                {isParentOrStudentRoleSelected ? (
-                  <View style={{ flex: 1, minWidth: 140 }}>
-                    <FormField
-                      label="Middle Name"
-                      autoComplete="off"
-                      value={form.middle_name}
-                      onChangeText={(v) => setForm({ ...form, middle_name: v })}
-                    />
-                  </View>
-                ) : null}
+                <View style={{ flex: 1, minWidth: 150 }}>
+                  <FormField
+                    label="Middle Name"
+                    autoComplete="off"
+                    value={form.middle_name}
+                    onChangeText={(v) => setForm({ ...form, middle_name: v })}
+                    placeholder="Optional"
+                  />
+                </View>
                 <View style={{ flex: 1, minWidth: 160 }}>
                   <FormField
                     label="Last Name"

@@ -744,6 +744,9 @@ export function evaluateGateEntryTime(
 // ==========================================
 // MODULE 2: PEOPLE, ID CARD TEMPLATES & QR SCHEMAS
 // ==========================================
+export const STAFF_CATEGORIES = ['TEACHING', 'NON_TEACHING'] as const;
+export type StaffCategory = (typeof STAFF_CATEGORIES)[number];
+
 const personBaseSchema = z.object({
   institution_id: z.string().uuid(),
   unique_id: z
@@ -753,12 +756,23 @@ const personBaseSchema = z.object({
     .max(50)
     .regex(/^[A-Za-z0-9_ -]+$/, 'Unique ID may only contain letters, numbers, hyphens, underscores, or spaces'),
   person_type: z.enum(['STUDENT', 'STAFF']).default('STUDENT'),
+  staff_category: z.enum(STAFF_CATEGORIES).optional().default('TEACHING'),
   full_name: z.string().trim().min(2, 'Full name is required').max(150).optional(),
   first_name: z.string().trim().min(1).max(60).optional(),
   middle_name: z.string().trim().max(60).optional().nullable(),
   last_name: z.string().trim().min(1).max(60).optional(),
   class_name: z.string().trim().max(60).optional().nullable(),
   section: z.string().trim().max(20).optional().nullable(),
+  designation: z.string().trim().max(80).optional().nullable(),
+  subject_name: z.string().trim().max(150).optional().nullable(),
+  education_details: z.string().trim().max(300).optional().nullable(),
+  email: z.string().trim().email().optional().nullable().or(z.literal('')),
+  address: z.string().trim().max(300).optional().nullable(),
+  joining_date: z
+    .string()
+    .regex(/^(\d{4}-\d{2}-\d{2}|\d{2}-\d{2}-\d{4})$/, 'Joining date must be DD-MM-YYYY or YYYY-MM-DD')
+    .optional()
+    .nullable(),
   gender: z.enum(['MALE', 'FEMALE', 'OTHER']).optional().nullable(),
   date_of_birth: z
     .string()

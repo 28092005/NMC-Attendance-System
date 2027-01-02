@@ -538,10 +538,10 @@ export default function StudentAdmissionsScreen() {
     () =>
       composeFullName(
         form.first_name,
-        personType === 'STUDENT' ? form.middle_name : '',
+        form.middle_name,
         form.last_name
       ) || form.full_name?.trim() || '',
-    [form.first_name, form.middle_name, form.last_name, form.full_name, personType]
+    [form.first_name, form.middle_name, form.last_name, form.full_name]
   );
 
   const composedGuardianName = useMemo(
@@ -606,7 +606,7 @@ export default function StudentAdmissionsScreen() {
           unique_id: composedUniqueId,
           roll_no: isStaff ? null : (form.roll_no?.trim() || null),
           first_name: form.first_name.trim(),
-          middle_name: isStaff ? null : (form.middle_name?.trim() || null),
+          middle_name: form.middle_name?.trim() || null,
           last_name: form.last_name.trim(),
           full_name: composedFullName,
           class_name: isStaff ? '' : form.class_name.trim(),
@@ -892,16 +892,14 @@ export default function StudentAdmissionsScreen() {
                             placeholder="First name"
                           />
                         </View>
-                        {personType === 'STUDENT' ? (
-                          <View style={{ flex: 1, minWidth: 185 }}>
-                            <FormField
-                              label="Middle Name"
-                              value={form.middle_name ?? ''}
-                              onChangeText={(v) => setForm((cur) => ({ ...cur, middle_name: v }))}
-                              placeholder="Optional"
-                            />
-                          </View>
-                        ) : null}
+                        <View style={{ flex: 1, minWidth: 185 }}>
+                          <FormField
+                            label={personType === 'STAFF' ? 'Staff Middle Name' : 'Middle Name'}
+                            value={form.middle_name ?? ''}
+                            onChangeText={(v) => setForm((cur) => ({ ...cur, middle_name: v }))}
+                            placeholder="Optional"
+                          />
+                        </View>
                         <View style={{ flex: 1, minWidth: 185 }}>
                           <FormField
                             label={personType === 'STAFF' ? 'Staff Last Name' : 'Last Name'}
