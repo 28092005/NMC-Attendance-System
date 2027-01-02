@@ -91,18 +91,21 @@ export default function TransportScreen() {
 
   const startBusCamera = async () => {
     setErr(null);
-    const insecureHttp =
+    const hasGetUserMedia =
       Platform.OS === 'web' &&
-      typeof window !== 'undefined' &&
-      window.isSecureContext === false;
+      typeof navigator !== 'undefined' &&
+      Boolean(navigator.mediaDevices?.getUserMedia);
 
-    if (Platform.OS !== 'web' || typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || insecureHttp) {
-      if (Platform.OS === 'web' && busQrCaptureRef.current) {
-        busQrCaptureRef.current.click();
-        setErr('Browser live stream requires HTTPS or localhost. Opened device camera capture — snap a photo of the Student ID QR!');
-      } else {
-        setErr('Camera access requires HTTPS (or localhost) in a supported browser. You can still use Snap QR Photo or USB/SRN input below.');
-      }
+    if (!hasGetUserMedia) {
+      const insecureHttp =
+        Platform.OS === 'web' &&
+        typeof window !== 'undefined' &&
+        window.isSecureContext === false;
+      setErr(
+        insecureHttp
+          ? 'Live webcam stream requires http://localhost or https://. Open on localhost or tap "📱 Snap QR Photo" on your phone.'
+          : 'Camera access is unavailable in this browser. You can still use "📱 Snap QR Photo" or USB/SRN input below.'
+      );
       return;
     }
     try {

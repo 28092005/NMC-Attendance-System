@@ -2107,18 +2107,20 @@ export default function IdCardsScreen() {
                         <FormField label="First Name" required error={personErrors.first_name} value={personForm.first_name} onChangeText={(v) => setPersonForm({ ...personForm, first_name: v })} />
                         {formType === 'STUDENT' ? <FormField label="Middle Name" value={personForm.middle_name} onChangeText={(v) => setPersonForm({ ...personForm, middle_name: v })} /> : null}
                         <FormField label="Last Name" required error={personErrors.last_name} value={personForm.last_name} onChangeText={(v) => setPersonForm({ ...personForm, last_name: v })} />
-                        <CalendarDatePickerField
-                          label="Date of Birth (DD-MM-YYYY)"
-                          value={personForm.date_of_birth}
-                          onChange={(v) => setPersonForm({ ...personForm, date_of_birth: v })}
-                          displayFormat="dd-mm-yyyy"
-                          minYear={1940}
-                          maxYear={new Date().getFullYear()}
-                          maxDate={getTodayISO()}
-                          allowManualTyping
-                          placeholder="DD-MM-YYYY"
-                        />
-                        {personErrors.date_of_birth ? <Text style={{ color: '#DC2626', fontSize: 11.5, fontWeight: '700', width: '100%' }}>{personErrors.date_of_birth}</Text> : null}
+                        <View style={{ minWidth: 200, flex: 1 }}>
+                          <CalendarDatePickerField
+                            label="Date of Birth (DD-MM-YYYY)"
+                            value={personForm.date_of_birth}
+                            onChange={(v) => setPersonForm({ ...personForm, date_of_birth: v })}
+                            displayFormat="dd-mm-yyyy"
+                            minYear={1940}
+                            maxYear={new Date().getFullYear()}
+                            maxDate={getTodayISO()}
+                            allowManualTyping
+                            placeholder="DD-MM-YYYY"
+                            error={personErrors.date_of_birth}
+                          />
+                        </View>
                         <FormField label={formType === 'STUDENT' ? 'Class / Grade' : 'Department'} value={personForm.class_name} onChangeText={(v) => setPersonForm({ ...personForm, class_name: v })} />
                         {formType === 'STUDENT' ? (
                           <>

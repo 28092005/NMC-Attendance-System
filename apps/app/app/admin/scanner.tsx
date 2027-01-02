@@ -544,20 +544,21 @@ export default function ScannerScreen({ kioskOnly = false }: { kioskOnly?: boole
   const startCamera = useCallback(async (overrideFacing?: 'environment' | 'user') => {
     setCameraError(null);
     const desired = overrideFacing ?? facingMode;
-    const isInsecureHttp =
+    const hasGetUserMedia =
       Platform.OS === 'web' &&
-      typeof window !== 'undefined' &&
-      window.isSecureContext === false;
+      typeof navigator !== 'undefined' &&
+      Boolean(navigator.mediaDevices?.getUserMedia);
 
-    if (Platform.OS !== 'web' || typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || isInsecureHttp) {
-      if (Platform.OS === 'web' && qrCaptureInputRef.current) {
-        // Automatically open native phone/device camera capture when browser blocks getUserMedia over HTTP LAN
-        qrCaptureInputRef.current.setAttribute('capture', desired);
-        qrCaptureInputRef.current.click();
-        setCameraError('Browser live stream requires HTTPS or localhost. Opened device camera capture — snap a clear photo of the QR card!');
-      } else {
-        setCameraError('Live camera needs HTTPS or localhost. Tap "Take Photo (Phone Cam)" below to scan any QR card!');
-      }
+    if (!hasGetUserMedia) {
+      const isInsecureHttp =
+        Platform.OS === 'web' &&
+        typeof window !== 'undefined' &&
+        window.isSecureContext === false;
+      setCameraError(
+        isInsecureHttp
+          ? 'Live webcam stream requires http://localhost or https://. Open on localhost or tap "Upload Saved Image" / "Take Photo (Phone Cam)" below.'
+          : 'Live camera API unavailable in this browser. Tap "Upload Saved Image" or connect a USB QR scanner.'
+      );
       return;
     }
     try {

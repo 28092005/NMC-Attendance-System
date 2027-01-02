@@ -108,6 +108,34 @@ export function CalendarDatePickerField({
     return cells;
   }, [viewYear, viewMonth]);
 
+  const weekRows = useMemo(() => {
+    const rows: Array<Array<number | null>> = [];
+    for (let i = 0; i < daysGrid.length; i += 7) {
+      rows.push(daysGrid.slice(i, i + 7));
+    }
+    return rows;
+  }, [daysGrid]);
+
+  const monthRows = useMemo(() => {
+    const rows: number[][] = [];
+    for (let i = 0; i < MONTH_NAMES.length; i += 3) {
+      rows.push([i, i + 1, i + 2]);
+    }
+    return rows;
+  }, []);
+
+  const yearRows = useMemo(() => {
+    const rows: Array<Array<number | null>> = [];
+    for (let i = 0; i < yearOptions.length; i += 3) {
+      rows.push([
+        yearOptions[i] ?? null,
+        yearOptions[i + 1] ?? null,
+        yearOptions[i + 2] ?? null
+      ]);
+    }
+    return rows;
+  }, [yearOptions]);
+
   const goPrevMonth = () => {
     if (viewMonth === 0) {
       setViewMonth(11);
@@ -207,7 +235,14 @@ export function CalendarDatePickerField({
             placeholder={placeholder === 'Tap calendar to select date' ? 'DD-MM-YYYY' : placeholder}
             placeholderTextColor="#94A3B8"
             keyboardType="numeric"
-            style={{ flex: 1, fontSize: 15, color: theme.text, fontWeight: '600', paddingVertical: 8 }}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              fontSize: 15,
+              color: theme.text,
+              fontWeight: '600',
+              paddingVertical: 10
+            }}
           />
           <Pressable onPress={openPicker} style={[styles.iconBox, { backgroundColor: `${theme.accent}18` }]}>
             <Text style={{ fontSize: 17 }}>📅</Text>
@@ -282,96 +317,109 @@ export function CalendarDatePickerField({
 
             {/* Months selector view */}
             {mode === 'months' ? (
-              <View style={styles.choiceGrid}>
-                {MONTH_NAMES.map((mName, idx) => {
-                  const active = idx === viewMonth;
-                  return (
-                    <Pressable
-                      key={mName}
-                      onPress={() => {
-                        setViewMonth(idx);
-                        setMode('days');
-                      }}
-                      style={[
-                        styles.choiceCell,
-                        active && { backgroundColor: '#0D9488', borderColor: '#0D9488' }
-                      ]}
-                    >
-                      <Text style={{ fontWeight: '700', fontSize: 13, color: active ? '#FFFFFF' : '#0F172A' }}>
-                        {mName.slice(0, 3)}
-                      </Text>
-                    </Pressable>
-                  );
-                })}
+              <View style={styles.choiceList}>
+                {monthRows.map((row, rIdx) => (
+                  <View key={`mr-${rIdx}`} style={styles.choiceRow}>
+                    {row.map((idx) => {
+                      const active = idx === viewMonth;
+                      return (
+                        <Pressable
+                          key={MONTH_NAMES[idx]}
+                          onPress={() => {
+                            setViewMonth(idx);
+                            setMode('days');
+                          }}
+                          style={[
+                            styles.choiceCell,
+                            active && { backgroundColor: '#0D9488', borderColor: '#0D9488' }
+                          ]}
+                        >
+                          <Text style={{ fontWeight: '700', fontSize: 13, color: active ? '#FFFFFF' : '#0F172A' }}>
+                            {MONTH_NAMES[idx].slice(0, 3)}
+                          </Text>
+                        </Pressable>
+                      );
+                    })}
+                  </View>
+                ))}
               </View>
             ) : mode === 'years' ? (
               <ScrollView style={{ maxHeight: 240 }} showsVerticalScrollIndicator>
-                <View style={styles.choiceGrid}>
-                  {yearOptions.map((yr) => {
-                    const active = yr === viewYear;
-                    return (
-                      <Pressable
-                        key={yr}
-                        onPress={() => {
-                          setViewYear(yr);
-                          setMode('days');
-                        }}
-                        style={[
-                          styles.choiceCell,
-                          active && { backgroundColor: '#0F2747', borderColor: '#0F2747' }
-                        ]}
-                      >
-                        <Text style={{ fontWeight: '700', fontSize: 13, color: active ? '#FFFFFF' : '#0F172A' }}>
-                          {yr}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
+                <View style={styles.choiceList}>
+                  {yearRows.map((row, rIdx) => (
+                    <View key={`yr-${rIdx}`} style={styles.choiceRow}>
+                      {row.map((yr, cIdx) =>
+                        yr === null ? (
+                          <View key={`ye-${rIdx}-${cIdx}`} style={[styles.choiceCell, { opacity: 0, borderWidth: 0, backgroundColor: 'transparent' }]} />
+                        ) : (
+                          <Pressable
+                            key={yr}
+                            onPress={() => {
+                              setViewYear(yr);
+                              setMode('days');
+                            }}
+                            style={[
+                              styles.choiceCell,
+                              yr === viewYear && { backgroundColor: '#0F2747', borderColor: '#0F2747' }
+                            ]}
+                          >
+                            <Text style={{ fontWeight: '700', fontSize: 13, color: yr === viewYear ? '#FFFFFF' : '#0F172A' }}>
+                              {yr}
+                            </Text>
+                          </Pressable>
+                        )
+                      )}
+                    </View>
+                  ))}
                 </View>
               </ScrollView>
             ) : (
               <>
                 <View style={styles.weekRow}>
                   {DAY_HEADERS.map((dh) => (
-                    <Text key={dh} style={styles.weekHdr}>
-                      {dh}
-                    </Text>
+                    <View key={dh} style={styles.dayCell}>
+                      <Text style={styles.weekHdr}>{dh}</Text>
+                    </View>
                   ))}
                 </View>
 
-                <View style={styles.dayGrid}>
-                  {daysGrid.map((d, idx) => {
-                    if (d === null) {
-                      return <View key={`e-${idx}`} style={styles.dayCell} />;
-                    }
-                    const iso = `${viewYear}-${pad2(viewMonth + 1)}-${pad2(d)}`;
-                    const isDisabled = Boolean(maxDate && iso > maxDate);
-                    const isSelected = iso === (parseIsoDate(value) ? `${parseIsoDate(value)!.year}-${pad2(parseIsoDate(value)!.month + 1)}-${pad2(parseIsoDate(value)!.day)}` : '');
-                    const isToday = iso === todayIso;
-                    return (
-                      <Pressable
-                        key={iso}
-                        disabled={isDisabled}
-                        onPress={() => selectDay(d)}
-                        style={[
-                          styles.dayCell,
-                          isToday && !isSelected && styles.todayCell,
-                          isSelected && styles.selectedCell,
-                          isDisabled && { opacity: 0.3 }
-                        ]}
-                      >
-                        <Text
-                          style={{
-                            fontSize: 14,
-                            fontWeight: isSelected || isToday ? '900' : '600',
-                            color: isSelected ? '#FFFFFF' : isToday ? '#0D9488' : '#0F172A'
-                          }}
-                        >
-                          {d}
-                        </Text>
-                      </Pressable>
-                    );
-                  })}
+                <View style={styles.daysRowsWrap}>
+                  {weekRows.map((week, wIdx) => (
+                    <View key={`wk-${wIdx}`} style={styles.weekRow}>
+                      {week.map((d, cIdx) => {
+                        if (d === null) {
+                          return <View key={`e-${wIdx}-${cIdx}`} style={styles.dayCell} />;
+                        }
+                        const iso = `${viewYear}-${pad2(viewMonth + 1)}-${pad2(d)}`;
+                        const isDisabled = Boolean(maxDate && iso > maxDate);
+                        const isSelected = iso === (parseIsoDate(value) ? `${parseIsoDate(value)!.year}-${pad2(parseIsoDate(value)!.month + 1)}-${pad2(parseIsoDate(value)!.day)}` : '');
+                        const isToday = iso === todayIso;
+                        return (
+                          <Pressable
+                            key={iso}
+                            disabled={isDisabled}
+                            onPress={() => selectDay(d)}
+                            style={[
+                              styles.dayCell,
+                              isToday && !isSelected && styles.todayCell,
+                              isSelected && styles.selectedCell,
+                              isDisabled && { opacity: 0.3 }
+                            ]}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 14,
+                                fontWeight: isSelected || isToday ? '900' : '600',
+                                color: isSelected ? '#FFFFFF' : isToday ? '#0D9488' : '#0F172A'
+                              }}
+                            >
+                              {d}
+                            </Text>
+                          </Pressable>
+                        );
+                      })}
+                    </View>
+                  ))}
                 </View>
               </>
             )}
@@ -399,18 +447,19 @@ export function CalendarDatePickerField({
 }
 
 const styles = StyleSheet.create({
-  fieldWrap: { marginBottom: 14, flex: 1, minWidth: 200 },
+  fieldWrap: { marginBottom: 14, width: '100%' },
   label: { fontSize: 13, fontWeight: '600', marginBottom: 6 },
   trigger: {
-    minHeight: 48,
+    height: 48,
     borderRadius: 8,
     paddingLeft: 12,
     paddingRight: 6,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 8
+    gap: 8,
+    minWidth: 0
   },
-  iconBox: { width: 36, height: 36, borderRadius: 6, alignItems: 'center', justifyContent: 'center' },
+  iconBox: { width: 34, height: 34, borderRadius: 6, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
   helper: { fontSize: 12, marginTop: 4 },
   errorText: { fontSize: 12, marginTop: 4, fontWeight: '600' },
   backdrop: {
@@ -422,7 +471,7 @@ const styles = StyleSheet.create({
   },
   popup: {
     width: '100%',
-    maxWidth: 340,
+    maxWidth: 344,
     backgroundColor: '#FFFFFF',
     borderRadius: 14,
     borderWidth: 1,
@@ -434,14 +483,15 @@ const styles = StyleSheet.create({
   navBtnTxt: { fontSize: 20, fontWeight: '700', color: '#0F2747', lineHeight: 22 },
   selChip: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, backgroundColor: '#F1F5F9', borderWidth: 1, borderColor: '#CBD5E1' },
   selChipTxt: { fontSize: 13, fontWeight: '800', color: '#0F2747' },
-  weekRow: { flexDirection: 'row', marginBottom: 6 },
-  weekHdr: { width: '14.2857%' as any, textAlign: 'center', fontSize: 11, fontWeight: '800', color: '#64748B' },
-  dayGrid: { flexDirection: 'row', flexWrap: 'wrap' },
-  dayCell: { width: '14.2857%' as any, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: 8 },
+  weekRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  daysRowsWrap: { gap: 4 },
+  weekHdr: { textAlign: 'center', fontSize: 11, fontWeight: '800', color: '#64748B' },
+  dayCell: { flex: 1, minWidth: 0, height: 38, alignItems: 'center', justifyContent: 'center', borderRadius: 8 },
   todayCell: { borderWidth: 1.5, borderColor: '#0D9488', backgroundColor: '#F0FDFA' },
   selectedCell: { backgroundColor: '#0F2747' },
-  choiceGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingVertical: 6 },
-  choiceCell: { width: '30.5%' as any, paddingVertical: 12, borderRadius: 8, borderWidth: 1, borderColor: '#CBD5E1', alignItems: 'center', backgroundColor: '#F8FAFC' },
+  choiceList: { gap: 8, paddingVertical: 6 },
+  choiceRow: { flexDirection: 'row', gap: 8 },
+  choiceCell: { flex: 1, minWidth: 0, paddingVertical: 11, borderRadius: 8, borderWidth: 1, borderColor: '#CBD5E1', alignItems: 'center', backgroundColor: '#F8FAFC' },
   calFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderColor: '#E2E8F0' },
   footBtn: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 7, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFFFFF' }
 });

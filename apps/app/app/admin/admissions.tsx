@@ -141,6 +141,11 @@ export default function StudentAdmissionsScreen() {
     void v.play?.().catch(() => {});
   }, [camOpen, camStreamVer, camCapturedUrl]);
 
+  const isMobileBrowser =
+    Platform.OS === 'web' &&
+    typeof navigator !== 'undefined' &&
+    /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+
   const startPhotoCam = async (desiredFacing: 'user' | 'environment', sourceMode: 'desktop' | 'phone' = camSourceMode, explicitDeviceId?: string) => {
     setErr(null);
     setCamNotice(null);
@@ -148,23 +153,29 @@ export default function StudentAdmissionsScreen() {
     setCamSourceMode(sourceMode);
     setCamFacing(desiredFacing);
 
-    if (Platform.OS !== 'web' || typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia || isInsecureHttp) {
+    const hasGetUserMedia =
+      Platform.OS === 'web' &&
+      typeof navigator !== 'undefined' &&
+      Boolean(navigator.mediaDevices?.getUserMedia);
+
+    if (!hasGetUserMedia) {
       stopCamTracks();
-      if (Platform.OS === 'web') {
+      // NEVER auto-open File Explorer on desktop laptops when user asked for Live Camera!
+      // Only trigger native hardware camera capture (<input capture>) automatically on mobile phones in Phone Cam mode over insecure HTTP.
+      if (Platform.OS === 'web' && sourceMode === 'phone' && isMobileBrowser) {
         const capRef = desiredFacing === 'environment' ? photoCaptureEnvRef.current : photoCaptureUserRef.current;
         if (capRef) {
-          // Seamless native device camera capture fallback on HTTP LAN IPs (no broken blocking error popup!)
           capRef.click();
-          setToast(
-            isInsecureHttp
-              ? 'Opened native device camera (live preview stream requires HTTPS or localhost).'
-              : 'Opened device camera capture.'
-          );
+          setToast('Opened mobile camera capture.');
           return;
         }
       }
       setCamOpen(true);
-      setCamNotice('Live camera API is unavailable in this browser. Tap "Upload Image" below.');
+      setCamNotice(
+        isInsecureHttp
+          ? 'Live webcam stream is blocked by the browser on plain HTTP LAN links. Tap "Open on localhost" below to use Live Camera directly, or tap "Upload Image Fallback".'
+          : 'Live camera API is unavailable in this browser. Tap "Upload Image Fallback" below.'
+      );
       return;
     }
 
@@ -873,7 +884,7 @@ export default function StudentAdmissionsScreen() {
                   if (colKey === 'full_name') {
                     return (
                       <React.Fragment key={colKey}>
-                        <View style={{ flex: 1, minWidth: 160 }}>
+                        <View style={{ flex: 1, minWidth: 185 }}>
                           <FormField
                             label={personType === 'STAFF' ? 'Staff First Name' : 'First Name'}
                             required
@@ -883,7 +894,7 @@ export default function StudentAdmissionsScreen() {
                           />
                         </View>
                         {personType === 'STUDENT' ? (
-                          <View style={{ flex: 1, minWidth: 140 }}>
+                          <View style={{ flex: 1, minWidth: 185 }}>
                             <FormField
                               label="Middle Name"
                               value={form.middle_name ?? ''}
@@ -892,7 +903,7 @@ export default function StudentAdmissionsScreen() {
                             />
                           </View>
                         ) : null}
-                        <View style={{ flex: 1, minWidth: 160 }}>
+                        <View style={{ flex: 1, minWidth: 185 }}>
                           <FormField
                             label={personType === 'STAFF' ? 'Staff Last Name' : 'Last Name'}
                             required
@@ -907,7 +918,7 @@ export default function StudentAdmissionsScreen() {
                   if (colKey === 'guardian_name') {
                     return (
                       <React.Fragment key={colKey}>
-                        <View style={{ flex: 1, minWidth: 160 }}>
+                        <View style={{ flex: 1, minWidth: 185 }}>
                           <FormField
                             label="Parent / Guardian First Name"
                             required={requiredCols.includes('guardian_name')}
@@ -916,7 +927,7 @@ export default function StudentAdmissionsScreen() {
                             placeholder="First name"
                           />
                         </View>
-                        <View style={{ flex: 1, minWidth: 140 }}>
+                        <View style={{ flex: 1, minWidth: 185 }}>
                           <FormField
                             label="Parent Middle Name"
                             value={form.guardian_middle_name ?? ''}
@@ -924,7 +935,7 @@ export default function StudentAdmissionsScreen() {
                             placeholder="Optional"
                           />
                         </View>
-                        <View style={{ flex: 1, minWidth: 160 }}>
+                        <View style={{ flex: 1, minWidth: 185 }}>
                           <FormField
                             label="Parent / Guardian Last Name"
                             required={requiredCols.includes('guardian_name')}
@@ -938,7 +949,7 @@ export default function StudentAdmissionsScreen() {
                   }
                   if (colKey === 'date_of_birth') {
                     return (
-                      <View key={colKey} style={{ flex: 1, minWidth: 210 }}>
+                      <View key={colKey} style={{ flex: 1, minWidth: 205 }}>
                         <CalendarDatePickerField
                           label={requiredCols.includes('date_of_birth') ? 'Date of Birth (DD-MM-YYYY) *' : 'Date of Birth (DD-MM-YYYY)'}
                           value={form.date_of_birth ?? ''}
@@ -1295,16 +1306,18 @@ export default function StudentAdmissionsScreen() {
             {camNotice ? (
               <View style={{ padding: 12, borderRadius: 10, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5', gap: 8 }}>
                 <Text style={{ fontSize: 12.5, color: '#991B1B', fontWeight: '700', lineHeight: 18 }}>{camNotice}</Text>
-                {Platform.OS === 'web' ? (
+                  {Platform.OS === 'web' ? (
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                    <Button
-                      label="📱 Snap with Device Camera"
-                      variant="accent"
-                      onPress={() => {
-                        closeCamModal();
-                        (camFacing === 'environment' ? photoCaptureEnvRef : photoCaptureUserRef).current?.click?.();
-                      }}
-                    />
+                    {isMobileBrowser ? (
+                      <Button
+                        label="📱 Snap with Phone Camera"
+                        variant="accent"
+                        onPress={() => {
+                          closeCamModal();
+                          (camFacing === 'environment' ? photoCaptureEnvRef : photoCaptureUserRef).current?.click?.();
+                        }}
+                      />
+                    ) : null}
                     <Button
                       label="Upload Image Fallback"
                       variant="primary"

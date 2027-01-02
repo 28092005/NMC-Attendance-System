@@ -197,7 +197,7 @@ export function SelectField({
               borderRadius: 8,
               paddingLeft: 12,
               paddingRight: 28,
-              fontSize: 16,
+              fontSize: 15,
               color: value ? theme.text : '#94A3B8',
               backgroundColor: disabled ? '#F1F5F9' : error ? '#FEF2F2' : '#FFFFFF',
               cursor: disabled ? 'not-allowed' : 'pointer',
@@ -599,10 +599,8 @@ const styles = StyleSheet.create({
   },
   fieldWrap: {
     marginBottom: 14,
-    flexGrow: 1,
-    flexShrink: 0,
-    flexBasis: 'auto',
-    minWidth: 180
+    flex: 1,
+    minWidth: 160
   },
   label: {
     fontSize: 13,
@@ -611,14 +609,16 @@ const styles = StyleSheet.create({
   },
   inputRow: {
     position: 'relative',
-    justifyContent: 'center'
+    justifyContent: 'center',
+    width: '100%'
   },
   input: {
     minHeight: 48,
+    width: '100%',
     borderWidth: 1,
     borderRadius: 8,
     paddingHorizontal: 12,
-    fontSize: 16,
+    fontSize: 15,
     minWidth: 0
   },
   inputWithEye: {
